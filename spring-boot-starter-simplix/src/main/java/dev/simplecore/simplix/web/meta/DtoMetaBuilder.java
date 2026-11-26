@@ -36,6 +36,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.ValueConstants;
 import org.springframework.web.method.HandlerMethod;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.servlet.mvc.method.RequestMappingInfo;
@@ -553,8 +554,11 @@ public class DtoMetaBuilder {
             if (requestParam != null) {
                 String name = firstNonEmpty(requestParam.name(), requestParam.value(),
                         parameter.getParameterName());
-                query.add(new ParamMeta(name, typeRefMapper.map(resolvable),
-                        requestParam.required(), null));
+                // A parameter with a default value is never refused for being absent, whatever its
+                // required attribute says: Spring falls back to the default.
+                boolean required = requestParam.required()
+                        && ValueConstants.DEFAULT_NONE.equals(requestParam.defaultValue());
+                query.add(new ParamMeta(name, typeRefMapper.map(resolvable), required, null));
             }
         }
         if (body != null && contentType == null) contentType = "json";
