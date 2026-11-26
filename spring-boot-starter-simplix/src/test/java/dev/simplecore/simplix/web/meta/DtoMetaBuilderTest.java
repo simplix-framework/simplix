@@ -65,6 +65,12 @@ class DtoMetaBuilderTest {
         public SimpliXApiResponse<Page<AreaListDTO>> list(
                 @RequestParam(name = "keyword", required = false) String keyword) { return null; }
 
+        // One parameter Spring fills from its default when the request leaves it out, and one it refuses the request without.
+        @GetMapping("/tree")
+        public SimpliXApiResponse<AreaListDTO> tree(
+                @RequestParam(value = "fullTree", defaultValue = "false") boolean fullTree,
+                @RequestParam("depth") int depth) { return null; }
+
         // A multi-update takes a collection body. Its element type is the whole payload contract,
         // so this pins that the body is mapped rather than resolved to a raw "Set".
         @PatchMapping
@@ -124,6 +130,8 @@ class DtoMetaBuilderTest {
                 new HandlerMethod(areaController, AreaRestController.class.getMethod("create", AreaCreateDTO.class)));
         map.put(RequestMappingInfo.paths("/areas").methods(org.springframework.web.bind.annotation.RequestMethod.GET).options(config).build(),
                 new HandlerMethod(areaController, AreaRestController.class.getMethod("list", String.class)));
+        map.put(RequestMappingInfo.paths("/areas/tree").methods(org.springframework.web.bind.annotation.RequestMethod.GET).options(config).build(),
+                new HandlerMethod(areaController, AreaRestController.class.getMethod("tree", boolean.class, int.class)));
         map.put(RequestMappingInfo.paths("/areas").methods(org.springframework.web.bind.annotation.RequestMethod.PATCH).options(config).build(),
                 new HandlerMethod(areaController, AreaRestController.class.getMethod("multiUpdate", Set.class)));
         map.put(RequestMappingInfo.paths("/areas/plan").methods(org.springframework.web.bind.annotation.RequestMethod.POST).options(config).build(),
@@ -230,6 +238,14 @@ class DtoMetaBuilderTest {
         OperationMeta list = operation(meta, "AreaRest_list");
         assertThat(list.request().query()).extracting(p -> p.name()).containsExactly("keyword");
         assertThat(list.access().kind()).isEqualTo("authenticated");
+    }
+
+    @Test
+    void aParameterWithADefaultValueIsNotRequired() throws Exception {
+        DtoMeta meta = build(List.of());
+        OperationMeta tree = operation(meta, "AreaRest_tree");
+        assertThat(tree.request().query()).extracting(p -> p.name() + ":" + p.required())
+                .containsExactlyInAnyOrder("fullTree:false", "depth:true");
     }
 
     @Test

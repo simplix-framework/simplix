@@ -37,6 +37,9 @@ The notable changes of SimpliX. An entry that links a GitHub commit shows the ch
   - A `generator-simplix.json` is read while that file is absent, and `version --write` renames it
 
 #### Fixes
+- **Request parameters with a default value in SimpliX Meta**
+  - A request parameter that declares a default value is reported as optional, as Spring fills it from the default when a request leaves it out. It was reported as required, so a client generated from the document had to send it
+
 - **Validation of collection bodies**
   - A request whose collection element fails validation is answered with status 400 and `VAL_VALIDATION_FAILED`, one entry per failing field with the position of its element, instead of an internal server error
   - A generated controller validates every element of the bodies of `PATCH <path>` and `PATCH <path>/order`, which were accepted unchecked
