@@ -29,11 +29,13 @@ import dev.simplecore.simplix.web.meta.model.FieldMeta;
 import dev.simplecore.simplix.web.meta.model.HolderMeta;
 import dev.simplecore.simplix.web.meta.model.OperationMeta;
 import dev.simplecore.simplix.web.meta.model.MoneyMeta;
+import dev.simplecore.simplix.web.meta.model.TagMeta;
 import dev.simplecore.simplix.web.meta.model.TypeMeta;
 import jakarta.persistence.Column;
 import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.domain.Page;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -208,6 +210,8 @@ class EntityContractMetaTest {
             "entities.Member._plural", Map.of("en", "Members", "ko", "구성원 목록"),
             "entities.Member._description", Map.of("en", "People who belong", "ko", "소속된 사람"),
             "entities.Grade", Map.of("en", "Grade"),
+            "entities.MemberDesk", Map.of("en", "Front desk member", "ko", "창구 구성원"),
+            "entities.MemberDesk._plural", Map.of("en", "Front desk members"),
             "field.count", Map.of("en", "Count", "ko", "건수"));
 
     private DtoMeta build() throws Exception {
@@ -257,6 +261,36 @@ class EntityContractMetaTest {
         assertThat(member.descriptionKey()).isEqualTo("entities.Member._description");
         assertThat(member.description()).containsEntry("en", "People who belong").containsEntry("ko", "소속된 사람");
         assertThat(member.idField()).isEqualTo("memberId");
+    }
+
+    /** A second controller over the member, whose screens are titled by a name of their own. */
+    @Tag(name = "club.MemberDesk")
+    static class MemberDeskRestController extends MemberRestController {}
+
+    /** A second controller over the member that no bundle names. */
+    @Tag(name = "club.MemberArchive")
+    static class MemberArchiveRestController extends MemberRestController {}
+
+    @Test
+    void aTagTheBundlesNameCarriesItsOwnNamePerLanguage() throws Exception {
+        DtoMeta meta = build(new MemberDeskRestController());
+        assertThat(meta.tags()).containsOnlyKeys("club.MemberDesk");
+        TagMeta desk = meta.tags().get("club.MemberDesk");
+        assertThat(desk.labelKey()).isEqualTo("entities.MemberDesk");
+        assertThat(desk.label()).containsEntry("en", "Front desk member").containsEntry("ko", "창구 구성원");
+        assertThat(desk.pluralKey()).isEqualTo("entities.MemberDesk._plural");
+        assertThat(desk.plural()).containsOnly(Map.entry("en", "Front desk members"));
+        assertThat(desk.description()).isNull();
+        // The operations still name the entity they serve; the tag only names the screen.
+        assertThat(meta.operations()).filteredOn(op -> "club.MemberDesk".equals(op.tag()))
+                .isNotEmpty().allSatisfy(op -> assertThat(op.entity()).isEqualTo("Member"));
+    }
+
+    @Test
+    void aTagNoBundleNamesAndATagNamedAfterItsEntityCarryNone() throws Exception {
+        assertThat(build(new MemberArchiveRestController()).tags()).isNull();
+        // "Grade" is in the bundle, and it is an entity: its name is the entity's, told once.
+        assertThat(build().tags()).isNull();
     }
 
     @Test

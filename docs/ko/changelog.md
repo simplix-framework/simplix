@@ -27,6 +27,9 @@ SimpliX의 주요 변경 내용을 기록합니다. 항목에 연결된 GitHub �
 - **템플릿 변경 시 import 유지**
   - 템플릿이 import를 삭제해도 파일에 직접 작성한 코드가 그 클래스를 사용하면 `promote`가 import를 남김
 
+- **엔티티의 두 번째 컨트롤러 이름**
+  - 엔티티와 이름이 다른 오퍼레이션 태그의 표시 이름을 SimpliX Meta가 `tags`로 제공함. `entities.<Tag>`, `entities.<Tag>._plural`, `entities.<Tag>._description`에서 읽음
+
 - **계산 속성의 라벨**
   - 필드 없이 getter가 계산하는 속성은 getter에 `@FieldLabel`을 지정할 수 있고, SimpliX Meta가 그 라벨을 읽음
 

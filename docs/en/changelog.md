@@ -27,6 +27,9 @@ The notable changes of SimpliX. An entry that links a GitHub commit shows the ch
 - **Imports kept across a template change**
   - `promote` keeps an import a template dropped while code written into the file still names the class
 
+- **A name for a second controller over an entity**
+  - SimpliX Meta publishes the display name of an operation tag that is not named after an entity (`tags`), read from `entities.<Tag>`, `entities.<Tag>._plural` and `entities.<Tag>._description`
+
 - **Labels of computed properties**
   - `@FieldLabel` can sit on a getter, for a property no field holds, and SimpliX Meta reads the label from there
 

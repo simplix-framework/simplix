@@ -13,10 +13,17 @@ public record DtoMeta(
         Map<String, TypeMeta> types,
         List<OperationMeta> operations,
         Map<String, Object> extensions,
-        Map<String, EntityMeta> entities) {
+        Map<String, EntityMeta> entities,
+        Map<String, TagMeta> tags) {
 
     public DtoMeta(int version, Map<String, EnumMeta> enums, Map<String, TypeMeta> types,
                    List<OperationMeta> operations, Map<String, Object> extensions) {
-        this(version, enums, types, operations, extensions, null);
+        this(version, enums, types, operations, extensions, null, null);
+    }
+
+    public DtoMeta(int version, Map<String, EnumMeta> enums, Map<String, TypeMeta> types,
+                   List<OperationMeta> operations, Map<String, Object> extensions,
+                   Map<String, EntityMeta> entities) {
+        this(version, enums, types, operations, extensions, entities, null);
     }
 }

@@ -20,6 +20,7 @@ import dev.simplecore.simplix.web.meta.model.EnumMeta;
 import dev.simplecore.simplix.web.meta.model.OperationMeta;
 import dev.simplecore.simplix.web.meta.model.ParamMeta;
 import dev.simplecore.simplix.web.meta.model.RequestMeta;
+import dev.simplecore.simplix.web.meta.model.TagMeta;
 import dev.simplecore.simplix.web.meta.model.TypeMeta;
 import dev.simplecore.simplix.web.meta.model.TypeRef;
 import io.swagger.v3.oas.annotations.Operation;
@@ -194,8 +195,36 @@ public class DtoMetaBuilder {
         });
         if (!violations.isEmpty()) throw new SimpliXMetaViolationException(violations);
 
+        Map<String, TagMeta> tags = tags(operations, entities.keySet());
         return new DtoMeta(1, new TreeMap<>(enums), new TreeMap<>(types), operations,
-                extensions.isEmpty() ? null : extensions, entities.isEmpty() ? null : entities);
+                extensions.isEmpty() ? null : extensions, entities.isEmpty() ? null : entities,
+                tags.isEmpty() ? null : tags);
+    }
+
+    /**
+     * One {@link TagMeta} per operation tag that is not named after an entity and whose name the
+     * label bundles carry under {@code entities.<simple name of the tag>}. A second controller
+     * over an entity (the terms among the documents) is named this way; a tag no bundle names is
+     * left out, and its screens take the name of the entity its operations serve.
+     */
+    private Map<String, TagMeta> tags(List<OperationMeta> operations, Set<String> entityNames) {
+        Map<String, TagMeta> result = new TreeMap<>();
+        for (OperationMeta operation : operations) {
+            String tag = operation.tag();
+            if (tag == null || tag.isBlank() || result.containsKey(tag)) continue;
+            String simpleName = tag.substring(tag.lastIndexOf('.') + 1);
+            if (simpleName.isBlank() || entityNames.contains(simpleName)) continue;
+            String labelKey = "entities." + simpleName;
+            Map<String, String> label = labelResolver.apply(labelKey);
+            if (label.isEmpty()) continue;
+            String pluralKey = labelKey + "." + I18nMessagesService.ENTITY_ATTRIBUTE_PREFIX + "plural";
+            String descriptionKey = labelKey + "." + I18nMessagesService.ENTITY_ATTRIBUTE_PREFIX + "description";
+            Map<String, String> plural = labelResolver.apply(pluralKey);
+            Map<String, String> description = labelResolver.apply(descriptionKey);
+            result.put(tag, new TagMeta(labelKey, pluralKey, descriptionKey, label,
+                    plural.isEmpty() ? null : plural, description.isEmpty() ? null : description));
+        }
+        return result;
     }
 
     /**
