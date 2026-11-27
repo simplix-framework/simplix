@@ -1,6 +1,6 @@
 package dev.simplecore.simplix.web.i18n;
 
-import dev.simplecore.simplix.core.enums.LabeledEnum;
+import dev.simplecore.simplix.core.enums.SimpliXLabeledEnum;
 import dev.simplecore.simplix.core.i18n.EntityMessageResolver;
 import dev.simplecore.simplix.core.i18n.EnumMessageResolver;
 import jakarta.persistence.Entity;
@@ -22,7 +22,7 @@ import java.util.*;
  * This service:
  * 1. Auto-detects supported locales from properties files
  * 2. Scans all Entity classes using classpath scanning
- * 3. Scans all LabeledEnum implementations
+ * 3. Scans all SimpliXLabeledEnum implementations
  * 4. Resolves messages for all locales dynamically
  * 5. Builds complete I18nMessagesResponse
  */
@@ -37,7 +37,7 @@ public class I18nMessagesService {
     public static final String ENTITY_ATTRIBUTE_PREFIX = "_";
     private static final String API_VERSION = "1.0.0";
 
-    /** Base packages scanned for {@code @Entity} classes and {@link LabeledEnum} implementations. */
+    /** Base packages scanned for {@code @Entity} classes and {@link SimpliXLabeledEnum} implementations. */
     private final List<String> basePackages;
 
     public I18nMessagesService(List<String> basePackages) {
@@ -342,9 +342,11 @@ public class I18nMessagesService {
     }
 
     /**
-     * Scan all Enum classes implementing LabeledEnum
+     * Scan all Enum classes implementing SimpliXLabeledEnum: the framework's LabeledEnum, or an
+     * application's own interface over the same contract. It is the test SimpliX Meta marks an
+     * enum as labeled by, so the labels exported here cover every enum Meta says has them.
      *
-     * @return Set of LabeledEnum classes sorted by simple name
+     * @return Set of labeled enum classes sorted by simple name
      */
     @SuppressWarnings("unchecked")
     private Set<Class<? extends Enum<?>>> scanEnumClasses() {
@@ -361,8 +363,8 @@ public class I18nMessagesService {
                         String className = extractClassName(resource, basePackage);
                         Class<?> clazz = Class.forName(className);
 
-                        // Filter: only enums implementing LabeledEnum
-                        if (clazz.isEnum() && LabeledEnum.class.isAssignableFrom(clazz)) {
+                        // Filter: only enums that carry labels
+                        if (clazz.isEnum() && SimpliXLabeledEnum.class.isAssignableFrom(clazz)) {
                             enumClasses.add((Class<? extends Enum<?>>) clazz);
                         }
                     } catch (Exception e) {
