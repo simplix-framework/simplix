@@ -81,6 +81,7 @@ ext {
     sendGridVersion = '4.10.3'
     resendVersion = '3.1.0'
     greenMailVersion = '2.0.1'
+    libphonenumberVersion = '9.0.44'
 }
 
 allprojects {

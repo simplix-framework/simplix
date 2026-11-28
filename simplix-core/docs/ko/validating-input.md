@@ -102,6 +102,25 @@ public class MemberService {
 
 값을 거부하지 않고 정리하려면 `HtmlSanitizer`를 사용하세요. [민감한 데이터 보호](./protecting-sensitive-data.md)에 설명이 있습니다.
 
+## 전화번호
+
+`@PhoneNumber`는 실제 전화번호가 아닌 값을 거부합니다. 값은 해당 국가에서 유효한 번호여야 하고, 전화번호 필드가 저장하는 국제 형식(E.164, `+821012345678`)으로 적어야 합니다.
+
+```java
+@PhoneNumber
+@Length(max = 32)
+private String phone;
+```
+
+| 값 | 결과 |
+|---|---|
+| `+821012345678` | 허용 |
+| `+8212` | 거부: 번호의 형식이지만 해당 국가의 번호가 아닙니다 |
+| `010-1234-5678`, `+82 10 1234 5678` | 거부: 저장 형식이 아닙니다 |
+| `null`, 빈 값 | 허용. 번호가 필수이면 `@NotBlank`를 함께 사용하세요 |
+
+메시지 키는 `validation.phoneNumber`입니다. 검사에는 simplix-react의 전화번호 필드가 쓰는 libphonenumber를 사용하므로, 필드가 받은 번호는 서버도 받습니다.
+
 ## 관련 문서
 
 - [API 응답과 오류](./api-responses-and-errors.md)

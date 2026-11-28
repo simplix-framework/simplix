@@ -40,6 +40,9 @@ dependencies {
     // Security Support - OWASP HTML Sanitizer for XSS prevention
     implementation 'com.googlecode.owasp-java-html-sanitizer:owasp-java-html-sanitizer:20220608.1'
 
+    // Phone numbers: the validity of a number for its country (@PhoneNumber)
+    implementation "com.googlecode.libphonenumber:libphonenumber:${libphonenumberVersion}"
+
     // Optional: Spring Cloud Vault for production key management
     compileOnly 'org.springframework.cloud:spring-cloud-starter-vault-config:4.1.0'
 

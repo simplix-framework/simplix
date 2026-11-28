@@ -15,6 +15,10 @@ The notable changes of SimpliX. An entry that links a GitHub commit shows the ch
   - Application classes that generated code calls are named with the `supportClasses` setting
   - A template that fails to render ends the command with exit code 1
 
+- **A phone number that exists (`@PhoneNumber`)**
+  - Refuses a value that is not a valid number of its country written as E.164, such as `+8212` or `010-1234-5678`
+  - The message key is `validation.phoneNumber`
+
 #### Improvements
 - **Every refused declaration in one answer**
   - `GET /dev/meta/dto` answers a refused document with status 409 and every refused declaration, in `message` and one by one in `errorDetail`
@@ -61,6 +65,7 @@ The notable changes of SimpliX. An entry that links a GitHub commit shows the ch
   - Audit timestamps a parent class declares are set when the entity yml does not list them
 
 #### Build and dependencies
+- libphonenumber 9.0.44 in simplix-core, for `@PhoneNumber`
 - searchable-jpa 2.1.2 on the Spring Boot 4 line and 1.2.2 on the Spring Boot 3 line, which add keyword search, server scope, scrolling, projections and aggregates, and leave ordered inserts off by default
 
 ### 2026-08
