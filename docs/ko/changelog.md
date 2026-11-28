@@ -15,6 +15,10 @@ SimpliX의 주요 변경 내용을 기록합니다. 항목에 연결된 GitHub �
   - 생성 코드가 호출하는 애플리케이션 클래스를 `supportClasses` 설정으로 지정
   - 템플릿 렌더링에 실패하면 종료 코드 1로 종료
 
+- **실제 전화번호 검증 (`@PhoneNumber`)**
+  - 해당 국가에서 유효한 번호를 E.164로 적은 값만 허용(`+8212`, `010-1234-5678`은 거부)
+  - 메시지 키는 `validation.phoneNumber`
+
 #### 개선 사항
 - **값 객체를 저장하는 JSON 컬럼**
   - simplix-hibernate가 hypersistence-utils의 JSON 컬럼 타입에 저장 형식을 유지하는 매퍼와 `Serializable`이 아닌 값도 복제하는 복제기를 지정
@@ -66,6 +70,7 @@ SimpliX의 주요 변경 내용을 기록합니다. 항목에 연결된 GitHub �
   - 엔티티 yml에 감사 필드가 없어도 부모 클래스가 선언한 감사 시각을 지정
 
 #### 빌드/의존성
+- simplix-core에 libphonenumber 9.0.44 추가(`@PhoneNumber`)
 - Spring Boot 4 라인은 searchable-jpa 2.1.2, Spring Boot 3 라인은 searchable-jpa 1.2.2로 변경(키워드 검색, 서버 범위 조건, 스크롤, 프로젝션, 집계 추가, 삽입 순서 정렬은 기본으로 비활성화)
 
 ### 2026-08

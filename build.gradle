@@ -82,6 +82,7 @@ ext {
     greenMailVersion = '2.1.15'
     nimbusJoseVersion = '10.10'
     owaspHtmlSanitizerVersion = '20261011.1'
+    libphonenumberVersion = '9.0.44'
     springCloudVaultVersion = '5.0.3'
     shedlockVersion = '7.10.1'
     redissonVersion = '4.8.0'
