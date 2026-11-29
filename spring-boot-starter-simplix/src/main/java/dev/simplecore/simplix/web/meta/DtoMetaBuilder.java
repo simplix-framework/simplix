@@ -240,7 +240,9 @@ public class DtoMetaBuilder {
      * client pairs the reference with its name in every record it receives, so a response without
      * the declared path would draw a bare key; a request body or a search DTO carries no names and
      * is not held to it. A type counts as answered when it is reachable from a response, through
-     * type arguments, nested fields and supertypes.
+     * type arguments and nested fields. A supertype of an answered type is answered through it: the
+     * record a client receives is the subtype's, so a key the supertype declares is named when the
+     * subtype, or a type between the two, carries the path.
      *
      * @return one violation per miss, naming the entity field, the DTO and the path
      */
@@ -257,20 +259,41 @@ public class DtoMetaBuilder {
             if (ref.args() != null) pending.addAll(ref.args());
             String name = "pick".equals(ref.kind()) ? ref.of() : "ref".equals(ref.kind()) ? ref.name() : null;
             if (name == null || !answered.add(name)) continue;
-            TypeMeta type = types.get(name);
-            if (type == null) continue;
-            if (type.extendsType() != null) pending.add(TypeRef.ref(type.extendsType()));
-            for (FieldMeta field : type.fields()) pending.add(field.type());
+            // The fields of a supertype are part of the record, so what they reach is answered too.
+            for (TypeMeta type = types.get(name); type != null;
+                 type = type.extendsType() == null ? null : types.get(type.extendsType())) {
+                for (FieldMeta field : type.fields()) pending.add(field.type());
+            }
         }
         List<String> violations = new ArrayList<>();
         for (TypeMetaFactory.UnresolvedName miss : unresolved) {
-            if (!answered.contains(miss.type())) continue;
+            if (!answered.contains(miss.type()) && !answeredThroughASubtypeWithout(miss, answered, types)) continue;
             violations.add(miss.declaredAt() + " declares nameField \"" + miss.nameField()
                     + "\", and " + miss.type() + " carries " + miss.field()
                     + " but neither a property nor a nested record path of that name; an operation answers with "
                     + miss.type() + ", so add the property or correct the path");
         }
         return violations;
+    }
+
+    /**
+     * Whether an answered type inherits the key from the type the miss was recorded on and carries
+     * the root of the name path nowhere between itself and that type.
+     */
+    private static boolean answeredThroughASubtypeWithout(TypeMetaFactory.UnresolvedName miss, Set<String> answered,
+                                                          Map<String, TypeMeta> types) {
+        String root = miss.nameField().split("\\.")[0];
+        for (String name : answered) {
+            boolean carries = false;
+            boolean inherits = false;
+            for (TypeMeta type = types.get(name); type != null && !inherits;
+                 type = type.extendsType() == null ? null : types.get(type.extendsType())) {
+                carries |= type.fields().stream().anyMatch(field -> root.equals(field.name()));
+                inherits = miss.type().equals(type.extendsType());
+            }
+            if (inherits && !carries) return true;
+        }
+        return false;
     }
 
     /**
