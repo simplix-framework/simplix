@@ -178,6 +178,14 @@ public class DtoMetaBuilder {
             SimpliXDefaultSort sort = operationSorts.get(operation);
             SimpliXListFigures listFigures = operationFigures.get(operation);
             if (sort == null && listFigures == null) return operation;
+            if (operation.entity() == null) {
+                // The order and the figures are checked against the entity of the list. A controller
+                // that names none has nothing to hold them to, and saying so beats failing on the lookup.
+                violations.add("Operation " + operation.id() + " belongs to a controller that declares "
+                        + (sort != null ? "@SimpliXDefaultSort" : "@SimpliXListFigures")
+                        + " and names no entity to check it against");
+                return operation;
+            }
             Class<?> type = entityClasses.get(operation.entity());
             OperationMeta result = operation;
             List<OperationMeta> own = List.of(operation);
