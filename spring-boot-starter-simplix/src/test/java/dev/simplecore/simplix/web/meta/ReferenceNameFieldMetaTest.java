@@ -206,6 +206,34 @@ class ReferenceNameFieldMetaTest {
         public SimpliXApiResponse<EventDTOs.EventDetailDTO> get(@PathVariable String id) { return null; }
     }
 
+    /** A form that answers a subtype of its request body: the key is the body's, the name the form's. */
+    static class Docket {
+        @Id String docketId;
+        @References(value = Person.class, nameField = "actorName") String actorId;
+    }
+
+    static class DocketDTOs {
+        static class DocketCreateDTO {
+            public String actorId;
+        }
+
+        static class DocketFormDTO extends DocketCreateDTO {
+            public String actorName;
+        }
+
+        static class DocketBareFormDTO extends DocketCreateDTO {
+            public String note;
+        }
+    }
+
+    static class DocketRestController extends SimpliXBaseController<Docket, String> {
+        DocketRestController() { super(null); }
+
+        public SimpliXApiResponse<DocketDTOs.DocketFormDTO> form(@PathVariable String id) { return null; }
+
+        public SimpliXApiResponse<DocketDTOs.DocketBareFormDTO> bareForm(@PathVariable String id) { return null; }
+    }
+
     private record Route(String path, RequestMethod method, Object bean, String name, Class<?>... parameters) {}
 
     private static DtoMeta build(Route... routes) throws Exception {
@@ -285,6 +313,22 @@ class ReferenceNameFieldMetaTest {
                 .hasMessageContaining(Slip.class.getName() + ".actorId")
                 .hasMessageContaining("\"actorName\"")
                 .hasMessageContaining("SlipDetailDTO");
+    }
+
+    @Test
+    void aSubtypeThatCarriesTheNameAnswersForTheKeyItInherits() throws Exception {
+        DocketRestController controller = new DocketRestController();
+        DtoMeta meta = build(new Route("/dockets/{id}/edit", RequestMethod.GET, controller, "form", String.class));
+        assertThat(meta.types()).containsKey("DocketFormDTO");
+    }
+
+    @Test
+    void aSubtypeThatInheritsTheKeyWithoutTheNameFailsTheBuild() {
+        DocketRestController controller = new DocketRestController();
+        assertThatThrownBy(() -> build(new Route("/dockets/{id}/bare", RequestMethod.GET, controller, "bareForm", String.class)))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining(Docket.class.getName() + ".actorId")
+                .hasMessageContaining("\"actorName\"");
     }
 
     @Test
