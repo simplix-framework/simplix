@@ -138,6 +138,15 @@ class MetaViolationsTest {
     @SimpliXListFigures(statusCounts = "ghost")
     static class CrateByWeight extends CrateRestController {}
 
+    /** Lists rows of no entity, and declares figures nothing can check. */
+    @SimpliXListFigures(timeAxis = "loggedAt")
+    static class LedgerReportController {
+        @PostMapping("/search")
+        public SimpliXApiResponse<Page<ShelfDTO>> search(@RequestBody SearchCondition<ShelfSearchDTO> condition) {
+            return null;
+        }
+    }
+
     private static Map<RequestMappingInfo, HandlerMethod> handlers(ShelfRestController shelves,
                                                                    CrateRestController crates) throws Exception {
         RequestMappingInfo.BuilderConfiguration config = new RequestMappingInfo.BuilderConfiguration();
@@ -191,6 +200,21 @@ class MetaViolationsTest {
         // checked once the types are complete.
         assertThat(refused.violations()).isNotEmpty().allSatisfy(violation -> assertThat(violation)
                 .contains("@References(entity = \"Depot\")").contains("serves no entity"));
+    }
+
+    @Test
+    void figuresOnAControllerOfNoEntityAreRefused() throws Exception {
+        Map<RequestMappingInfo, HandlerMethod> handlers = handlers(new ShelfRestController(), new CrateRestController());
+        RequestMappingInfo.BuilderConfiguration config = new RequestMappingInfo.BuilderConfiguration();
+        config.setPatternParser(new PathPatternParser());
+        handlers.put(RequestMappingInfo.paths("/ledger/search").methods(RequestMethod.POST).options(config).build(),
+                new HandlerMethod(new LedgerReportController(),
+                        LedgerReportController.class.getMethod("search", SearchCondition.class)));
+
+        assertThatThrownBy(() -> builder().build(handlers))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("@SimpliXListFigures")
+                .hasMessageContaining("names no entity to check it against");
     }
 
     @Test
