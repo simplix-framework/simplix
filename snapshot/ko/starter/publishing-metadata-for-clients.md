@@ -61,7 +61,7 @@ simplix:
 |---|---|
 | `GET /dev/i18n/messages` | 버전, 지원 로케일, 엔티티 라벨, 열거형 라벨 전체 |
 | `GET /dev/i18n/entities` | 엔티티와 필드의 로케일별 라벨 |
-| `GET /dev/i18n/enums` | `LabeledEnum`을 구현한 열거형의 상수별 로케일별 라벨 |
+| `GET /dev/i18n/enums` | `SimpliXLabeledEnum`(`LabeledEnum` 또는 이를 확장한 애플리케이션의 인터페이스)을 구현한 열거형의 상수별 로케일별 라벨 |
 | `GET /dev/i18n/locales` | 라벨 번들이 존재하는 로케일 |
 
 라벨은 `messages/entities`와 `messages/enums` 아래의 번들에서 읽습니다. [메시지와 로케일](ko/starter/messages-and-locales.md)을 참고하세요. `catalog-messages.properties`와 `catalog-messages_ko.properties`가 있으면 `Author` 항목은 다음과 같습니다.

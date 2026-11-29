@@ -15,6 +15,10 @@ The notable changes of SimpliX. An entry that links a GitHub commit shows the ch
   - Application classes that generated code calls are named with the `supportClasses` setting
   - A template that fails to render ends the command with exit code 1
 
+- **A phone number that exists (`@PhoneNumber`)**
+  - Refuses a value that is not a valid number of its country written as E.164, such as `+8212` or `010-1234-5678`
+  - The message key is `validation.phoneNumber`
+
 #### Improvements
 - **JSON columns that hold value objects**
   - simplix-hibernate hands the JSON column type of hypersistence-utils a mapper that keeps the stored form and a copy that works for values that are not `Serializable`
@@ -26,6 +30,9 @@ The notable changes of SimpliX. An entry that links a GitHub commit shows the ch
 
 - **Imports kept across a template change**
   - `promote` keeps an import a template dropped while code written into the file still names the class
+
+- **A name for a second controller over an entity**
+  - SimpliX Meta publishes the display name of an operation tag that is not named after an entity (`tags`), read from `entities.<Tag>`, `entities.<Tag>._plural` and `entities.<Tag>._description`
 
 - **Labels of computed properties**
   - `@FieldLabel` can sit on a getter, for a property no field holds, and SimpliX Meta reads the label from there
@@ -42,6 +49,9 @@ The notable changes of SimpliX. An entry that links a GitHub commit shows the ch
   - A `generator-simplix.json` is read while that file is absent, and `version --write` renames it
 
 #### Fixes
+- **Request parameters with a default value in SimpliX Meta**
+  - A request parameter that declares a default value is reported as optional, as Spring fills it from the default when a request leaves it out. It was reported as required, so a client generated from the document had to send it
+
 - **Validation of collection bodies**
   - A request whose collection element fails validation is answered with status 400 and `VAL_VALIDATION_FAILED`, one entry per failing field with the position of its element, instead of an internal server error
   - A generated controller validates every element of the bodies of `PATCH <path>` and `PATCH <path>/order`, which were accepted unchecked
@@ -60,6 +70,7 @@ The notable changes of SimpliX. An entry that links a GitHub commit shows the ch
   - Audit timestamps a parent class declares are set when the entity yml does not list them
 
 #### Build and dependencies
+- libphonenumber 9.0.44 in simplix-core, for `@PhoneNumber`
 - searchable-jpa 2.1.2 on the Spring Boot 4 line and 1.2.2 on the Spring Boot 3 line, which add keyword search, server scope, scrolling, projections and aggregates, and leave ordered inserts off by default
 
 ### 2026-08

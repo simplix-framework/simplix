@@ -13,6 +13,7 @@ The endpoint is registered with `simplix.dev.meta.enabled: true`; see [Publishin
 | `types` | map of `TypeMeta` | the DTOs and other classes the operations exchange, by simple name |
 | `operations` | list of `OperationMeta` | every handler method of the application |
 | `entities` | map of `EntityMeta` | the entities a `SimpliXBaseController` serves, by simple name |
+| `tags` | map of `TagMeta` | the operation tags that carry a display name of their own, by tag; absent when there are none |
 | `extensions` | map | values other modules add to the document; absent when there are none |
 
 The Java record of the document is `DtoMeta`.
@@ -248,6 +249,29 @@ The kinds of constraint are `notBlank`, `notEmpty`, `minLength`, `maxLength`, `m
 | `label`, `plural`, `description` | map | the texts in every locale whose bundle has the key |
 | `holders` | list of `HolderMeta` | the entities whose records refer to this one: `entity`, `field`, `operators` and the `searchOperation` that lists them |
 | `defaultSort`, `statusCounts`, `aggregates` |  | the list settings of the entity, as on an operation |
+
+## TagMeta
+
+A second controller over an entity another controller already serves (the terms among the agreement documents) has a tag of its own, and a screen over it is titled by its own name. The name is read from the entity label bundles under the simple name of the tag: `entities.<Tag>`, `entities.<Tag>._plural` and `entities.<Tag>._description`. A tag named after an entity has no entry, since the entity carries its name. A tag whose name no bundle carries has no entry either, and its screens are titled by the entity its operations name.
+
+```json
+{
+  "library.catalog.FeaturedAuthor" : {
+    "labelKey" : "entities.FeaturedAuthor",
+    "pluralKey" : "entities.FeaturedAuthor._plural",
+    "descriptionKey" : "entities.FeaturedAuthor._description",
+    "label" : {
+      "en" : "Featured author",
+      "ko" : "추천 작가"
+    }
+  }
+}
+```
+
+| Field | Type | Holds |
+|---|---|---|
+| `labelKey`, `pluralKey`, `descriptionKey` | text | the message keys of the name, the plural and the description |
+| `label`, `plural`, `description` | map | the texts in every locale whose bundle has the key; `plural` and `description` are absent when no bundle has theirs |
 
 ## The label document
 

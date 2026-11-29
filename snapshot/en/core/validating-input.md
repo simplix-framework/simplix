@@ -102,6 +102,25 @@ public class MemberService {
 
 To clean a value instead of refusing it, use `HtmlSanitizer`; see [Protecting sensitive data](en/core/protecting-sensitive-data.md).
 
+## Phone numbers
+
+`@PhoneNumber` refuses a value that names no phone number. The value has to be a valid number of its country, written in the international form a phone field stores (E.164, `+821012345678`).
+
+```java
+@PhoneNumber
+@Length(max = 32)
+private String phone;
+```
+
+| Value | Result |
+|---|---|
+| `+821012345678` | accepted |
+| `+8212` | refused: the form of a number, and no number of the country |
+| `010-1234-5678`, `+82 10 1234 5678` | refused: not the stored form |
+| `null`, blank | accepted; add `@NotBlank` where the number is required |
+
+The message key is `validation.phoneNumber`. The check uses libphonenumber, the library the phone fields of simplix-react validate with, so a number the field accepts is a number the server accepts.
+
 ## Related documents
 
 - [API responses and errors](en/core/api-responses-and-errors.md)

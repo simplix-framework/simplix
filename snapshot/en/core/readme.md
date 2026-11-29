@@ -23,7 +23,7 @@ dependencies {
 | model entities and repositories | `SimpliXBaseEntity`, `SimpliXBaseRepository`, `SimpliXCompositeKey`, `@UuidV7Generator` | [Entities and repositories](en/core/entities-and-repositories.md) |
 | keep records in a hierarchy | `TreeEntity`, `SimpliXTreeRepository`, `SimpliXTreeBaseService` | [Tree structures](en/core/tree-structures.md) |
 | answer requests in one shape | `SimpliXApiResponse`, `ErrorCode`, `SimpliXGeneralException` | [API responses and errors](en/core/api-responses-and-errors.md) |
-| check input | `@Unique`, `@UniqueFields`, `@ValidateWith`, `@SafeHtml` | [Validating input](en/core/validating-input.md) |
+| check input | `@Unique`, `@UniqueFields`, `@ValidateWith`, `@SafeHtml`, `@PhoneNumber` | [Validating input](en/core/validating-input.md) |
 | protect personal data | `HtmlSanitizer`, `DataMaskingUtils`, `LogMasker`, `HashingUtils`, `@MaskSensitive` | [Protecting sensitive data](en/core/protecting-sensitive-data.md) |
 | convert values | `BooleanConverter`, `EnumConverter`, `DateTimeConverter`, `SimpliXLabeledEnum` | [Converting types](en/core/converting-types.md) |
 | serve text in the reader's language | `@I18nTrans` | [Translating fields](en/core/translating-fields.md) |

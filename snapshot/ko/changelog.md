@@ -15,6 +15,10 @@ SimpliX의 주요 변경 내용을 기록합니다. 항목에 연결된 GitHub �
   - 생성 코드가 호출하는 애플리케이션 클래스를 `supportClasses` 설정으로 지정
   - 템플릿 렌더링에 실패하면 종료 코드 1로 종료
 
+- **실제 전화번호 검증 (`@PhoneNumber`)**
+  - 해당 국가에서 유효한 번호를 E.164로 적은 값만 허용(`+8212`, `010-1234-5678`은 거부)
+  - 메시지 키는 `validation.phoneNumber`
+
 #### 개선 사항
 - **값 객체를 저장하는 JSON 컬럼**
   - simplix-hibernate가 hypersistence-utils의 JSON 컬럼 타입에 저장 형식을 유지하는 매퍼와 `Serializable`이 아닌 값도 복제하는 복제기를 지정
@@ -26,6 +30,9 @@ SimpliX의 주요 변경 내용을 기록합니다. 항목에 연결된 GitHub �
 
 - **템플릿 변경 시 import 유지**
   - 템플릿이 import를 삭제해도 파일에 직접 작성한 코드가 그 클래스를 사용하면 `promote`가 import를 남김
+
+- **엔티티의 두 번째 컨트롤러 이름**
+  - 엔티티와 이름이 다른 오퍼레이션 태그의 표시 이름을 SimpliX Meta가 `tags`로 제공함. `entities.<Tag>`, `entities.<Tag>._plural`, `entities.<Tag>._description`에서 읽음
 
 - **계산 속성의 라벨**
   - 필드 없이 getter가 계산하는 속성은 getter에 `@FieldLabel`을 지정할 수 있고, SimpliX Meta가 그 라벨을 읽음
@@ -42,6 +49,9 @@ SimpliX의 주요 변경 내용을 기록합니다. 항목에 연결된 GitHub �
   - 이 파일이 없으면 `generator-simplix.json`을 읽고, `version --write`가 파일 이름을 새 이름으로 바꿈
 
 #### 수정 사항
+- **SimpliX Meta의 기본값이 있는 요청 매개변수**
+  - 기본값을 선언한 요청 매개변수를 선택 항목으로 표시. 요청에 값이 없으면 Spring이 기본값을 사용하는데도 필수로 표시해, 문서에서 생성한 클라이언트가 항상 값을 전송해야 했음
+
 - **컬렉션 본문의 검증**
   - 컬렉션 요소가 검증에 실패한 요청에 내부 서버 오류 대신 상태 400과 `VAL_VALIDATION_FAILED`로 응답하고, 실패한 필드마다 요소의 위치를 포함한 항목을 반환
   - 생성된 컨트롤러가 `PATCH <path>`와 `PATCH <path>/order` 본문의 모든 요소를 검증. 이전에는 검증 없이 받았음
@@ -60,6 +70,7 @@ SimpliX의 주요 변경 내용을 기록합니다. 항목에 연결된 GitHub �
   - 엔티티 yml에 감사 필드가 없어도 부모 클래스가 선언한 감사 시각을 지정
 
 #### 빌드/의존성
+- simplix-core에 libphonenumber 9.0.44 추가(`@PhoneNumber`)
 - Spring Boot 4 라인은 searchable-jpa 2.1.2, Spring Boot 3 라인은 searchable-jpa 1.2.2로 변경(키워드 검색, 서버 범위 조건, 스크롤, 프로젝션, 집계 추가, 삽입 순서 정렬은 기본으로 비활성화)
 
 ### 2026-08

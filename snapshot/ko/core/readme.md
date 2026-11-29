@@ -23,7 +23,7 @@ dependencies {
 | 엔티티와 저장소 모델링 | `SimpliXBaseEntity`, `SimpliXBaseRepository`, `SimpliXCompositeKey`, `@UuidV7Generator` | [엔티티와 저장소](ko/core/entities-and-repositories.md) |
 | 계층 구조로 레코드 관리 | `TreeEntity`, `SimpliXTreeRepository`, `SimpliXTreeBaseService` | [트리 구조](ko/core/tree-structures.md) |
 | 같은 형태로 요청에 응답 | `SimpliXApiResponse`, `ErrorCode`, `SimpliXGeneralException` | [API 응답과 오류](ko/core/api-responses-and-errors.md) |
-| 입력 검사 | `@Unique`, `@UniqueFields`, `@ValidateWith`, `@SafeHtml` | [입력 검증](ko/core/validating-input.md) |
+| 입력 검사 | `@Unique`, `@UniqueFields`, `@ValidateWith`, `@SafeHtml`, `@PhoneNumber` | [입력 검증](ko/core/validating-input.md) |
 | 개인정보 보호 | `HtmlSanitizer`, `DataMaskingUtils`, `LogMasker`, `HashingUtils`, `@MaskSensitive` | [민감한 데이터 보호](ko/core/protecting-sensitive-data.md) |
 | 값 변환 | `BooleanConverter`, `EnumConverter`, `DateTimeConverter`, `SimpliXLabeledEnum` | [타입 변환](ko/core/converting-types.md) |
 | 독자의 언어로 문구 제공 | `@I18nTrans` | [필드 번역](ko/core/translating-fields.md) |

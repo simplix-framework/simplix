@@ -61,7 +61,7 @@ A declaration the document cannot describe is refused: a default sort its search
 |---|---|
 | `GET /dev/i18n/messages` | the version, the supported locales, the entity labels and the enum labels together |
 | `GET /dev/i18n/entities` | the label of each entity and of each of its fields, per locale |
-| `GET /dev/i18n/enums` | the label of each constant of each enum that implements `LabeledEnum`, per locale |
+| `GET /dev/i18n/enums` | the label of each constant of each enum that implements `SimpliXLabeledEnum` (`LabeledEnum`, or an application's own interface over it), per locale |
 | `GET /dev/i18n/locales` | the locales the label bundles exist in |
 
 The labels come from the bundles under `messages/entities` and `messages/enums`; see [Messages and locales](en/starter/messages-and-locales.md). With `catalog-messages.properties` and `catalog-messages_ko.properties` in place, the entry of `Author` reads as follows.

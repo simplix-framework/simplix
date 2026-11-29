@@ -13,6 +13,7 @@
 | `types` | map of `TypeMeta` | 오퍼레이션이 주고받는 DTO와 클래스. 단순 이름이 키입니다 |
 | `operations` | list of `OperationMeta` | 애플리케이션의 모든 핸들러 메서드 |
 | `entities` | map of `EntityMeta` | `SimpliXBaseController`가 제공하는 엔티티. 단순 이름이 키입니다 |
+| `tags` | map of `TagMeta` | 자체 표시 이름이 있는 오퍼레이션 태그. 태그가 키이고, 없으면 제외합니다 |
 | `extensions` | map | 다른 모듈이 문서에 추가한 값. 없으면 제외합니다 |
 
 문서의 Java 레코드는 `DtoMeta`입니다.
@@ -248,6 +249,29 @@ Java 레코드는 `TypeMeta`입니다.
 | `label`, `plural`, `description` | map | 번들에 해당 키가 있는 모든 로케일의 문구 |
 | `holders` | list of `HolderMeta` | 이 엔티티를 참조하는 엔티티. `entity`, `field`, `operators`, 목록을 조회하는 `searchOperation`으로 구성됩니다 |
 | `defaultSort`, `statusCounts`, `aggregates` |  | 엔티티의 목록 설정. 오퍼레이션의 값과 같은 형식입니다 |
+
+## TagMeta
+
+다른 컨트롤러가 이미 제공하는 엔티티를 두 번째 컨트롤러가 제공하면(서약 문서 중 약관) 그 컨트롤러에는 자체 태그가 있고, 그 태그의 화면은 자체 이름으로 제목을 표시합니다. 이름은 엔티티 라벨 번들에서 태그의 단순 이름으로 읽습니다: `entities.<Tag>`, `entities.<Tag>._plural`, `entities.<Tag>._description`. 엔티티와 이름이 같은 태그는 엔티티가 이름을 제공하므로 항목이 없습니다. 번들에 이름이 없는 태그도 항목이 없고, 그 태그의 화면은 오퍼레이션이 지칭하는 엔티티의 이름으로 제목을 표시합니다.
+
+```json
+{
+  "library.catalog.FeaturedAuthor" : {
+    "labelKey" : "entities.FeaturedAuthor",
+    "pluralKey" : "entities.FeaturedAuthor._plural",
+    "descriptionKey" : "entities.FeaturedAuthor._description",
+    "label" : {
+      "en" : "Featured author",
+      "ko" : "추천 작가"
+    }
+  }
+}
+```
+
+| 필드 | 타입 | 내용 |
+|---|---|---|
+| `labelKey`, `pluralKey`, `descriptionKey` | text | 이름, 복수형, 설명의 메시지 키 |
+| `label`, `plural`, `description` | map | 번들에 해당 키가 있는 모든 로케일의 문구. `plural`과 `description`은 해당 키가 어느 번들에도 없으면 제외합니다 |
 
 ## 라벨 문서
 
