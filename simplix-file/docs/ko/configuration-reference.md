@@ -22,7 +22,8 @@
 | `storage.local.public-url-prefix` | `/files` | 저장 경로 앞에 추가해 URL을 구성하는 값 |
 | `storage.s3.endpoint` | 없음 | AWS가 아닌 저장소의 엔드포인트 |
 | `storage.s3.bucket` | 없음 | 버킷. 필수입니다 |
-| `storage.s3.access-key`, `storage.s3.secret-key` | 없음 | 인증 정보. 필수입니다 |
+| `storage.s3.credentials` | `static` | 인증 정보를 가져오는 위치(`StorageProperties.S3Credentials`). `static`은 `access-key`와 `secret-key`로, `chain`은 AWS SDK 기본 자격 증명 체인으로 서명합니다 |
+| `storage.s3.access-key`, `storage.s3.secret-key` | 없음 | 인증 정보. `credentials=static`에서 필수이고, `chain`에서는 사용하지 않습니다 |
 | `storage.s3.region` | `us-east-1` | 리전 |
 | `storage.s3.path-style-access` | `true` | MinIO에 필요한 경로 방식으로 버킷을 지정합니다 |
 | `storage.s3.public-url-prefix` | 없음 | 공개 기본 URL. 지정하면 URL에 서명하지 않습니다 |

@@ -22,7 +22,8 @@ Every property of the module, under `simplix.file`.
 | `storage.local.public-url-prefix` | `/files` | put in front of a stored path to make its URL |
 | `storage.s3.endpoint` | none | the endpoint of a store other than AWS |
 | `storage.s3.bucket` | none | the bucket; required |
-| `storage.s3.access-key`, `storage.s3.secret-key` | none | the credentials; required |
+| `storage.s3.credentials` | `static` | where the credentials come from (`StorageProperties.S3Credentials`): `static` signs with `access-key` and `secret-key`, `chain` with the AWS SDK default credentials chain |
+| `storage.s3.access-key`, `storage.s3.secret-key` | none | the credentials; required with `credentials=static`, not used with `chain` |
 | `storage.s3.region` | `us-east-1` | the region |
 | `storage.s3.path-style-access` | `true` | addresses the bucket in the path, as MinIO needs |
 | `storage.s3.public-url-prefix` | none | a public base URL; with it, URLs are not signed |
