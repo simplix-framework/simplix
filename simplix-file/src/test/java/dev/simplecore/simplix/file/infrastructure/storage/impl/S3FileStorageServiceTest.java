@@ -18,6 +18,8 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.core.io.Resource;
 import software.amazon.awssdk.core.ResponseBytes;
 import software.amazon.awssdk.core.sync.RequestBody;
+import software.amazon.awssdk.auth.credentials.AnonymousCredentialsProvider;
+import software.amazon.awssdk.auth.credentials.AwsCredentialsProvider;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.*;
 import software.amazon.awssdk.services.s3.presigner.S3Presigner;
@@ -82,12 +84,17 @@ class S3FileStorageServiceTest {
         };
         S3ClientFactory factory = new S3ClientFactory() {
             @Override
-            public S3Client createClient(StorageProperties.S3StorageConfig config) {
+            public AwsCredentialsProvider createCredentials(StorageProperties.S3StorageConfig config) {
+                return AnonymousCredentialsProvider.create();
+            }
+
+            @Override
+            public S3Client createClient(StorageProperties.S3StorageConfig config, AwsCredentialsProvider credentials) {
                 return s3Client;
             }
 
             @Override
-            public S3Presigner createPresigner(StorageProperties.S3StorageConfig config) {
+            public S3Presigner createPresigner(StorageProperties.S3StorageConfig config, AwsCredentialsProvider credentials) {
                 return s3Presigner;
             }
         };

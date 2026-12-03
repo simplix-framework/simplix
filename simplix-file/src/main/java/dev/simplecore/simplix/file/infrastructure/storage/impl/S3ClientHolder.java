@@ -2,6 +2,7 @@ package dev.simplecore.simplix.file.infrastructure.storage.impl;
 
 import dev.simplecore.simplix.file.config.StorageProperties;
 import lombok.extern.slf4j.Slf4j;
+import software.amazon.awssdk.auth.credentials.AwsCredentialsProvider;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 
@@ -10,7 +11,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * The S3 client, presigner and settings built for one revision of the configuration.
+ * The credentials provider, S3 client, presigner and settings built for one revision of the
+ * configuration.
  * <p>
  * Lifetime rule: every operation holds a lease on the holder it started with. When the
  * configuration changes the service installs a new holder and retires the old one; the old
@@ -24,6 +26,7 @@ final class S3ClientHolder {
 
     private final long revision;
     private final StorageProperties.S3StorageConfig config;
+    private final AwsCredentialsProvider credentials;
     private final S3Client client;
     private final S3Presigner presigner;
     private final List<String> problems;
@@ -33,22 +36,24 @@ final class S3ClientHolder {
     private final AtomicBoolean closed = new AtomicBoolean();
 
     private S3ClientHolder(long revision, StorageProperties.S3StorageConfig config,
-                           S3Client client, S3Presigner presigner, List<String> problems) {
+                           AwsCredentialsProvider credentials, S3Client client, S3Presigner presigner,
+                           List<String> problems) {
         this.revision = revision;
         this.config = config;
+        this.credentials = credentials;
         this.client = client;
         this.presigner = presigner;
         this.problems = List.copyOf(problems);
     }
 
     static S3ClientHolder configured(long revision, StorageProperties.S3StorageConfig config,
-                                     S3Client client, S3Presigner presigner) {
-        return new S3ClientHolder(revision, config, client, presigner, List.of());
+                                     AwsCredentialsProvider credentials, S3Client client, S3Presigner presigner) {
+        return new S3ClientHolder(revision, config, credentials, client, presigner, List.of());
     }
 
     static S3ClientHolder unconfigured(long revision, StorageProperties.S3StorageConfig config,
                                        List<String> problems) {
-        return new S3ClientHolder(revision, config, null, null, problems);
+        return new S3ClientHolder(revision, config, null, null, null, problems);
     }
 
     long revision() {
@@ -95,7 +100,8 @@ final class S3ClientHolder {
     }
 
     /**
-     * Mark the holder as replaced. Its clients close when no lease is outstanding.
+     * Mark the holder as replaced. Its clients and credentials provider close when no lease is
+     * outstanding.
      */
     void retire() {
         retired = true;
@@ -114,6 +120,9 @@ final class S3ClientHolder {
         }
         closeQuietly(client);
         closeQuietly(presigner);
+        if (credentials instanceof AutoCloseable closable) {
+            closeQuietly(closable);
+        }
     }
 
     private static void closeQuietly(AutoCloseable resource) {

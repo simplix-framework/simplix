@@ -3,6 +3,8 @@ package dev.simplecore.simplix.file.infrastructure.storage.impl;
 import dev.simplecore.simplix.file.config.FileProperties;
 import dev.simplecore.simplix.file.config.StorageProperties;
 import dev.simplecore.simplix.file.infrastructure.storage.StorageConfigurationSource;
+import software.amazon.awssdk.auth.credentials.AnonymousCredentialsProvider;
+import software.amazon.awssdk.auth.credentials.AwsCredentialsProvider;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 
@@ -71,23 +73,43 @@ final class S3TestSupport {
     static final class RecordingFactory implements S3ClientFactory {
         final List<FakeS3Client> clients = Collections.synchronizedList(new ArrayList<>());
         final List<S3Presigner> presigners = Collections.synchronizedList(new ArrayList<>());
+        final List<AwsCredentialsProvider> credentials = Collections.synchronizedList(new ArrayList<>());
+        final List<AwsCredentialsProvider> clientCredentials = Collections.synchronizedList(new ArrayList<>());
+        final List<AwsCredentialsProvider> presignerCredentials = Collections.synchronizedList(new ArrayList<>());
+        final List<StorageProperties.S3StorageConfig> configs = Collections.synchronizedList(new ArrayList<>());
         final AtomicInteger builds = new AtomicInteger();
         private final Supplier<S3Presigner> presignerSupplier;
+        private final Supplier<AwsCredentialsProvider> credentialsSupplier;
 
         RecordingFactory(Supplier<S3Presigner> presignerSupplier) {
+            this(presignerSupplier, AnonymousCredentialsProvider::create);
+        }
+
+        RecordingFactory(Supplier<S3Presigner> presignerSupplier, Supplier<AwsCredentialsProvider> credentialsSupplier) {
             this.presignerSupplier = presignerSupplier;
+            this.credentialsSupplier = credentialsSupplier;
         }
 
         @Override
-        public S3Client createClient(StorageProperties.S3StorageConfig config) {
+        public AwsCredentialsProvider createCredentials(StorageProperties.S3StorageConfig config) {
+            AwsCredentialsProvider provider = credentialsSupplier.get();
+            credentials.add(provider);
+            configs.add(config);
+            return provider;
+        }
+
+        @Override
+        public S3Client createClient(StorageProperties.S3StorageConfig config, AwsCredentialsProvider credentials) {
             builds.incrementAndGet();
+            clientCredentials.add(credentials);
             FakeS3Client client = new FakeS3Client();
             clients.add(client);
             return client;
         }
 
         @Override
-        public S3Presigner createPresigner(StorageProperties.S3StorageConfig config) {
+        public S3Presigner createPresigner(StorageProperties.S3StorageConfig config, AwsCredentialsProvider credentials) {
+            presignerCredentials.add(credentials);
             S3Presigner presigner = presignerSupplier.get();
             presigners.add(presigner);
             return presigner;
