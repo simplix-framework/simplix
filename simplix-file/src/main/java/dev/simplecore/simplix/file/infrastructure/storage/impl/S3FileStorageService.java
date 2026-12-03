@@ -24,6 +24,7 @@ import org.springframework.util.StringUtils;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
 import software.amazon.awssdk.core.exception.SdkException;
 import software.amazon.awssdk.core.sync.RequestBody;
+import software.amazon.awssdk.auth.credentials.AwsCredentialsProvider;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.*;
 import software.amazon.awssdk.services.s3.presigner.S3Presigner;
@@ -662,18 +663,36 @@ public class S3FileStorageService implements FileStorageService {
             return S3ClientHolder.unconfigured(revision, config, missing);
         }
 
+        List<String> conflicting = config.conflictingSettings();
+        if (!conflicting.isEmpty()) {
+            List<String> problems = conflicting.stream()
+                .map(name -> name + " (not used with credentials=chain)")
+                .toList();
+            log.info("S3 storage settings conflict: {}", String.join(", ", problems));
+            return S3ClientHolder.unconfigured(revision, config, problems);
+        }
+
+        AwsCredentialsProvider credentials = null;
         S3Client client = null;
         try {
-            client = clientFactory.createClient(config);
-            S3Presigner presigner = clientFactory.createPresigner(config);
+            credentials = clientFactory.createCredentials(config);
+            client = clientFactory.createClient(config, credentials);
+            S3Presigner presigner = clientFactory.createPresigner(config, credentials);
             ensureBucketExists(client, config.getBucket());
-            log.info("Built S3 storage clients for revision {} with endpoint: {}, bucket: {}",
-                revision, config.getEndpoint(), config.getBucket());
-            return S3ClientHolder.configured(revision, config, client, presigner);
+            log.info("Built S3 storage clients for revision {} with endpoint: {}, bucket: {}, credentials: {}",
+                revision, config.getEndpoint(), config.getBucket(), config.getCredentials());
+            return S3ClientHolder.configured(revision, config, credentials, client, presigner);
         } catch (IllegalArgumentException | SdkException e) {
             log.warn("S3 storage settings are unusable: {}", e.toString());
             if (client != null) {
                 client.close();
+            }
+            if (credentials instanceof AutoCloseable closable) {
+                try {
+                    closable.close();
+                } catch (Exception closeFailure) {
+                    log.warn("Failed to close an S3 credentials provider: {}", closeFailure.toString());
+                }
             }
             return S3ClientHolder.unconfigured(revision, config, List.of("endpoint or region is invalid"));
         }

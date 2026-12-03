@@ -40,7 +40,7 @@ class S3PresignTest {
 
     private static S3FileStorageService newService(StorageProperties.S3StorageConfig config) {
         DefaultS3ClientFactory real = new DefaultS3ClientFactory();
-        RecordingFactory factory = new RecordingFactory(() -> real.createPresigner(config));
+        RecordingFactory factory = new RecordingFactory(() -> real.createPresigner(config, real.createCredentials(config)));
         return S3TestSupport.service(new MutableSource(config), factory);
     }
 
