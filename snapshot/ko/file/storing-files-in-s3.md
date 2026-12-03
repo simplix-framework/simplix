@@ -32,10 +32,47 @@ simplix:
         path-style-access: true
 ```
 
-- `bucket`, `access-key`, `secret-key`는 필수입니다. 하나라도 없으면 애플리케이션은 시작되지만 `isConfigured()`가 false를 반환하고, 모든 연산이 누락된 설정 이름이 포함된 `NOT_CONFIGURED` 코드의 `StorageException`을 발생시킵니다.
+- `bucket`은 필수입니다. `credentials`가 기본값 `static`이면 `access-key`, `secret-key`도 필수입니다. 하나라도 없으면 애플리케이션은 시작되지만 `isConfigured()`가 false를 반환하고, 모든 연산이 누락된 설정 이름이 포함된 `NOT_CONFIGURED` 코드의 `StorageException`을 발생시킵니다.
 - `endpoint`에는 AWS가 아닌 저장소를 지정합니다. AWS S3에서는 지정하지 않습니다.
 - `path-style-access`의 기본값은 MinIO에 필요한 `true`입니다. AWS S3에서는 `false`를 사용합니다.
 - 버킷이 없으면 저장소를 처음 사용할 때 생성합니다. 인증 정보에 생성 권한이 있어야 합니다.
+
+### 설정 밖에 둔 인증 정보로 서명
+
+`credentials`는 저장소가 요청에 서명할 때 쓰는 인증 정보를 어디서 가져올지 지정합니다.
+
+| `credentials` | 서명에 쓰는 인증 정보 | 필수 설정 |
+|---|---|---|
+| `static` (기본값) | 이 설정의 `access-key`와 `secret-key` | `bucket`, `access-key`, `secret-key` |
+| `chain` | AWS SDK 기본 자격 증명 체인(default credentials chain) | `bucket` |
+
+```yaml
+# AWS S3 on ECS, signed with the task role
+simplix:
+  file:
+    storage:
+      provider: s3
+      s3:
+        credentials: chain
+        bucket: library-files
+        region: ap-northeast-2
+        path-style-access: false
+```
+
+체인은 아래 위치를 순서대로 확인하고, 인증 정보가 있는 첫 위치의 값을 사용합니다.
+
+1. Java 시스템 속성 `aws.accessKeyId`, `aws.secretAccessKey`
+2. 환경 변수 `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`
+3. 웹 ID 토큰(EKS의 서비스 계정용 IAM 역할)
+4. `~/.aws/credentials`와 `~/.aws/config`의 프로필
+5. 컨테이너 자격 증명 엔드포인트(ECS 작업 역할, EKS Pod Identity)
+6. EC2 인스턴스 메타데이터
+
+- `chain`은 AWS 전용이 아닙니다. 1, 2, 4번 위치 중 한 곳에 MinIO, RustFS 같은 S3 호환 저장소의 키를 두면 그 저장소에도 서명합니다. 3, 5, 6번 위치는 AWS 인증 정보만 제공합니다.
+- `credentials` 속성을 비워 두면 기본값 `static`으로 동작합니다. `StorageConfigurationSource`가 `credentials` 값 없이 설정을 반환하면 저장소는 설정되지 않은 상태가 되고, 누락된 설정으로 `credentials`를 보고합니다.
+- `chain`에서는 `access-key`와 `secret-key`를 사용하지 않습니다. 둘 중 하나라도 지정하면 저장소는 설정되지 않은 상태가 되어, `isConfigured()`가 false를 반환하고 모든 연산이 해당 설정 이름이 포함된 `NOT_CONFIGURED`를 발생시킵니다.
+- 인증 정보는 첫 요청에서 조회합니다. 저장소가 시작할 때 수행하는 버킷 확인이 첫 요청입니다. ECS에서는 컨테이너 자격 증명 엔드포인트에서 인증 정보를 바로 받습니다. 인증 정보가 있는 위치가 하나도 없으면 인스턴스 메타데이터 조회가 시간 초과된 뒤에 조회를 마치고, 저장소가 SDK의 메시지를 로그에 기록합니다.
+- 서명된 링크는 서명에 쓴 인증 정보가 만료되면 함께 만료됩니다. 작업 역할처럼 임시 인증 정보를 쓰면 링크에 지정한 유효 시간보다 먼저 만료될 수 있습니다.
 
 ## 2단계. 같은 코드 사용
 

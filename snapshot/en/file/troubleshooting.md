@@ -14,6 +14,8 @@ Symptoms an application meets when it stores and serves files, the cause of each
 | A file with a wrong extension was accepted | a mismatch between the extension and the content type is only logged | check the extension in your own code when it matters |
 | `No image reader found for the input` | the content is not an image, or its format has no reader, such as HEIC | accept JPEG, PNG, GIF or WebP, and answer the exception with status 400 |
 | Every S3 call throws `NOT_CONFIGURED` | the bucket, the access key or the secret key is missing; the message names which | set the missing property, or supply it through your `StorageConfigurationSource` |
+| Every S3 call throws `NOT_CONFIGURED` naming `access-key (not used with credentials=chain)` | `credentials` is `chain` and a key is set as well | remove the key, or set `credentials` to `static` |
+| S3 calls fail with `Unable to load credentials from any of the providers in the chain` | `credentials` is `chain` and no source of the chain holds credentials | give the task a role, or put the keys in one of the sources the chain reads |
 | Links to S3 files stop working after an hour | without `s3.public-url-prefix`, `getPublicUrl` returns a signed link that expires | create the link when it is needed and do not store it; keep the stored path |
 | Memory runs out while large S3 files are served | `retrieve` loads the whole object | hand out `getDownloadUrl` and let the browser read from the bucket |
 
