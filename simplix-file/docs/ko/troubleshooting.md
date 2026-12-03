@@ -14,6 +14,8 @@
 | 확장자가 맞지 않는 파일이 허용됨 | 확장자와 콘텐츠 타입이 일치하지 않아도 로그에만 기록합니다 | 필요하면 애플리케이션 코드에서 확장자를 검사하세요 |
 | `No image reader found for the input` | 내용이 이미지가 아니거나 HEIC처럼 리더가 없는 형식입니다 | JPEG, PNG, GIF, WebP를 허용하고, 이 예외에는 상태 400으로 응답하세요 |
 | 모든 S3 호출이 `NOT_CONFIGURED`를 발생시킴 | 버킷, 액세스 키, 시크릿 키 중 누락된 값이 있습니다. 메시지에 해당 항목이 포함됩니다 | 누락된 속성을 지정하거나 `StorageConfigurationSource`로 제공하세요 |
+| 모든 S3 호출이 `access-key (not used with credentials=chain)`가 포함된 `NOT_CONFIGURED`를 발생시킴 | `credentials`가 `chain`인데 키도 지정되어 있습니다 | 키를 삭제하거나 `credentials`를 `static`으로 지정하세요 |
+| S3 호출이 `Unable to load credentials from any of the providers in the chain`으로 실패함 | `credentials`가 `chain`인데 체인이 확인하는 위치에 인증 정보가 없습니다 | 작업에 역할을 부여하거나, 체인이 확인하는 위치 중 한 곳에 키를 두세요 |
 | S3 파일의 링크가 1시간 뒤에 동작하지 않음 | `s3.public-url-prefix`가 없으면 `getPublicUrl`이 만료되는 서명된 링크를 반환합니다 | 링크는 필요할 때 생성하고 저장하지 마세요. 저장 경로를 보관하세요 |
 | 큰 S3 파일을 제공할 때 메모리가 부족함 | `retrieve`가 객체 전체를 읽습니다 | `getDownloadUrl`을 제공해 브라우저가 버킷에서 직접 읽게 하세요 |
 

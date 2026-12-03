@@ -32,10 +32,46 @@ simplix:
         path-style-access: true
 ```
 
-- `bucket`, `access-key` and `secret-key` are required. Without one of them the application still starts, `isConfigured()` answers false, and every operation throws `StorageException` with the code `NOT_CONFIGURED` and the names of the missing settings.
+- `bucket` is required, and so are `access-key` and `secret-key` while `credentials` is `static`, the default. Without one of them the application still starts, `isConfigured()` answers false, and every operation throws `StorageException` with the code `NOT_CONFIGURED` and the names of the missing settings.
 - `endpoint` names a store other than AWS. Leave it out for AWS S3.
 - `path-style-access` is `true` by default, which MinIO needs; AWS S3 uses `false`.
 - A bucket that does not exist is created when the store is first used, if the credentials allow it.
+
+## Sign with credentials kept outside the settings
+
+`credentials` chooses where the store takes the credentials it signs requests with.
+
+| `credentials` | Signs with | Required |
+|---|---|---|
+| `static` (default) | `access-key` and `secret-key` of these settings | `bucket`, `access-key`, `secret-key` |
+| `chain` | the AWS SDK default credentials chain | `bucket` |
+
+```yaml
+# AWS S3 on ECS, signed with the task role
+simplix:
+  file:
+    storage:
+      provider: s3
+      s3:
+        credentials: chain
+        bucket: library-files
+        region: ap-northeast-2
+        path-style-access: false
+```
+
+The chain looks at these sources in order and uses the first one that holds credentials:
+
+1. the Java system properties `aws.accessKeyId` and `aws.secretAccessKey`
+2. the environment variables `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`
+3. a web identity token (IAM roles for service accounts on EKS)
+4. the profile in `~/.aws/credentials` and `~/.aws/config`
+5. the container credentials endpoint (the ECS task role, EKS Pod Identity)
+6. the EC2 instance metadata
+
+- `chain` is not tied to AWS. MinIO, RustFS and other S3-compatible stores accept it when one of the first four sources holds their keys. The last two sources give AWS credentials only.
+- With `chain`, `access-key` and `secret-key` are not used. Setting either one leaves the store not configured: `isConfigured()` answers false and every operation throws `NOT_CONFIGURED` naming that setting.
+- The credentials are looked up at the first request, which is the bucket check when the store starts. On ECS the container endpoint answers at once. Where no source holds credentials, the lookup ends after the instance metadata times out, and the store logs the message of the SDK.
+- A signed link stops working when the credentials that signed it expire. Temporary credentials, such as those of a task role, can end a link before the lifetime it was given.
 
 ## Step 2. Use the same code
 
