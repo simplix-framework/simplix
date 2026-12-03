@@ -6,6 +6,14 @@ SimpliX의 주요 변경 내용을 기록합니다. 항목에 연결된 GitHub �
 
 ## 최근 변경 사항
 
+### 2026-12
+
+#### 새로운 기능
+- **설정 밖에 둔 인증 정보로 서명하는 S3 저장소 (simplix-file)**
+  - `simplix.file.storage.s3.credentials`로 `static`(기본값, 기존처럼 `access-key`와 `secret-key` 사용) 또는 `chain`(ECS 작업 역할 같은 AWS SDK 기본 자격 증명 체인) 선택
+  - `chain`에서는 버킷만 필수이고, 키를 함께 지정하면 저장소를 설정되지 않은 상태로 처리
+  - `StorageConfigurationSource`가 `credentials` 값 없이 설정을 반환하면 오류로 중단하지 않고 설정되지 않은 상태로 처리
+
 ### 2026-11
 
 #### 새로운 기능

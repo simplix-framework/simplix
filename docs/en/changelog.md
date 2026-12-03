@@ -6,6 +6,14 @@ The notable changes of SimpliX. An entry that links a GitHub commit shows the ch
 
 ## Recent changes
 
+### 2026-12
+
+#### New features
+- **S3 storage signed with credentials kept outside the settings (simplix-file)**
+  - `simplix.file.storage.s3.credentials` chooses `static` (default: `access-key` and `secret-key`, as before) or `chain` (the AWS SDK default credentials chain, such as an ECS task role)
+  - Under `chain` only the bucket is required, and a key set as well leaves the store not configured
+  - A `StorageConfigurationSource` that returns no `credentials` value leaves the store not configured instead of failing
+
 ### 2026-11
 
 #### New features
