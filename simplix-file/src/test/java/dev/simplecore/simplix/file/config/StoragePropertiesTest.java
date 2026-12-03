@@ -2,7 +2,13 @@ package dev.simplecore.simplix.file.config;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.boot.context.properties.source.MapConfigurationPropertySource;
 import org.springframework.util.unit.DataSize;
+
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -111,6 +117,7 @@ class StoragePropertiesTest {
         s3.setPublicUrlPrefix("p");
         s3.setPresignedUrlExpiration(7);
         s3.setMultipartPartSize(DataSize.ofMegabytes(9));
+        s3.setCredentials(StorageProperties.S3Credentials.CHAIN);
 
         StorageProperties.S3StorageConfig copy = s3.copy();
         s3.setBucket("changed");
@@ -124,5 +131,36 @@ class StoragePropertiesTest {
         assertThat(copy.getPublicUrlPrefix()).isEqualTo("p");
         assertThat(copy.getPresignedUrlExpiration()).isEqualTo(7);
         assertThat(copy.getMultipartPartSize()).isEqualTo(DataSize.ofMegabytes(9));
+        assertThat(copy.getCredentials()).isEqualTo(StorageProperties.S3Credentials.CHAIN);
+    }
+
+    @Test
+    @DisplayName("Should sign with the keys of the settings by default")
+    void shouldDefaultCredentialsToStatic() {
+        assertThat(new StorageProperties().getS3().getCredentials())
+            .isEqualTo(StorageProperties.S3Credentials.STATIC);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"static, STATIC", "chain, CHAIN", "CHAIN, CHAIN"})
+    @DisplayName("Should bind the credentials setting from its property value")
+    void shouldBindCredentials(String value, StorageProperties.S3Credentials expected) {
+        Binder binder = new Binder(new MapConfigurationPropertySource(
+            Map.of("simplix.file.storage.s3.credentials", value)));
+
+        StorageProperties bound = binder.bind("simplix.file.storage", StorageProperties.class).get();
+
+        assertThat(bound.getS3().getCredentials()).isEqualTo(expected);
+    }
+
+    @Test
+    @DisplayName("Should keep the default credentials when the setting is absent")
+    void shouldKeepStaticWhenUnbound() {
+        Binder binder = new Binder(new MapConfigurationPropertySource(
+            Map.of("simplix.file.storage.s3.bucket", "b")));
+
+        StorageProperties bound = binder.bind("simplix.file.storage", StorageProperties.class).get();
+
+        assertThat(bound.getS3().getCredentials()).isEqualTo(StorageProperties.S3Credentials.STATIC);
     }
 }

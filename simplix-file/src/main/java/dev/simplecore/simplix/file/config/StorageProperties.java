@@ -24,6 +24,7 @@ import java.util.List;
  *         public-url-prefix: /files
  *       s3:
  *         endpoint: http://localhost:9000  # MinIO/RustFS endpoint
+ *         credentials: static  # static (access-key, secret-key) or chain (AWS SDK default chain)
  *         access-key: minioadmin
  *         secret-key: minioadmin
  *         bucket: my-bucket
@@ -72,6 +73,26 @@ public class StorageProperties {
     }
 
     /**
+     * Where the S3 store takes the credentials it signs requests with.
+     */
+    public enum S3Credentials {
+
+        /**
+         * The {@code access-key} and {@code secret-key} of these settings.
+         */
+        STATIC,
+
+        /**
+         * The AWS SDK default credentials provider chain, which looks in order at the Java system
+         * properties, the environment variables, a web identity token, the {@code ~/.aws} profile,
+         * the container credentials endpoint (ECS, EKS Pod Identity) and the EC2 instance metadata.
+         * It is not tied to AWS: an S3 compatible server accepts it when one of those sources holds
+         * that server's keys.
+         */
+        CHAIN
+    }
+
+    /**
      * S3 compatible storage configuration (AWS S3, MinIO, RustFS)
      */
     @Getter
@@ -84,12 +105,19 @@ public class StorageProperties {
         private String endpoint;
 
         /**
-         * AWS access key ID
+         * Where the credentials come from: {@code static} (default) signs with {@code access-key}
+         * and {@code secret-key}; {@code chain} signs with the AWS SDK default credentials chain and
+         * takes neither key.
+         */
+        private S3Credentials credentials = S3Credentials.STATIC;
+
+        /**
+         * Access key ID, required with {@code credentials=static}
          */
         private String accessKey;
 
         /**
-         * AWS secret access key
+         * Secret access key, required with {@code credentials=static}
          */
         private String secretKey;
 
@@ -137,8 +165,9 @@ public class StorageProperties {
         /**
          * Names of the settings that must be present before the storage can be used.
          * <p>
-         * The module authenticates with a static access key and secret key, so all three of bucket,
-         * access key and secret key are required. Only the names are returned, never a value.
+         * The bucket is always required. With {@code credentials=static} the access key and secret
+         * key are required too; with {@code credentials=chain} they are not, since the chain supplies
+         * the credentials. Only the names are returned, never a value.
          *
          * @return the missing setting names in property notation, empty when the configuration is complete
          */
@@ -147,13 +176,35 @@ public class StorageProperties {
             if (!StringUtils.hasText(bucket)) {
                 missing.add("bucket");
             }
-            if (!StringUtils.hasText(accessKey)) {
-                missing.add("access-key");
-            }
-            if (!StringUtils.hasText(secretKey)) {
-                missing.add("secret-key");
+            if (credentials == S3Credentials.STATIC) {
+                if (!StringUtils.hasText(accessKey)) {
+                    missing.add("access-key");
+                }
+                if (!StringUtils.hasText(secretKey)) {
+                    missing.add("secret-key");
+                }
             }
             return missing;
+        }
+
+        /**
+         * Names of the settings that contradict the chosen credentials: with
+         * {@code credentials=chain} an access key or secret key that is set, since the chain would
+         * not use it. Only the names are returned, never a value.
+         *
+         * @return the conflicting setting names in property notation, empty when there is none
+         */
+        public List<String> conflictingSettings() {
+            List<String> conflicting = new ArrayList<>();
+            if (credentials == S3Credentials.CHAIN) {
+                if (StringUtils.hasText(accessKey)) {
+                    conflicting.add("access-key");
+                }
+                if (StringUtils.hasText(secretKey)) {
+                    conflicting.add("secret-key");
+                }
+            }
+            return conflicting;
         }
 
         /**
@@ -175,6 +226,7 @@ public class StorageProperties {
         public S3StorageConfig copy() {
             S3StorageConfig copy = new S3StorageConfig();
             copy.endpoint = endpoint;
+            copy.credentials = credentials;
             copy.accessKey = accessKey;
             copy.secretKey = secretKey;
             copy.bucket = bucket;

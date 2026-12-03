@@ -316,5 +316,32 @@ class S3ConfigurationRebuildTest {
             config.setAccessKey("a");
             assertThat(config.missingSettings()).isEmpty();
         }
+
+        @Test
+        @DisplayName("Should require only the bucket when the credentials come from the chain")
+        void shouldRequireOnlyBucketUnderChain() {
+            StorageProperties.S3StorageConfig config = new StorageProperties.S3StorageConfig();
+            config.setCredentials(StorageProperties.S3Credentials.CHAIN);
+            assertThat(config.missingSettings()).containsExactly("bucket");
+
+            config.setBucket("b");
+            assertThat(config.missingSettings()).isEmpty();
+        }
+
+        @Test
+        @DisplayName("Should name the keys that conflict with the chain")
+        void shouldListConflictingSettings() {
+            StorageProperties.S3StorageConfig config = new StorageProperties.S3StorageConfig();
+            config.setBucket("b");
+            config.setAccessKey("a");
+            config.setSecretKey("s");
+            assertThat(config.conflictingSettings()).isEmpty();
+
+            config.setCredentials(StorageProperties.S3Credentials.CHAIN);
+            assertThat(config.conflictingSettings()).containsExactly("access-key", "secret-key");
+
+            config.setAccessKey(" ");
+            assertThat(config.conflictingSettings()).containsExactly("secret-key");
+        }
     }
 }
