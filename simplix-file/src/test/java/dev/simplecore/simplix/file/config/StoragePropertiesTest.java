@@ -154,6 +154,19 @@ class StoragePropertiesTest {
     }
 
     @Test
+    @DisplayName("Should keep the default credentials when the property is empty, and still ask for the keys")
+    void shouldKeepStaticWhenTheValueIsEmpty() {
+        Binder binder = new Binder(new MapConfigurationPropertySource(
+            Map.of("simplix.file.storage.s3.credentials", "", "simplix.file.storage.s3.bucket", "b")));
+
+        StorageProperties.S3StorageConfig s3 =
+            binder.bind("simplix.file.storage", StorageProperties.class).get().getS3();
+
+        assertThat(s3.getCredentials()).isEqualTo(StorageProperties.S3Credentials.STATIC);
+        assertThat(s3.missingSettings()).containsExactly("access-key", "secret-key");
+    }
+
+    @Test
     @DisplayName("Should keep the default credentials when the setting is absent")
     void shouldKeepStaticWhenUnbound() {
         Binder binder = new Binder(new MapConfigurationPropertySource(

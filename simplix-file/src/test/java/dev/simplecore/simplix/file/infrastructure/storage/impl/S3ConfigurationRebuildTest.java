@@ -329,6 +329,16 @@ class S3ConfigurationRebuildTest {
         }
 
         @Test
+        @DisplayName("Should name the credentials setting when a source returns no value for it")
+        void shouldListMissingCredentials() {
+            StorageProperties.S3StorageConfig config = S3TestSupport.completeConfig();
+            config.setCredentials(null);
+
+            assertThat(config.missingSettings()).containsExactly("credentials");
+            assertThat(config.conflictingSettings()).isEmpty();
+        }
+
+        @Test
         @DisplayName("Should name the keys that conflict with the chain")
         void shouldListConflictingSettings() {
             StorageProperties.S3StorageConfig config = new StorageProperties.S3StorageConfig();

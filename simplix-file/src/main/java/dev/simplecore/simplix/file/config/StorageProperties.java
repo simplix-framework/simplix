@@ -165,9 +165,11 @@ public class StorageProperties {
         /**
          * Names of the settings that must be present before the storage can be used.
          * <p>
-         * The bucket is always required. With {@code credentials=static} the access key and secret
-         * key are required too; with {@code credentials=chain} they are not, since the chain supplies
-         * the credentials. Only the names are returned, never a value.
+         * The bucket and the credentials setting are always required; a
+         * {@code StorageConfigurationSource} that returns no {@code credentials} value is reported
+         * here rather than read as one of the two methods (an empty property keeps the default). With {@code credentials=static} the access key and secret key are
+         * required too; with {@code credentials=chain} they are not, since the chain supplies the
+         * credentials. Only the names are returned, never a value.
          *
          * @return the missing setting names in property notation, empty when the configuration is complete
          */
@@ -176,7 +178,9 @@ public class StorageProperties {
             if (!StringUtils.hasText(bucket)) {
                 missing.add("bucket");
             }
-            if (credentials == S3Credentials.STATIC) {
+            if (credentials == null) {
+                missing.add("credentials");
+            } else if (credentials == S3Credentials.STATIC) {
                 if (!StringUtils.hasText(accessKey)) {
                     missing.add("access-key");
                 }
