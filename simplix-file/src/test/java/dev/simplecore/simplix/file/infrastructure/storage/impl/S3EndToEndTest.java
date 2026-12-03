@@ -121,6 +121,9 @@ class S3EndToEndTest {
 
         @AfterEach
         void removeBucket() {
+            if (service == null) {
+                return;
+            }
             service.cleanup();
             StorageProperties.S3StorageConfig admin = s3.copy();
             admin.setCredentials(StorageProperties.S3Credentials.STATIC);

@@ -21,10 +21,10 @@ import org.springframework.core.io.ByteArrayResource;
 import org.springframework.core.io.Resource;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
+import software.amazon.awssdk.auth.credentials.AwsCredentialsProvider;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
 import software.amazon.awssdk.core.exception.SdkException;
 import software.amazon.awssdk.core.sync.RequestBody;
-import software.amazon.awssdk.auth.credentials.AwsCredentialsProvider;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.*;
 import software.amazon.awssdk.services.s3.presigner.S3Presigner;
@@ -674,10 +674,11 @@ public class S3FileStorageService implements FileStorageService {
 
         AwsCredentialsProvider credentials = null;
         S3Client client = null;
+        S3Presigner presigner = null;
         try {
             credentials = clientFactory.createCredentials(config);
             client = clientFactory.createClient(config, credentials);
-            S3Presigner presigner = clientFactory.createPresigner(config, credentials);
+            presigner = clientFactory.createPresigner(config, credentials);
             ensureBucketExists(client, config.getBucket());
             log.info("Built S3 storage clients for revision {} with endpoint: {}, bucket: {}, credentials: {}",
                 revision, config.getEndpoint(), config.getBucket(), config.getCredentials());
@@ -686,6 +687,9 @@ public class S3FileStorageService implements FileStorageService {
             log.warn("S3 storage settings are unusable: {}", e.toString());
             if (client != null) {
                 client.close();
+            }
+            if (presigner != null) {
+                presigner.close();
             }
             if (credentials instanceof AutoCloseable closable) {
                 try {

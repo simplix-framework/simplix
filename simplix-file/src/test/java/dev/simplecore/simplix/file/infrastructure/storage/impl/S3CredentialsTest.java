@@ -83,8 +83,7 @@ class S3CredentialsTest {
     @Test
     @DisplayName("Should close the provider together with the clients of a replaced revision")
     void shouldCloseTheProviderWithTheClients() {
-        ClosableProvider provider = new ClosableProvider();
-        RecordingFactory factory = new RecordingFactory(() -> mock(S3Presigner.class), () -> provider);
+        RecordingFactory factory = new RecordingFactory(() -> mock(S3Presigner.class), ClosableProvider::new);
         MutableSource source = new MutableSource(chainConfig());
         S3FileStorageService service = S3TestSupport.service(source, factory);
         service.exists("a");
@@ -93,8 +92,56 @@ class S3CredentialsTest {
         source.replace(chainConfig());
         service.exists("a");
 
+        ClosableProvider old = (ClosableProvider) factory.credentials.get(0);
+        ClosableProvider current = (ClosableProvider) factory.credentials.get(1);
         assertThat(first.isClosed()).isTrue();
+        assertThat(old.closes.get()).isEqualTo(1);
+        assertThat(current.closes.get()).isZero();
+        assertThat(factory.latest().isClosed()).isFalse();
+    }
+
+    @Test
+    @DisplayName("Should close the provider and the client when the presigner cannot be built")
+    void shouldCloseWhatWasBuiltWhenBuildingFails() {
+        ClosableProvider provider = new ClosableProvider();
+        FakeS3Client client = new FakeS3Client();
+        S3ClientFactory factory = new S3ClientFactory() {
+            @Override
+            public AwsCredentialsProvider createCredentials(StorageProperties.S3StorageConfig config) {
+                return provider;
+            }
+
+            @Override
+            public S3Client createClient(StorageProperties.S3StorageConfig config, AwsCredentialsProvider credentials) {
+                return client;
+            }
+
+            @Override
+            public S3Presigner createPresigner(StorageProperties.S3StorageConfig config, AwsCredentialsProvider credentials) {
+                throw new IllegalArgumentException("bad endpoint");
+            }
+        };
+        S3FileStorageService service = S3TestSupport.service(new MutableSource(chainConfig()), factory);
+
+        assertThat(service.isConfigured()).isFalse();
+        assertThat(client.isClosed()).isTrue();
         assertThat(provider.closes.get()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("Should report a missing credentials value as not configured instead of failing")
+    void shouldReportMissingCredentials() {
+        StorageProperties.S3StorageConfig config = S3TestSupport.completeConfig();
+        config.setCredentials(null);
+        RecordingFactory factory = new RecordingFactory(() -> mock(S3Presigner.class));
+        S3FileStorageService service = S3TestSupport.service(new MutableSource(config), factory);
+
+        assertThatCode(service::init).doesNotThrowAnyException();
+        assertThat(service.isConfigured()).isFalse();
+        assertThatThrownBy(() -> service.exists("a"))
+            .isInstanceOf(StorageException.class)
+            .hasMessageContaining("credentials");
+        assertThat(factory.credentials).isEmpty();
     }
 
     @Test
