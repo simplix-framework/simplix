@@ -6,11 +6,20 @@ import dev.simplecore.simplix.file.config.StorageProperties;
 import dev.simplecore.simplix.file.infrastructure.storage.PresignedUpload;
 import dev.simplecore.simplix.file.infrastructure.storage.StoredFileInfo;
 import dev.simplecore.simplix.file.infrastructure.storage.StoredObjectInfo;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.util.unit.DataSize;
+import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.AbortMultipartUploadRequest;
+import software.amazon.awssdk.services.s3.model.DeleteBucketRequest;
+import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
+import software.amazon.awssdk.services.s3.model.ListMultipartUploadsRequest;
+import software.amazon.awssdk.services.s3.model.ListObjectsV2Request;
+import software.amazon.awssdk.services.s3.model.NoSuchBucketException;
 
 import java.io.ByteArrayInputStream;
 import java.net.URI;
@@ -23,9 +32,12 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Runs the S3 operations against a real S3 compatible server. It is skipped unless
- * {@code SIMPLIX_S3_E2E_ENDPOINT} is set, together with {@code SIMPLIX_S3_E2E_ACCESS_KEY} and
- * {@code SIMPLIX_S3_E2E_SECRET_KEY}. The bucket is created by the service and named per run.
+ * Runs the S3 operations against a real S3 compatible server, once with {@code credentials=static}
+ * and once with {@code credentials=chain}. It is skipped unless {@code SIMPLIX_S3_E2E_ENDPOINT} is
+ * set, together with {@code SIMPLIX_S3_E2E_ACCESS_KEY} and {@code SIMPLIX_S3_E2E_SECRET_KEY}. Under
+ * {@code chain} the keys reach the SDK default chain through the {@code aws.accessKeyId} and
+ * {@code aws.secretAccessKey} system properties. The bucket is created by the service, named per
+ * test, and removed with its objects afterwards.
  * <p>
  * Example with RustFS:
  * <pre>
@@ -40,105 +52,177 @@ import static org.assertj.core.api.Assertions.assertThat;
 class S3EndToEndTest {
 
     private static final int MB = 1024 * 1024;
+    private static final String ACCESS_KEY_PROPERTY = "aws.accessKeyId";
+    private static final String SECRET_KEY_PROPERTY = "aws.secretAccessKey";
 
-    private final HttpClient http = HttpClient.newHttpClient();
-    private S3FileStorageService service;
+    @Nested
+    @DisplayName("credentials=static")
+    class StaticCredentials extends Cases {
 
-    @BeforeEach
-    void setUp() {
-        StorageProperties properties = new StorageProperties();
-        StorageProperties.S3StorageConfig s3 = properties.getS3();
-        s3.setEndpoint(System.getenv("SIMPLIX_S3_E2E_ENDPOINT"));
-        s3.setAccessKey(System.getenv("SIMPLIX_S3_E2E_ACCESS_KEY"));
-        s3.setSecretKey(System.getenv("SIMPLIX_S3_E2E_SECRET_KEY"));
-        s3.setBucket("e2e-" + UUID.randomUUID().toString().substring(0, 8));
-        s3.setMultipartPartSize(DataSize.ofMegabytes(5));
-        service = new S3FileStorageService(
-            new PropertiesStorageConfigurationSource(properties), new FileProperties(), null, new DefaultS3ClientFactory());
-        service.init();
-    }
-
-    @Test
-    @DisplayName("Should store a multipart file and describe it with the same SHA-256")
-    void shouldStoreMultipartAndDescribe() {
-        long size = 12L * MB + 7;
-
-        StoredFileInfo stored = service.store(new GeneratedBytes(size), "big.bin", "application/octet-stream", "e2e");
-        StoredObjectInfo info = service.describe(stored.storedPath());
-
-        assertThat(stored.checksum()).isEqualTo(GeneratedBytes.sha256Hex(size));
-        assertThat(info.size()).isEqualTo(size);
-        assertThat(info.checksum()).isEqualTo(stored.checksum());
-        assertThat(service.describe(stored.storedPath(), false).size()).isEqualTo(size);
-        assertThat(service.delete(stored.storedPath())).isTrue();
-        assertThat(service.exists(stored.storedPath())).isFalse();
-    }
-
-    @Test
-    @DisplayName("Should accept a presigned PUT of the signed length and refuse any other body")
-    void shouldHonourPresignedPut() throws Exception {
-        byte[] body = new byte[3 * MB + 5];
-        for (int i = 0; i < body.length; i++) {
-            body[i] = GeneratedBytes.byteAt(i);
+        @Override
+        void applyCredentials(StorageProperties.S3StorageConfig s3) {
+            s3.setAccessKey(System.getenv("SIMPLIX_S3_E2E_ACCESS_KEY"));
+            s3.setSecretKey(System.getenv("SIMPLIX_S3_E2E_SECRET_KEY"));
         }
-        PresignedUpload ticket = service.createDirectUpload(
-            "e2e", "model.bin", "application/octet-stream", body.length, Duration.ofMinutes(5));
-
-        HttpResponse<String> ok = put(ticket, body);
-
-        assertThat(ok.statusCode()).as("PUT with the signed body: %s", ok.body()).isEqualTo(200);
-        StoredObjectInfo info = service.describe(ticket.storedPath());
-        assertThat(info.size()).isEqualTo(body.length);
-        assertThat(info.checksum()).isEqualTo(GeneratedBytes.sha256Hex(body.length));
-
-        PresignedUpload second = service.createDirectUpload(
-            "e2e", "model.bin", "application/octet-stream", body.length, Duration.ofMinutes(5));
-        HttpResponse<String> shorter = put(second, new byte[body.length - 1]);
-        assertThat(shorter.statusCode()).as("a body of another length").isGreaterThanOrEqualTo(400);
-        assertThat(service.exists(second.storedPath())).isFalse();
-
-        PresignedUpload third = service.createDirectUpload(
-            "e2e", "model.bin", "application/octet-stream", body.length, Duration.ofMinutes(5));
-        HttpResponse<String> otherType = putWithHeader(third, body, "content-type", "text/plain");
-        assertThat(otherType.statusCode()).as("a body of another content type").isGreaterThanOrEqualTo(400);
-        assertThat(service.exists(third.storedPath())).isFalse();
     }
 
-    @Test
-    @DisplayName("Should answer a download URL with the chosen file name")
-    void shouldDownloadUnderChosenName() throws Exception {
-        StoredFileInfo stored = service.store(
-            new ByteArrayInputStream("hello".getBytes()), "a.txt", "text/plain", "e2e");
+    @Nested
+    @DisplayName("credentials=chain")
+    class ChainCredentials extends Cases {
 
-        String url = service.getDownloadUrl(stored.storedPath(), Duration.ofMinutes(2),
-            "\uC2A4\uD14C\uC774\uC9C0 \"v1\".txt");
-        HttpResponse<String> response = http.send(
-            HttpRequest.newBuilder(URI.create(url)).GET().build(), HttpResponse.BodyHandlers.ofString());
+        private String previousAccessKey;
+        private String previousSecretKey;
 
-        assertThat(response.statusCode()).isEqualTo(200);
-        assertThat(response.body()).isEqualTo("hello");
-        assertThat(response.headers().firstValue("content-disposition")).hasValueSatisfying(value ->
-            assertThat(value).startsWith("attachment;")
-                .contains("filename*=UTF-8''%EC%8A%A4%ED%85%8C%EC%9D%B4%EC%A7%80%20%22v1%22.txt"));
-    }
+        @Override
+        void applyCredentials(StorageProperties.S3StorageConfig s3) {
+            s3.setCredentials(StorageProperties.S3Credentials.CHAIN);
+            previousAccessKey = System.getProperty(ACCESS_KEY_PROPERTY);
+            previousSecretKey = System.getProperty(SECRET_KEY_PROPERTY);
+            System.setProperty(ACCESS_KEY_PROPERTY, System.getenv("SIMPLIX_S3_E2E_ACCESS_KEY"));
+            System.setProperty(SECRET_KEY_PROPERTY, System.getenv("SIMPLIX_S3_E2E_SECRET_KEY"));
+        }
 
-    private HttpResponse<String> put(PresignedUpload ticket, byte[] body) throws Exception {
-        return putWithHeader(ticket, body, null, null);
-    }
+        @AfterEach
+        void restoreSystemProperties() {
+            restore(ACCESS_KEY_PROPERTY, previousAccessKey);
+            restore(SECRET_KEY_PROPERTY, previousSecretKey);
+        }
 
-    private HttpResponse<String> putWithHeader(PresignedUpload ticket, byte[] body, String overrideName,
-                                               String overrideValue) throws Exception {
-        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(ticket.url()))
-            .method(ticket.method(), HttpRequest.BodyPublishers.ofByteArray(body));
-        ticket.headers().forEach((name, value) -> {
-            // The HTTP client sets content-length from the body itself.
-            if (!"content-length".equals(name) && !name.equals(overrideName)) {
-                request.header(name, value);
+        private static void restore(String name, String previous) {
+            if (previous == null) {
+                System.clearProperty(name);
+            } else {
+                System.setProperty(name, previous);
             }
-        });
-        if (overrideName != null) {
-            request.header(overrideName, overrideValue);
         }
-        return http.send(request.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    abstract static class Cases {
+
+        private final HttpClient http = HttpClient.newHttpClient();
+        private StorageProperties.S3StorageConfig s3;
+        private S3FileStorageService service;
+
+        abstract void applyCredentials(StorageProperties.S3StorageConfig s3);
+
+        @BeforeEach
+        void setUp() {
+            StorageProperties properties = new StorageProperties();
+            s3 = properties.getS3();
+            s3.setEndpoint(System.getenv("SIMPLIX_S3_E2E_ENDPOINT"));
+            s3.setBucket("e2e-" + UUID.randomUUID().toString().substring(0, 8));
+            s3.setMultipartPartSize(DataSize.ofMegabytes(5));
+            applyCredentials(s3);
+            service = new S3FileStorageService(
+                new PropertiesStorageConfigurationSource(properties), new FileProperties(), null, new DefaultS3ClientFactory());
+            service.init();
+            assertThat(service.isConfigured()).isTrue();
+        }
+
+        @AfterEach
+        void removeBucket() {
+            service.cleanup();
+            StorageProperties.S3StorageConfig admin = s3.copy();
+            admin.setCredentials(StorageProperties.S3Credentials.STATIC);
+            admin.setAccessKey(System.getenv("SIMPLIX_S3_E2E_ACCESS_KEY"));
+            admin.setSecretKey(System.getenv("SIMPLIX_S3_E2E_SECRET_KEY"));
+            DefaultS3ClientFactory factory = new DefaultS3ClientFactory();
+            try (S3Client client = factory.createClient(admin, factory.createCredentials(admin))) {
+                String bucket = admin.getBucket();
+                client.listMultipartUploads(ListMultipartUploadsRequest.builder().bucket(bucket).build())
+                    .uploads().forEach(upload -> client.abortMultipartUpload(AbortMultipartUploadRequest.builder()
+                        .bucket(bucket).key(upload.key()).uploadId(upload.uploadId()).build()));
+                client.listObjectsV2Paginator(ListObjectsV2Request.builder().bucket(bucket).build())
+                    .contents().forEach(object -> client.deleteObject(DeleteObjectRequest.builder()
+                        .bucket(bucket).key(object.key()).build()));
+                client.deleteBucket(DeleteBucketRequest.builder().bucket(bucket).build());
+            } catch (NoSuchBucketException ignored) {
+                // The service never created it.
+            }
+        }
+
+        @Test
+        @DisplayName("Should store a multipart file and describe it with the same SHA-256")
+        void shouldStoreMultipartAndDescribe() {
+            long size = 12L * MB + 7;
+
+            StoredFileInfo stored = service.store(new GeneratedBytes(size), "big.bin", "application/octet-stream", "e2e");
+            StoredObjectInfo info = service.describe(stored.storedPath());
+
+            assertThat(stored.checksum()).isEqualTo(GeneratedBytes.sha256Hex(size));
+            assertThat(info.size()).isEqualTo(size);
+            assertThat(info.checksum()).isEqualTo(stored.checksum());
+            assertThat(service.describe(stored.storedPath(), false).size()).isEqualTo(size);
+            assertThat(service.delete(stored.storedPath())).isTrue();
+            assertThat(service.exists(stored.storedPath())).isFalse();
+        }
+
+        @Test
+        @DisplayName("Should accept a presigned PUT of the signed length and refuse any other body")
+        void shouldHonourPresignedPut() throws Exception {
+            byte[] body = new byte[3 * MB + 5];
+            for (int i = 0; i < body.length; i++) {
+                body[i] = GeneratedBytes.byteAt(i);
+            }
+            PresignedUpload ticket = service.createDirectUpload(
+                "e2e", "model.bin", "application/octet-stream", body.length, Duration.ofMinutes(5));
+
+            HttpResponse<String> ok = put(ticket, body);
+
+            assertThat(ok.statusCode()).as("PUT with the signed body: %s", ok.body()).isEqualTo(200);
+            StoredObjectInfo info = service.describe(ticket.storedPath());
+            assertThat(info.size()).isEqualTo(body.length);
+            assertThat(info.checksum()).isEqualTo(GeneratedBytes.sha256Hex(body.length));
+
+            PresignedUpload second = service.createDirectUpload(
+                "e2e", "model.bin", "application/octet-stream", body.length, Duration.ofMinutes(5));
+            HttpResponse<String> shorter = put(second, new byte[body.length - 1]);
+            assertThat(shorter.statusCode()).as("a body of another length").isGreaterThanOrEqualTo(400);
+            assertThat(service.exists(second.storedPath())).isFalse();
+
+            PresignedUpload third = service.createDirectUpload(
+                "e2e", "model.bin", "application/octet-stream", body.length, Duration.ofMinutes(5));
+            HttpResponse<String> otherType = putWithHeader(third, body, "content-type", "text/plain");
+            assertThat(otherType.statusCode()).as("a body of another content type").isGreaterThanOrEqualTo(400);
+            assertThat(service.exists(third.storedPath())).isFalse();
+        }
+
+        @Test
+        @DisplayName("Should answer a download URL with the chosen file name")
+        void shouldDownloadUnderChosenName() throws Exception {
+            StoredFileInfo stored = service.store(
+                new ByteArrayInputStream("hello".getBytes()), "a.txt", "text/plain", "e2e");
+
+            String url = service.getDownloadUrl(stored.storedPath(), Duration.ofMinutes(2),
+                "\uC2A4\uD14C\uC774\uC9C0 \"v1\".txt");
+            HttpResponse<String> response = http.send(
+                HttpRequest.newBuilder(URI.create(url)).GET().build(), HttpResponse.BodyHandlers.ofString());
+
+            assertThat(response.statusCode()).isEqualTo(200);
+            assertThat(response.body()).isEqualTo("hello");
+            assertThat(response.headers().firstValue("content-disposition")).hasValueSatisfying(value ->
+                assertThat(value).startsWith("attachment;")
+                    .contains("filename*=UTF-8''%EC%8A%A4%ED%85%8C%EC%9D%B4%EC%A7%80%20%22v1%22.txt"));
+        }
+
+        private HttpResponse<String> put(PresignedUpload ticket, byte[] body) throws Exception {
+            return putWithHeader(ticket, body, null, null);
+        }
+
+        private HttpResponse<String> putWithHeader(PresignedUpload ticket, byte[] body, String overrideName,
+                                                   String overrideValue) throws Exception {
+            HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(ticket.url()))
+                .method(ticket.method(), HttpRequest.BodyPublishers.ofByteArray(body));
+            ticket.headers().forEach((name, value) -> {
+                // The HTTP client sets content-length from the body itself.
+                if (!"content-length".equals(name) && !name.equals(overrideName)) {
+                    request.header(name, value);
+                }
+            });
+            if (overrideName != null) {
+                request.header(overrideName, overrideValue);
+            }
+            return http.send(request.build(), HttpResponse.BodyHandlers.ofString());
+        }
     }
 }
