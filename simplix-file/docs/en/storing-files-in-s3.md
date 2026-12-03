@@ -37,7 +37,7 @@ simplix:
 - `path-style-access` is `true` by default, which MinIO needs; AWS S3 uses `false`.
 - A bucket that does not exist is created when the store is first used, if the credentials allow it.
 
-## Sign with credentials kept outside the settings
+### Sign with credentials kept outside the settings
 
 `credentials` chooses where the store takes the credentials it signs requests with.
 
@@ -68,7 +68,8 @@ The chain looks at these sources in order and uses the first one that holds cred
 5. the container credentials endpoint (the ECS task role, EKS Pod Identity)
 6. the EC2 instance metadata
 
-- `chain` is not tied to AWS. MinIO, RustFS and other S3-compatible stores accept it when one of the first four sources holds their keys. The last two sources give AWS credentials only.
+- `chain` is not tied to AWS. MinIO, RustFS and other S3-compatible stores accept it when source 1, 2 or 4 holds their keys. Sources 3, 5 and 6 give AWS credentials only.
+- An empty `credentials` property keeps the default, `static`. A `StorageConfigurationSource` that returns no `credentials` value leaves the store not configured, naming `credentials`.
 - With `chain`, `access-key` and `secret-key` are not used. Setting either one leaves the store not configured: `isConfigured()` answers false and every operation throws `NOT_CONFIGURED` naming that setting.
 - The credentials are looked up at the first request, which is the bucket check when the store starts. On ECS the container endpoint answers at once. Where no source holds credentials, the lookup ends after the instance metadata times out, and the store logs the message of the SDK.
 - A signed link stops working when the credentials that signed it expire. Temporary credentials, such as those of a task role, can end a link before the lifetime it was given.
