@@ -11,6 +11,8 @@
 
 어느 모드에서든 연결은 해당 연결을 수락한 인스턴스에서 유지합니다. 세션의 구독 호출이 같은 인스턴스에 도달해야 하므로, 로드 밸런서에서 `/api/stream/**`에 스티키 세션을 적용해야 합니다.
 
+모드는 세션 보관 위치를 지정합니다. 다른 인스턴스의 세션에 데이터를 전달할지는 브로커 설정으로 따로 지정합니다. [브로커를 사용한 인스턴스 간 데이터 전달](#브로커를-사용한-인스턴스-간-데이터-전달)을 참고하세요.
+
 ## 분산 모드 설정
 
 ```yaml
@@ -158,7 +160,7 @@ server {
 | `StreamStatisticsService` | 테이블을 조회해 관리 API의 전역 엔드포인트에 응답합니다 |
 | `AdminCommandProcessor` | 이 인스턴스를 대상으로 저장된 관리 명령을 실행합니다. 아래에서 설명합니다 |
 
-데이터는 구독 세션을 유지하는 인스턴스에서 수집합니다. 같은 키의 구독자가 두 인스턴스에 있으면 각 인스턴스가 수집기를 호출합니다. 애플리케이션 이벤트는 이벤트를 발행한 인스턴스의 구독자에게만 전달됩니다. `EventStreamHandler`가 자신의 애플리케이션 컨텍스트에서 발행된 이벤트만 수신하기 때문입니다. 모든 구독자에게 전달해야 하는 이벤트는 모든 인스턴스에서 발행하세요.
+데이터는 구독 세션을 유지하는 인스턴스에서 수집합니다. 같은 키의 구독자가 두 인스턴스에 있으면 각 인스턴스가 수집기를 호출합니다. 브로커가 `NONE`이면 애플리케이션 이벤트는 이벤트를 발행한 인스턴스의 구독자에게만 전달됩니다. `EventStreamHandler`가 자신의 애플리케이션 컨텍스트에서 발행된 이벤트만 수신하기 때문입니다. 모든 인스턴스의 구독자에게 전달하려면 브로커를 지정하세요.
 
 ## 인스턴스가 중단될 때
 
@@ -210,17 +212,34 @@ simplix:
 
 `admin.retention-period`보다 오래된 명령은 `admin.cleanup-cron`으로 예약된 작업에서 삭제합니다.
 
-## 브로커를 사용한 수집 공유
+## 브로커를 사용한 인스턴스 간 데이터 전달
 
-`simplix.stream.distributed.broker`(`Broker`)는 인스턴스 간 데이터 전달 방식을 지정합니다.
+`simplix.stream.distributed.broker`(`Broker`)는 인스턴스 간 데이터 전달 방식을 지정합니다. 두 모드 모두에 적용됩니다. 세션을 메모리에 보관하는 구성(`mode: local`)에서도 스티키 세션을 적용하면 다른 인스턴스의 데이터를 받습니다.
 
 | 값 | 설계 |
 |---|---|
-| `NONE`(기본값) | 인스턴스 간에 데이터를 전달하지 않습니다. 각 인스턴스가 자신의 세션을 위해 수집합니다 |
+| `NONE`(기본값) | 인스턴스 간에 데이터를 전달하지 않습니다. 각 인스턴스가 자신의 세션을 위해 수집하고, 이벤트는 이벤트가 발생한 인스턴스의 세션에만 전달됩니다 |
 | `REDIS` | `RedisLeaderElection`(`LeaderElection`)으로 구독 키마다 인스턴스 하나만 수집하고, `RedisBroadcaster`가 `distributed.pubsub.channel-prefix` 아래의 Redis 채널로 구독자를 유지하는 인스턴스에 데이터를 발행합니다 |
 | `NATS` | 같은 방식으로 동작합니다. `NatsLeaderElection`은 키-값 버킷 `distributed.nats.leader-bucket`에 리더를 보관하고, `NatsBroadcaster`는 `distributed.nats.subject-prefix` 아래의 서브젝트로 발행합니다 |
 
-> ⚠ `broker: REDIS`로 설정한 애플리케이션은 시작되지 않습니다. 모듈의 Redis 구성은 Spring Boot의 `StringRedisTemplate`이 등록되기 전에 평가되어 건너뛰어지고, 모듈에는 `BroadcastService`가 없는 상태가 됩니다. 애플리케이션에서 `StringRedisTemplate` 빈을 선언하면 `schedulerManager`, `redisBroadcaster`, `schedulerSubscriberLookup` 빈이 서로 의존하게 되어 컨텍스트가 순환 참조로 시작을 거부합니다. NATS 구성도 브로드캐스터를 같은 방식으로 연결합니다. 다중 인스턴스는 `NONE`으로 실행하세요.
+```yaml
+simplix:
+  stream:
+    mode: local
+    instance-id: ${HOSTNAME}
+    distributed:
+      broker: REDIS
+spring:
+  data:
+    redis:
+      host: redis.example.com
+      port: 6379
+```
+
+- `REDIS`에는 `spring-boot-starter-data-redis`가 구성하는 `StringRedisTemplate`이 필요합니다. `NATS`에는 `io.nats.client.Connection` 빈이 필요하며, simplix-messaging의 브로커를 `nats`로 지정하면 등록됩니다. 빈이 없으면 애플리케이션이 시작되지 않고, 오류 메시지에 빠진 빈의 타입이 표시됩니다.
+- `SimpliXStreamEventSource`가 처리하는 이벤트는 이벤트가 발생한 인스턴스에 구독자가 없어도 발행됩니다. 각 인스턴스가 해당 리소스의 구독자를 찾아 전달합니다.
+- 인스턴스마다 고유한 `instance-id`를 지정하세요. 인스턴스는 발신 인스턴스가 자신의 `instance-id`와 같은 메시지를 무시합니다.
+- 브로커에 연결할 수 없는 동안에도 인스턴스는 자신의 세션에 데이터를 전달합니다. 그동안 발행한 데이터는 다른 인스턴스에 전달되지 않습니다.
 
 ## 관련 문서
 

@@ -35,7 +35,8 @@
 |---|---|---|
 | 애플리케이션이 시작되지 않음: `SessionRegistry` 타입의 빈을 찾을 수 없음 | 세션 레지스트리 없이 `mode: distributed`를 지정했습니다 | `simplix.stream.persistence.enabled: true`를 지정하세요 |
 | 애플리케이션이 시작되지 않음: `Not a managed type: class ...StreamSessionEntity` | 모듈의 엔티티가 스캔되지 않았습니다 | `@EntityScan`에 애플리케이션 패키지와 함께 `dev.simplecore.simplix.stream.persistence.entity`를 지정하세요 |
-| `distributed.broker: REDIS`에서 애플리케이션이 시작되지 않음: `BroadcastService` 타입의 빈을 찾을 수 없거나 의존성 순환이 발생함 | 브로커 구성의 빈을 연결할 수 없습니다 | `distributed.broker: NONE`을 사용하세요 |
+| `distributed.broker: REDIS` 또는 `NATS`에서 애플리케이션이 시작되지 않음: `StringRedisTemplate` 또는 `io.nats.client.Connection` 타입의 빈을 찾을 수 없음 | 브로커 연결이 구성되지 않았습니다 | `spring-boot-starter-data-redis`와 `spring.data.redis.*` 설정을 추가하거나, simplix-messaging의 브로커를 `nats`로 지정하세요 |
+| 한 인스턴스에 연결된 화면에 다른 인스턴스에서 발생한 변경이 표시되지 않음 | `distributed.broker`가 `NONE`입니다 | `distributed.broker`를 `REDIS` 또는 `NATS`로 지정하세요 |
 | `admin.enabled`를 지정했는데 `distributedAdminEnabled`가 `false`임 | 명령 저장소가 등록되지 않았습니다 | `@EnableJpaRepositories`와 `@EntityScan`에 `dev.simplecore.simplix.stream.admin.command`를 지정하세요 |
 | `/ws/stream`의 WebSocket 핸드셰이크가 리다이렉트로 실패함 | 경로에 웹 로그인이 적용되어 있습니다 | `/ws/stream`과 `/ws/stream/**`을 허용하거나 먼저 사용자를 로그인시키세요 |
 

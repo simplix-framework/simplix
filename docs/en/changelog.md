@@ -14,6 +14,14 @@ The notable changes of SimpliX. An entry that links a GitHub commit shows the ch
   - Under `chain` only the bucket is required, and a key set as well leaves the store not configured
   - A `StorageConfigurationSource` that returns no `credentials` value leaves the store not configured instead of failing
 
+#### Fixes
+- **Stream data that crosses instances (simplix-stream)**
+  - `simplix.stream.distributed.broker: REDIS` and `NATS` start: the broker configuration is ordered after the Redis and messaging auto-configuration, the dependency cycle of the broadcaster is gone, and the SSE and WebSocket transports register a session with the broadcaster in use
+  - The broker applies in both modes, so sessions kept in memory (`mode: local`) receive the data of the other instances
+  - An event is published when the instance it was raised on has no subscriber
+  - A broker without its `StringRedisTemplate` or NATS `Connection` bean refuses to start and names the bean
+  - `mode: distributed` with `persistence.enabled` starts in an application whose JPA is auto-configured
+
 ### 2026-11
 
 #### New features
