@@ -467,25 +467,26 @@ class RedisBroadcasterTest {
     class Lifecycle {
 
         @Test
-        @DisplayName("initialize should set available when Redis is reachable")
-        void initializeShouldSetAvailableWhenRedisReachable() {
-            when(redisTemplate.opsForValue()).thenReturn(valueOperations);
-            when(valueOperations.get("test")).thenReturn(null);
-
+        @DisplayName("initialize connects nothing: Redis is not asked")
+        void initializeShouldNotTouchRedis() {
             RedisBroadcaster broadcaster = createBroadcaster(INSTANCE_A, List.of());
             broadcaster.initialize();
 
-            assertTrue(broadcaster.isAvailable());
+            verifyNoInteractions(redisTemplate);
+            assertFalse(broadcaster.isAvailable());
         }
 
         @Test
-        @DisplayName("initialize should set unavailable when Redis is not reachable")
-        void initializeShouldSetUnavailableWhenRedisNotReachable() {
-            when(redisTemplate.opsForValue()).thenThrow(new RuntimeException("Connection refused"));
-
+        @DisplayName("availability follows the state of the subscription")
+        void availabilityShouldFollowTheSubscription() {
+            java.util.concurrent.atomic.AtomicBoolean subscribed = new java.util.concurrent.atomic.AtomicBoolean();
             RedisBroadcaster broadcaster = createBroadcaster(INSTANCE_A, List.of());
-            broadcaster.initialize();
+            broadcaster.subscriptionState(subscribed::get);
 
+            assertFalse(broadcaster.isAvailable());
+            subscribed.set(true);
+            assertTrue(broadcaster.isAvailable());
+            subscribed.set(false);
             assertFalse(broadcaster.isAvailable());
         }
 
@@ -550,8 +551,8 @@ class RedisBroadcasterTest {
         }
 
         @Test
-        @DisplayName("should return false when sendToSession Redis fallback fails")
-        void shouldReturnFalseWhenSendToSessionRedisFails() {
+        @DisplayName("a publish that fails does not reach the caller: the message is handed to the publisher")
+        void publishFailureShouldNotReachTheCaller() {
             doThrow(new RuntimeException("Redis down")).when(redisTemplate)
                     .convertAndSend(anyString(), anyString());
 
@@ -560,9 +561,8 @@ class RedisBroadcasterTest {
             StreamMessage message = StreamMessage.data(
                     SubscriptionKey.of("res", Map.of()), "data");
 
-            boolean result = broadcaster.sendToSession("remote-session", message);
-
-            assertFalse(result);
+            assertDoesNotThrow(() -> broadcaster.broadcast(SubscriptionKey.of("res", Map.of()), message, Set.of()));
+            assertTrue(broadcaster.sendToSession("remote-session", message));
         }
     }
 

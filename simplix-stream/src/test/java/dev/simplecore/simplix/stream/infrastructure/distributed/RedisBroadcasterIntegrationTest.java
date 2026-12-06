@@ -138,7 +138,7 @@ class RedisBroadcasterIntegrationTest {
 
         MessageListenerAdapter listener = new MessageListenerAdapter(
                 new SimpliXStreamDistributedConfiguration.BroadcastMessageHandler(
-                        broadcasterB, objectMapper));
+                        broadcasterB));
         listener.setDefaultListenerMethod("handleMessage");
         listener.afterPropertiesSet();
 
@@ -209,7 +209,7 @@ class RedisBroadcasterIntegrationTest {
 
         MessageListenerAdapter listener = new MessageListenerAdapter(
                 new SimpliXStreamDistributedConfiguration.BroadcastMessageHandler(
-                        broadcasterA, objectMapper));
+                        broadcasterA));
         listener.setDefaultListenerMethod("handleMessage");
         listener.afterPropertiesSet();
         container.addMessageListener(listener, new PatternTopic(CHANNEL_PREFIX + "*"));
@@ -325,7 +325,7 @@ class RedisBroadcasterIntegrationTest {
 
         MessageListenerAdapter listener = new MessageListenerAdapter(
                 new SimpliXStreamDistributedConfiguration.BroadcastMessageHandler(
-                        broadcaster, objectMapper));
+                        broadcaster));
         listener.setDefaultListenerMethod("handleMessage");
         listener.afterPropertiesSet();
         container.addMessageListener(listener, new PatternTopic(CHANNEL_PREFIX + "*"));

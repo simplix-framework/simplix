@@ -1,103 +1,110 @@
 package dev.simplecore.simplix.stream.autoconfigure;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.module.SimpleModule;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import dev.simplecore.simplix.core.jackson.SimpliXEnumSerializer;
+import dev.simplecore.simplix.stream.config.StreamProperties;
+import dev.simplecore.simplix.stream.core.broadcast.MessageSender;
 import dev.simplecore.simplix.stream.core.model.StreamMessage;
 import dev.simplecore.simplix.stream.core.model.SubscriptionKey;
+import dev.simplecore.simplix.stream.infrastructure.distributed.InstanceMessageCodec;
 import dev.simplecore.simplix.stream.infrastructure.distributed.RedisBroadcaster;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
-import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.Mock;
-import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.ArgumentCaptor;
+import org.springframework.data.redis.core.StringRedisTemplate;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.*;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
- * Unit tests for SimpliXStreamDistributedConfiguration.BroadcastMessageHandler.
+ * A message of another instance, from the channel it arrived on to the session's sender. The
+ * object mapper serializes an enum as the SimpliX starter does, as an object: the message has
+ * to cross instances in a form that does not need that read back.
  */
-@ExtendWith(MockitoExtension.class)
 @DisplayName("BroadcastMessageHandler")
 class BroadcastMessageHandlerTest {
 
-    @Mock
-    private RedisBroadcaster broadcaster;
+    private static final String PREFIX = "stream:data:";
+
+    enum Urgency { NORMAL, URGENT }
 
     private ObjectMapper objectMapper;
+    private InstanceMessageCodec codec;
+    private RedisBroadcaster receiver;
     private SimpliXStreamDistributedConfiguration.BroadcastMessageHandler handler;
+    private MessageSender sender;
 
     @BeforeEach
+    @SuppressWarnings({"rawtypes", "unchecked"})
     void setUp() {
-        objectMapper = new ObjectMapper();
-        objectMapper.registerModule(new JavaTimeModule());
-        handler = new SimpliXStreamDistributedConfiguration.BroadcastMessageHandler(broadcaster, objectMapper);
+        SimpleModule enums = new SimpleModule();
+        enums.addSerializer((Class) Enum.class, new SimpliXEnumSerializer());
+        objectMapper = new ObjectMapper().registerModule(new JavaTimeModule()).registerModule(enums);
+        codec = new InstanceMessageCodec(objectMapper);
+        receiver = new RedisBroadcaster(mock(StringRedisTemplate.class), objectMapper, new StreamProperties(),
+                "receiver", List.of(key -> Set.of("session-1")));
+        handler = new SimpliXStreamDistributedConfiguration.BroadcastMessageHandler(receiver);
+        sender = mock(MessageSender.class);
+        when(sender.isActive()).thenReturn(true);
+        receiver.registerSender("session-1", sender);
     }
 
-    @Nested
-    @DisplayName("handleMessage()")
-    class HandleMessage {
+    @Test
+    @DisplayName("a broadcast of another instance is sent to the session with the JSON that instance serialized")
+    void broadcastIsDelivered() throws Exception {
+        SubscriptionKey key = SubscriptionKey.of("stock", Map.of());
+        StreamMessage message = StreamMessage.data(key, Map.of("urgency", Urgency.URGENT));
+        String json = codec.encodeBroadcast("source", key.toKeyString(), Set.of(), message);
 
-        @Test
-        @DisplayName("should handle broadcast message")
-        void shouldHandleBroadcastMessage() throws Exception {
-            SubscriptionKey key = SubscriptionKey.of("stock", Map.of("symbol", "AAPL"));
-            StreamMessage message = StreamMessage.data(key, Map.of("price", 150));
-            RedisBroadcaster.BroadcastMessage broadcastMsg = new RedisBroadcaster.BroadcastMessage(
-                    "source-instance", key.toKeyString(), Set.of("session-1"), message);
+        handler.handleMessage(json, PREFIX + key.toKeyString());
 
-            String json = objectMapper.writeValueAsString(broadcastMsg);
-            String channel = "stream:data:stock:{\"symbol\":\"AAPL\"}";
+        ArgumentCaptor<StreamMessage> sent = ArgumentCaptor.forClass(StreamMessage.class);
+        verify(sender).send(sent.capture());
+        assertThat(sent.getValue().getType()).isEqualTo(StreamMessage.MessageType.DATA);
+        assertThat(sent.getValue().getResource()).isEqualTo("stock");
+        assertThat(sent.getValue().serialize(objectMapper)).isEqualTo(message.serialize(objectMapper));
+    }
 
-            handler.handleMessage(json, channel);
+    @Test
+    @DisplayName("a message for one session is told from a broadcast by its channel")
+    void directIsDelivered() throws Exception {
+        StreamMessage message = StreamMessage.data(SubscriptionKey.of("stock", Map.of()), Map.of("price", 150));
+        String json = codec.encodeDirect("source", "session-1", message);
 
-            verify(broadcaster).handleBroadcastMessage(any(RedisBroadcaster.BroadcastMessage.class));
-        }
+        handler.handleMessage(json, PREFIX + "direct:session-1");
 
-        @Test
-        @DisplayName("should handle direct message")
-        void shouldHandleDirectMessage() throws Exception {
-            StreamMessage message = StreamMessage.data(
-                    SubscriptionKey.of("stock", Map.of()), Map.of("price", 150));
-            RedisBroadcaster.DirectMessage directMsg = new RedisBroadcaster.DirectMessage(
-                    "source-instance", "session-1", message);
+        verify(sender).send(any(StreamMessage.class));
+    }
 
-            String json = objectMapper.writeValueAsString(directMsg);
-            String channel = "stream:data:direct:session-1";
+    @Test
+    @DisplayName("a message this instance published itself is not sent again")
+    void ownMessageIsIgnored() throws Exception {
+        SubscriptionKey key = SubscriptionKey.of("stock", Map.of());
+        String json = codec.encodeBroadcast("receiver", key.toKeyString(), Set.of(),
+                StreamMessage.data(key, Map.of("price", 150)));
 
-            handler.handleMessage(json, channel);
+        handler.handleMessage(json, PREFIX + key.toKeyString());
 
-            verify(broadcaster).handleDirectMessage(any(RedisBroadcaster.DirectMessage.class));
-        }
+        verify(sender, never()).send(any());
+    }
 
-        @Test
-        @DisplayName("should handle invalid JSON gracefully")
-        void shouldHandleInvalidJsonGracefully() {
-            handler.handleMessage("invalid-json{{{", "stream:data:some-channel");
-
-            verify(broadcaster, never()).handleBroadcastMessage(any());
-            verify(broadcaster, never()).handleDirectMessage(any());
-        }
-
-        @Test
-        @DisplayName("should handle exception from broadcaster gracefully")
-        void shouldHandleExceptionFromBroadcaster() throws Exception {
-            SubscriptionKey key = SubscriptionKey.of("stock", Map.of("symbol", "AAPL"));
-            StreamMessage message = StreamMessage.data(key, Map.of("price", 150));
-            RedisBroadcaster.BroadcastMessage broadcastMsg = new RedisBroadcaster.BroadcastMessage(
-                    "source-instance", key.toKeyString(), Set.of("session-1"), message);
-
-            String json = objectMapper.writeValueAsString(broadcastMsg);
-            doThrow(new RuntimeException("handler error")).when(broadcaster)
-                    .handleBroadcastMessage(any());
-
-            // Should not throw
-            handler.handleMessage(json, "stream:data:some-channel");
-        }
+    @Test
+    @DisplayName("a message that cannot be read is dropped without an exception")
+    void unreadableMessageIsDropped() {
+        assertThatCode(() -> handler.handleMessage("not valid json", PREFIX + "stock"))
+                .doesNotThrowAnyException();
+        verify(sender, never()).send(any());
     }
 }

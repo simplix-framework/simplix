@@ -21,6 +21,8 @@ The notable changes of SimpliX. An entry that links a GitHub commit shows the ch
   - An event is published when the instance it was raised on has no subscriber
   - A broker without its `StringRedisTemplate` or NATS `Connection` bean refuses to start and names the bean
   - `mode: distributed` with `persistence.enabled` starts in an application whose JPA is auto-configured
+  - A message received from another instance is delivered: the Redis listener reads the channel itself, and a message crosses instances as the JSON the raising instance serialized, which no longer has to be read back with the application's object mapper
+  - An instance starts while Redis cannot be reached and subscribes once it answers; publishing to Redis no longer runs on the thread that raised the message
 
 - **Identifiers kept by the sensitive-data mask (simplix-core)**
   - `LogMasker`, and with it a field marked `@MaskSensitive(type = JSON)`, leaves a UUID as it is. A UUID whose groups are digits only was read as a phone number and changed, so a stored JSON no longer named its record

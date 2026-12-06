@@ -19,6 +19,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 /**
@@ -35,9 +38,11 @@ public class RedisBroadcaster implements BroadcastService, MessageSenderRegistry
     private final String channelPrefix;
     private final String instanceId;
     private final Supplier<List<SubscriberLookup>> subscriberLookups;
+    private final Executor publisher;
+    private final InstanceMessageCodec codec;
 
     private final Map<String, MessageSender> localSenders = new ConcurrentHashMap<>();
-    private volatile boolean available = false;
+    private volatile BooleanSupplier subscribed = () -> false;
 
     /**
      * @deprecated Use constructor with subscriberLookups parameter for distributed mode.
@@ -58,7 +63,7 @@ public class RedisBroadcaster implements BroadcastService, MessageSenderRegistry
             String instanceId,
             List<SubscriberLookup> subscriberLookups) {
         this(redisTemplate, objectMapper, properties.getDistributed().getPubsub().getChannelPrefix(),
-                instanceId, fixed(subscriberLookups));
+                instanceId, fixed(subscriberLookups), Runnable::run);
     }
 
     private RedisBroadcaster(
@@ -66,12 +71,15 @@ public class RedisBroadcaster implements BroadcastService, MessageSenderRegistry
             ObjectMapper objectMapper,
             String channelPrefix,
             String instanceId,
-            Supplier<List<SubscriberLookup>> subscriberLookups) {
+            Supplier<List<SubscriberLookup>> subscriberLookups,
+            Executor publisher) {
         this.redisTemplate = redisTemplate;
         this.objectMapper = objectMapper;
         this.channelPrefix = channelPrefix;
         this.instanceId = instanceId;
         this.subscriberLookups = subscriberLookups;
+        this.publisher = publisher;
+        this.codec = new InstanceMessageCodec(objectMapper);
     }
 
     /**
@@ -82,6 +90,9 @@ public class RedisBroadcaster implements BroadcastService, MessageSenderRegistry
      * manager), so the auto-configuration cannot hand them over as a ready list.
      *
      * @param subscriberLookups supplies the lookups of this instance's subscribers
+     * @param publisher         runs the publish to Redis, so the thread that raised the message
+     *                          never waits on the broker; a task it refuses is a message the
+     *                          other instances do not receive
      * @return the broadcaster
      */
     public static RedisBroadcaster resolvingLookupsOnReceipt(
@@ -89,9 +100,11 @@ public class RedisBroadcaster implements BroadcastService, MessageSenderRegistry
             ObjectMapper objectMapper,
             StreamProperties properties,
             String instanceId,
-            Supplier<List<SubscriberLookup>> subscriberLookups) {
+            Supplier<List<SubscriberLookup>> subscriberLookups,
+            Executor publisher) {
         return new RedisBroadcaster(redisTemplate, objectMapper,
-                properties.getDistributed().getPubsub().getChannelPrefix(), instanceId, subscriberLookups);
+                properties.getDistributed().getPubsub().getChannelPrefix(), instanceId, subscriberLookups,
+                publisher);
     }
 
     private static Supplier<List<SubscriberLookup>> fixed(List<SubscriberLookup> subscriberLookups) {
@@ -135,25 +148,32 @@ public class RedisBroadcaster implements BroadcastService, MessageSenderRegistry
             }
         }
 
-        // 2. Publish to Redis Pub/Sub for other instances
+        // 2. Publish to Redis Pub/Sub for other instances. The message is encoded here, on the
+        // raising thread, and sent by the publisher, so this thread never waits on the broker.
         try {
-            BroadcastMessage broadcastMessage = new BroadcastMessage(
-                    instanceId,
-                    key.toKeyString(),
-                    sessionIds,
-                    message
-            );
-
             String channel = channelPrefix + key.toKeyString();
-            String messageJson = objectMapper.writeValueAsString(broadcastMessage);
-
-            redisTemplate.convertAndSend(channel, messageJson);
-
+            String messageJson = codec.encodeBroadcast(instanceId, key.toKeyString(), sessionIds, message);
+            publish(channel, messageJson);
             log.trace("Broadcast message: channel={}, localDelivered={}, sessions={}",
                     channel, localDelivered, sessionIds.size());
         } catch (Exception e) {
             log.error("Failed to publish broadcast to Redis (local delivery already done: {}): {}",
                     localDelivered, key.toKeyString(), e);
+        }
+    }
+
+    private void publish(String channel, String messageJson) {
+        try {
+            publisher.execute(() -> {
+                try {
+                    redisTemplate.convertAndSend(channel, messageJson);
+                } catch (RuntimeException e) {
+                    log.warn("Message not published to Redis, the other instances miss it: channel={}, cause={}",
+                            channel, e.toString());
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            log.warn("Message not published to Redis, the publish queue is full: channel={}", channel);
         }
     }
 
@@ -167,20 +187,33 @@ public class RedisBroadcaster implements BroadcastService, MessageSenderRegistry
 
         // If not local, publish to Redis for other instances to deliver
         try {
-            DirectMessage directMessage = new DirectMessage(
-                    instanceId,
-                    sessionId,
-                    message
-            );
-
             String channel = channelPrefix + "direct:" + sessionId;
-            String messageJson = objectMapper.writeValueAsString(directMessage);
-
-            redisTemplate.convertAndSend(channel, messageJson);
+            publish(channel, codec.encodeDirect(instanceId, sessionId, message));
             return true;
         } catch (Exception e) {
             log.error("Failed to send direct message via Redis: {}", sessionId, e);
             return false;
+        }
+    }
+
+    /**
+     * Handle a message of another instance as it arrived on a channel.
+     *
+     * @param channel the channel the message arrived on
+     * @param json    the message as {@link InstanceMessageCodec} encoded it
+     */
+    public void handleMessage(String channel, String json) {
+        try {
+            if (channel.startsWith(channelPrefix + "direct:")) {
+                InstanceMessageCodec.Direct direct = codec.decodeDirect(json);
+                handleDirectMessage(new DirectMessage(direct.sourceInstance(), direct.sessionId(), direct.message()));
+            } else {
+                InstanceMessageCodec.Broadcast broadcast = codec.decodeBroadcast(json);
+                handleBroadcastMessage(new BroadcastMessage(broadcast.sourceInstance(),
+                        broadcast.subscriptionKey(), broadcast.sessionIds(), broadcast.message()));
+            }
+        } catch (Exception e) {
+            log.error("Message of another instance not handled: channel={}", channel, e);
         }
     }
 
@@ -269,25 +302,31 @@ public class RedisBroadcaster implements BroadcastService, MessageSenderRegistry
 
     @Override
     public boolean isAvailable() {
-        return available;
+        return subscribed.getAsBoolean();
     }
 
+    /**
+     * Nothing is connected here: the subscription to the channels is started, and started
+     * again while Redis cannot be reached, by {@link RedisSubscription}.
+     */
     @Override
     public void initialize() {
-        try {
-            // Test Redis connection
-            redisTemplate.opsForValue().get("test");
-            available = true;
-            log.info("Redis broadcaster initialized (instance: {})", instanceId);
-        } catch (Exception e) {
-            log.error("Failed to initialize Redis broadcaster", e);
-            available = false;
-        }
+        log.info("Redis broadcaster created (instance: {})", instanceId);
+    }
+
+    /**
+     * Name what tells whether this instance is subscribed to the channels of the other
+     * instances. {@link #isAvailable()} answers with it; until it is named the answer is false.
+     *
+     * @param subscribed true while the subscription stands
+     */
+    public void subscriptionState(BooleanSupplier subscribed) {
+        this.subscribed = subscribed;
     }
 
     @Override
     public void shutdown() {
-        available = false;
+        subscribed = () -> false;
 
         // Close all local senders
         localSenders.values().forEach(sender -> {

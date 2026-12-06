@@ -234,12 +234,17 @@ spring:
     redis:
       host: redis.example.com
       port: 6379
+      timeout: 2s
+      connect-timeout: 2s
 ```
 
 - `REDIS` needs the `StringRedisTemplate` that `spring-boot-starter-data-redis` configures; `NATS` needs an `io.nats.client.Connection` bean, which simplix-messaging supplies when its broker is `nats`. Without the bean the application does not start and the failure names it.
 - An event handled by a `SimpliXStreamEventSource` is published even when the instance it was raised on has no subscriber. Each instance finds its own subscribers of the resource and delivers to them.
 - Give every instance its own `instance-id`: an instance ignores the messages that carry its own.
-- While the broker cannot be reached, an instance still delivers to its own sessions; what it publishes in that time does not reach the other instances.
+- A message crosses instances as the JSON the raising instance serialized for its clients, so a session reads the same JSON whichever instance raised the event, whatever the object mapper of the application does to enums and dates.
+- While Redis cannot be reached, an instance still starts and still delivers to its own sessions. It tries to subscribe again every 5 seconds and receives the data of the other instances once Redis answers; what is published in the meantime does not reach the other instances.
+- Publishing to Redis runs on a thread of its own, so the request that raised a message does not wait on Redis. Set `spring.data.redis.timeout` and `connect-timeout` to a few seconds: with the client defaults a publish to an unreachable Redis occupies that thread for up to a minute, and of the messages waiting behind it only 1000 are kept.
+- The health indicator `stream` reports the broadcaster as unavailable while the instance is not subscribed.
 
 ## Related documents
 

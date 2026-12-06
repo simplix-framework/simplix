@@ -8,10 +8,12 @@ import dev.simplecore.simplix.stream.infrastructure.distributed.NatsBroadcaster;
 import dev.simplecore.simplix.stream.infrastructure.distributed.NatsLeaderElection;
 import dev.simplecore.simplix.stream.infrastructure.distributed.RedisBroadcaster;
 import dev.simplecore.simplix.stream.infrastructure.distributed.RedisLeaderElection;
+import dev.simplecore.simplix.stream.infrastructure.distributed.RedisSubscription;
 import dev.simplecore.simplix.stream.infrastructure.local.LocalBroadcaster;
 import io.nats.client.Connection;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
@@ -20,14 +22,19 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Primary;
+import org.springframework.data.redis.connection.MessageListener;
 import org.springframework.data.redis.connection.RedisConnectionFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.listener.PatternTopic;
 import org.springframework.data.redis.listener.RedisMessageListenerContainer;
-import org.springframework.data.redis.listener.adapter.MessageListenerAdapter;
 
+import java.nio.charset.StandardCharsets;
 import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Auto-configuration of the broadcaster: how data reaches the sessions of the other instances.
@@ -51,6 +58,9 @@ import java.util.concurrent.ScheduledExecutorService;
 })
 @ConditionalOnProperty(name = "simplix.stream.enabled", havingValue = "true", matchIfMissing = true)
 public class SimpliXStreamDistributedConfiguration {
+
+    /** Messages that wait for the Redis publisher; beyond it a message is not published. */
+    static final int PUBLISH_QUEUE_CAPACITY = 1000;
 
     @Value("${simplix.stream.instance-id:#{T(java.util.UUID).randomUUID().toString()}}")
     private String instanceId;
@@ -108,13 +118,15 @@ public class SimpliXStreamDistributedConfiguration {
                 ObjectMapper objectMapper,
                 StreamProperties properties,
                 String streamInstanceId,
-                ObjectProvider<SubscriberLookup> subscriberLookups) {
+                ObjectProvider<SubscriberLookup> subscriberLookups,
+                @Qualifier("streamRedisPublishExecutor") ExecutorService streamRedisPublishExecutor) {
 
             // The lookups are resolved when a message arrives: the scheduler's lookup needs
             // the scheduler manager, which needs this broadcaster.
             RedisBroadcaster broadcaster = RedisBroadcaster.resolvingLookupsOnReceipt(
                     redisTemplate, objectMapper, properties, streamInstanceId,
-                    () -> subscriberLookups.orderedStream().toList());
+                    () -> subscriberLookups.orderedStream().toList(),
+                    streamRedisPublishExecutor);
             broadcaster.initialize();
             log.info("Created Redis broadcaster for cross-server messaging");
             return broadcaster;
@@ -139,29 +151,68 @@ public class SimpliXStreamDistributedConfiguration {
         }
 
         /**
-         * Redis message listener container for Pub/Sub.
+         * The one thread that publishes to Redis, so the thread that raised a message never
+         * waits on the broker. While Redis cannot be reached the queue fills, and what does not
+         * fit is not published: the other instances miss those messages, this instance's own
+         * sessions do not.
+         */
+        @Bean(destroyMethod = "shutdownNow")
+        @ConditionalOnMissingBean(name = "streamRedisPublishExecutor")
+        public ExecutorService streamRedisPublishExecutor() {
+            return new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
+                    new ArrayBlockingQueue<>(PUBLISH_QUEUE_CAPACITY),
+                    r -> {
+                        Thread t = new Thread(r, "stream-redis-publisher");
+                        t.setDaemon(true);
+                        return t;
+                    });
+        }
+
+        /**
+         * Redis message listener container for Pub/Sub. It is not started with the context:
+         * {@link RedisSubscription} starts it, so an unreachable Redis does not stop the start.
          */
         @Bean
         @ConditionalOnMissingBean(name = "streamRedisMessageListenerContainer")
         public RedisMessageListenerContainer streamRedisMessageListenerContainer(
                 RedisConnectionFactory connectionFactory,
                 RedisBroadcaster redisBroadcaster,
-                ObjectMapper objectMapper,
                 StreamProperties properties) {
 
-            RedisMessageListenerContainer container = new RedisMessageListenerContainer();
+            RedisMessageListenerContainer container = new RedisMessageListenerContainer() {
+                @Override
+                public boolean isAutoStartup() {
+                    return false;
+                }
+            };
             container.setConnectionFactory(connectionFactory);
 
             String channelPrefix = properties.getDistributed().getPubsub().getChannelPrefix();
 
-            // Listener for broadcast messages
-            MessageListenerAdapter broadcastListener = new MessageListenerAdapter(
-                    new BroadcastMessageHandler(redisBroadcaster, objectMapper));
-            broadcastListener.setDefaultListenerMethod("handleMessage");
-            container.addMessageListener(broadcastListener, new PatternTopic(channelPrefix + "*"));
+            // The listener reads the channel a message arrived on: an adapter would be handed
+            // the subscribed pattern instead.
+            BroadcastMessageHandler handler = new BroadcastMessageHandler(redisBroadcaster);
+            MessageListener listener = (message, pattern) -> handler.handleMessage(
+                    new String(message.getBody(), StandardCharsets.UTF_8),
+                    new String(message.getChannel(), StandardCharsets.UTF_8));
+            container.addMessageListener(listener, new PatternTopic(channelPrefix + "*"));
 
             log.info("Configured Redis message listener for channel pattern: {}*", channelPrefix);
             return container;
+        }
+
+        /**
+         * Starts the subscription and keeps trying while Redis cannot be reached.
+         */
+        @Bean
+        @ConditionalOnMissingBean
+        public RedisSubscription streamRedisSubscription(
+                @Qualifier("streamRedisMessageListenerContainer") RedisMessageListenerContainer container,
+                RedisBroadcaster redisBroadcaster,
+                ScheduledExecutorService streamScheduledExecutor) {
+            RedisSubscription subscription = new RedisSubscription(container, streamScheduledExecutor);
+            redisBroadcaster.subscriptionState(subscription::isSubscribed);
+            return subscription;
         }
     }
 
@@ -211,35 +262,22 @@ public class SimpliXStreamDistributedConfiguration {
     }
 
     /**
-     * Handler for Redis broadcast messages.
+     * Hands a message that arrived on a Redis channel to the broadcaster.
      */
-    @Slf4j
     public static class BroadcastMessageHandler {
 
         private final RedisBroadcaster broadcaster;
-        private final ObjectMapper objectMapper;
 
-        public BroadcastMessageHandler(RedisBroadcaster broadcaster, ObjectMapper objectMapper) {
+        public BroadcastMessageHandler(RedisBroadcaster broadcaster) {
             this.broadcaster = broadcaster;
-            this.objectMapper = objectMapper;
         }
 
+        /**
+         * @param message the message as the sending instance encoded it
+         * @param channel the channel it arrived on
+         */
         public void handleMessage(String message, String channel) {
-            try {
-                if (channel.contains(":direct:")) {
-                    // Direct message
-                    RedisBroadcaster.DirectMessage directMessage =
-                            objectMapper.readValue(message, RedisBroadcaster.DirectMessage.class);
-                    broadcaster.handleDirectMessage(directMessage);
-                } else {
-                    // Broadcast message
-                    RedisBroadcaster.BroadcastMessage broadcastMessage =
-                            objectMapper.readValue(message, RedisBroadcaster.BroadcastMessage.class);
-                    broadcaster.handleBroadcastMessage(broadcastMessage);
-                }
-            } catch (Exception e) {
-                log.error("Error handling Redis message from channel {}: {}", channel, e.getMessage());
-            }
+            broadcaster.handleMessage(channel, message);
         }
     }
 }
