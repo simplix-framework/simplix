@@ -85,8 +85,8 @@ class NatsBroadcasterTest {
             ArgumentCaptor<byte[]> captor = ArgumentCaptor.forClass(byte[].class);
             verify(connection).publish(eq("stream.data.broadcast"), captor.capture());
 
-            NatsBroadcaster.BroadcastMessage payload = mapper.readValue(
-                    captor.getValue(), NatsBroadcaster.BroadcastMessage.class);
+            InstanceMessageCodec.Broadcast payload = new InstanceMessageCodec(mapper).decodeBroadcast(
+                    new String(captor.getValue(), java.nio.charset.StandardCharsets.UTF_8));
             assertThat(payload.sourceInstance()).isEqualTo("instance-A");
             assertThat(payload.sessionIds()).containsExactlyInAnyOrder("session-1", "session-2");
         }

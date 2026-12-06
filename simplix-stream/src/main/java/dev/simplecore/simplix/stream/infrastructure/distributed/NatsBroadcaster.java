@@ -12,6 +12,7 @@ import io.nats.client.Connection;
 import io.nats.client.Dispatcher;
 import lombok.extern.slf4j.Slf4j;
 
+import java.nio.charset.StandardCharsets;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -44,6 +45,7 @@ public class NatsBroadcaster implements BroadcastService, MessageSenderRegistry 
     private final String directSubject;
     private final String instanceId;
     private final Supplier<List<SubscriberLookup>> subscriberLookups;
+    private final InstanceMessageCodec codec;
 
     private final Map<String, MessageSender> localSenders = new ConcurrentHashMap<>();
     private volatile boolean available = false;
@@ -71,6 +73,7 @@ public class NatsBroadcaster implements BroadcastService, MessageSenderRegistry 
         this.directSubject = natsConfig.getSubjectPrefix() + natsConfig.getDirectSubjectSegment();
         this.instanceId = instanceId;
         this.subscriberLookups = subscriberLookups;
+        this.codec = new InstanceMessageCodec(objectMapper);
     }
 
     /**
@@ -121,13 +124,9 @@ public class NatsBroadcaster implements BroadcastService, MessageSenderRegistry 
         }
 
         try {
-            BroadcastMessage payload = new BroadcastMessage(
-                    instanceId,
-                    key.toKeyString(),
-                    sessionIds,
-                    message);
             connection.publish(broadcastSubject,
-                    objectMapper.writeValueAsBytes(payload));
+                    codec.encodeBroadcast(instanceId, key.toKeyString(), sessionIds, message)
+                            .getBytes(StandardCharsets.UTF_8));
 
             log.trace("Broadcast message: subject={}, localDelivered={}, sessions={}",
                     broadcastSubject, localDelivered, sessionIds.size());
@@ -145,8 +144,8 @@ public class NatsBroadcaster implements BroadcastService, MessageSenderRegistry 
         }
 
         try {
-            DirectMessage directMessage = new DirectMessage(instanceId, sessionId, message);
-            connection.publish(directSubject, objectMapper.writeValueAsBytes(directMessage));
+            connection.publish(directSubject,
+                    codec.encodeDirect(instanceId, sessionId, message).getBytes(StandardCharsets.UTF_8));
             return true;
         } catch (Exception e) {
             log.error("Failed to send direct message via NATS: {}", sessionId, e);
@@ -215,18 +214,20 @@ public class NatsBroadcaster implements BroadcastService, MessageSenderRegistry 
             this.dispatcher = connection.createDispatcher();
             dispatcher.subscribe(broadcastSubject, msg -> {
                 try {
-                    BroadcastMessage payload = objectMapper.readValue(
-                            msg.getData(), BroadcastMessage.class);
-                    handleBroadcastMessage(payload);
+                    InstanceMessageCodec.Broadcast received = codec.decodeBroadcast(
+                            new String(msg.getData(), StandardCharsets.UTF_8));
+                    handleBroadcastMessage(new BroadcastMessage(received.sourceInstance(),
+                            received.subscriptionKey(), received.sessionIds(), received.message()));
                 } catch (Exception e) {
                     log.error("Error handling NATS broadcast message: {}", e.getMessage());
                 }
             });
             dispatcher.subscribe(directSubject, msg -> {
                 try {
-                    DirectMessage payload = objectMapper.readValue(
-                            msg.getData(), DirectMessage.class);
-                    handleDirectMessage(payload);
+                    InstanceMessageCodec.Direct received = codec.decodeDirect(
+                            new String(msg.getData(), StandardCharsets.UTF_8));
+                    handleDirectMessage(new DirectMessage(received.sourceInstance(),
+                            received.sessionId(), received.message()));
                 } catch (Exception e) {
                     log.error("Error handling NATS direct message: {}", e.getMessage());
                 }

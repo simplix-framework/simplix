@@ -52,10 +52,10 @@ class CrossInstanceEventDeliveryTest {
 
         Instance(String id, StringRedisTemplate template, ObjectMapper objectMapper) {
             broadcaster = RedisBroadcaster.resolvingLookupsOnReceipt(
-                    template, objectMapper, new StreamProperties(), id, () -> List.of(subscribers));
+                    template, objectMapper, new StreamProperties(), id, () -> List.of(subscribers), Runnable::run);
             handler = new EventStreamHandler(
                     new SimpliXStreamEventSourceRegistry(List.of(new PassThrough())), subscribers, broadcaster);
-            inbound = new BroadcastMessageHandler(broadcaster, objectMapper);
+            inbound = new BroadcastMessageHandler(broadcaster);
         }
     }
 
@@ -126,7 +126,8 @@ class CrossInstanceEventDeliveryTest {
 
         ArgumentCaptor<StreamMessage> sent = ArgumentCaptor.forClass(StreamMessage.class);
         verify(board).send(sent.capture());
-        assertThat(sent.getValue().getPayload()).isEqualTo(Map.of("callId", "c-1"));
+        // The payload arrives as the JSON the raising instance serialized
+        assertThat(sent.getValue().getPayload()).hasToString("{\"callId\":\"c-1\"}");
     }
 
     @Test

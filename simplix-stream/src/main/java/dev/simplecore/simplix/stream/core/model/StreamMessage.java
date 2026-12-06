@@ -46,6 +46,18 @@ public class StreamMessage {
     }
 
     /**
+     * Fix the JSON clients are written, for a message that arrived from another instance
+     * already serialized by the instance that raised it.
+     *
+     * @param json the JSON of this message as the raising instance serialized it
+     * @return this message
+     */
+    public StreamMessage serializedAs(String json) {
+        this.$serializedJson = json;
+        return this;
+    }
+
+    /**
      * Message type
      */
     private final MessageType type;

@@ -21,6 +21,8 @@ SimpliX의 주요 변경 내용을 기록합니다. 항목에 연결된 GitHub �
   - 이벤트가 발생한 인스턴스에 구독자가 없어도 이벤트를 발행
   - 브로커에 필요한 `StringRedisTemplate` 또는 NATS `Connection` 빈이 없으면 시작을 거부하고 빠진 빈을 표시
   - JPA를 자동 구성으로 쓰는 애플리케이션이 `mode: distributed`와 `persistence.enabled`에서 시작되지 않던 문제를 수정
+  - 다른 인스턴스에서 받은 메시지가 전달되지 않던 문제를 수정. Redis 리스너가 채널을 직접 읽고, 메시지는 발생한 인스턴스가 직렬화한 JSON 그대로 전달되어 애플리케이션의 ObjectMapper로 다시 읽을 필요가 없음
+  - Redis에 연결할 수 없어도 인스턴스가 시작되고, Redis가 응답하면 구독을 시작. Redis 발행을 메시지를 발생시킨 스레드에서 실행하지 않음
 
 - **민감 정보 마스킹에서 식별자 보존 (simplix-core)**
   - `LogMasker`와 `@MaskSensitive(type = JSON)` 필드가 UUID를 그대로 유지. 그룹이 숫자로만 된 UUID를 전화번호로 판정해 바꾸었고, 그 결과 저장된 JSON의 식별자가 대상 레코드와 일치하지 않았음
