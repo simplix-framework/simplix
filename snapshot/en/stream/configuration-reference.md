@@ -70,7 +70,7 @@ Every property of the module, under `simplix.stream`.
 | `server.heartbeat-interval` | 30 seconds | how often the instance writes its heartbeat |
 | `server.dead-threshold` | 2 minutes | how long an instance may be silent before its sessions are terminated |
 | `server.cleanup-interval` | 60 seconds | how often silent instances are looked for |
-| `distributed.broker` | `NONE` | `NONE`, `REDIS` or `NATS`, a `StreamProperties.Broker` |
+| `distributed.broker` | `NONE` | `NONE`, `REDIS` or `NATS`, a `StreamProperties.Broker`; applies in both modes |
 | `distributed.leader-election.ttl` | 30 seconds | the lifetime of a leadership |
 | `distributed.leader-election.renew-interval` | 10 seconds | how often a leader renews it |
 | `distributed.leader-election.retry-interval` | 5 seconds | no effect: no code reads it |

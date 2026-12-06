@@ -70,7 +70,7 @@
 | `server.heartbeat-interval` | 30초 | 인스턴스의 하트비트 기록 주기 |
 | `server.dead-threshold` | 2분 | 하트비트가 없는 인스턴스의 세션을 종료하기까지의 시간 |
 | `server.cleanup-interval` | 60초 | 하트비트가 없는 인스턴스를 확인하는 주기 |
-| `distributed.broker` | `NONE` | `NONE`, `REDIS`, `NATS` 중 하나(`StreamProperties.Broker`) |
+| `distributed.broker` | `NONE` | `NONE`, `REDIS`, `NATS` 중 하나(`StreamProperties.Broker`). 두 모드 모두에 적용됩니다 |
 | `distributed.leader-election.ttl` | 30초 | 리더 자격의 유효 시간 |
 | `distributed.leader-election.renew-interval` | 10초 | 리더가 자격을 갱신하는 주기 |
 | `distributed.leader-election.retry-interval` | 5초 | 효과가 없습니다. 이 값을 읽는 코드가 없습니다 |

@@ -11,6 +11,8 @@ What changes when the application runs on more than one server: where sessions a
 
 A connection is held by the instance that accepted it, in either mode. The subscription calls of a session have to reach that instance, so the load balancer needs sticky sessions for `/api/stream/**`.
 
+The mode says where sessions are kept. Whether data reaches the sessions of the other instances is a separate setting, the broker: see [Passing data between instances through a broker](#passing-data-between-instances-through-a-broker).
+
 ## Configure distributed mode
 
 ```yaml
@@ -158,7 +160,7 @@ server {
 | `StreamStatisticsService` | answers the global endpoints of the admin API from the tables |
 | `AdminCommandProcessor` | carries out admin commands that were stored for this instance; see below |
 
-Data is collected by the instance that holds the subscribing sessions. Two instances with subscribers to the same key each call the collector. An application event reaches the subscribers of the instance on which it was published: `EventStreamHandler` listens to the events of its own application context. Publish the event on every instance when all subscribers have to receive it.
+Data is collected by the instance that holds the subscribing sessions. Two instances with subscribers to the same key each call the collector. With the broker `NONE`, an application event reaches the subscribers of the instance on which it was published: `EventStreamHandler` listens to the events of its own application context. Name a broker when the subscribers of every instance have to receive it.
 
 ## When an instance stops
 
@@ -210,17 +212,34 @@ An administrator calls any instance, and the session may live on another one. Wi
 
 Commands older than `admin.retention-period` are deleted by the job `admin.cleanup-cron` schedules.
 
-## Sharing collection through a broker
+## Passing data between instances through a broker
 
-`simplix.stream.distributed.broker`, a `Broker`, names how instances pass data to one another.
+`simplix.stream.distributed.broker`, a `Broker`, names how instances pass data to one another. It applies in both modes: sessions kept in memory (`mode: local`) behind sticky sessions receive the data of the other instances as well.
 
 | Value | Design |
 |---|---|
-| `NONE`, the default | no data crosses instances; every instance collects for its own sessions |
+| `NONE`, the default | no data crosses instances; every instance collects for its own sessions, and an event reaches only the sessions of the instance it was raised on |
 | `REDIS` | `RedisLeaderElection` (a `LeaderElection`) lets one instance per subscription key collect, and `RedisBroadcaster` publishes the data on Redis channels under `distributed.pubsub.channel-prefix` to the instances that hold subscribers |
 | `NATS` | the same with `NatsLeaderElection`, which keeps leaders in the key-value bucket `distributed.nats.leader-bucket`, and `NatsBroadcaster`, which publishes on subjects under `distributed.nats.subject-prefix` |
 
-> ⚠ An application configured with `broker: REDIS` does not start. The Redis configuration of the module is evaluated before the `StringRedisTemplate` of Spring Boot exists and is skipped, which leaves the module without a `BroadcastService`; with a `StringRedisTemplate` bean declared by the application, the beans `schedulerManager`, `redisBroadcaster` and `schedulerSubscriberLookup` depend on one another and the context refuses the cycle. The NATS configuration wires its broadcaster in the same way. Run several instances with `NONE`.
+```yaml
+simplix:
+  stream:
+    mode: local
+    instance-id: ${HOSTNAME}
+    distributed:
+      broker: REDIS
+spring:
+  data:
+    redis:
+      host: redis.example.com
+      port: 6379
+```
+
+- `REDIS` needs the `StringRedisTemplate` that `spring-boot-starter-data-redis` configures; `NATS` needs an `io.nats.client.Connection` bean, which simplix-messaging supplies when its broker is `nats`. Without the bean the application does not start and the failure names it.
+- An event handled by a `SimpliXStreamEventSource` is published even when the instance it was raised on has no subscriber. Each instance finds its own subscribers of the resource and delivers to them.
+- Give every instance its own `instance-id`: an instance ignores the messages that carry its own.
+- While the broker cannot be reached, an instance still delivers to its own sessions; what it publishes in that time does not reach the other instances.
 
 ## Related documents
 
