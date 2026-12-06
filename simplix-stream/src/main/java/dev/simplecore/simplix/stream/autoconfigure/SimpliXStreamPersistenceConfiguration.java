@@ -16,7 +16,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Configuration;
+import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.context.annotation.Primary;
 import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 
@@ -37,7 +37,10 @@ import java.util.UUID;
  * </ul>
  */
 @Slf4j
-@Configuration
+@AutoConfiguration(afterName = {
+        "org.springframework.boot.hibernate.autoconfigure.HibernateJpaAutoConfiguration",
+        "org.springframework.boot.autoconfigure.orm.jpa.HibernateJpaAutoConfiguration"
+})
 @ConditionalOnProperty(name = "simplix.stream.persistence.enabled", havingValue = "true", matchIfMissing = false)
 @ConditionalOnClass(name = "org.springframework.data.jpa.repository.JpaRepository")
 @ConditionalOnBean(name = "entityManagerFactory")

@@ -12,7 +12,7 @@ import dev.simplecore.simplix.stream.core.model.SubscriptionKey;
 import dev.simplecore.simplix.stream.core.session.SessionManager;
 import dev.simplecore.simplix.stream.core.subscription.SubscriptionManager;
 import dev.simplecore.simplix.stream.exception.SessionNotFoundException;
-import dev.simplecore.simplix.stream.infrastructure.local.LocalBroadcaster;
+import dev.simplecore.simplix.stream.core.broadcast.MessageSenderRegistry;
 import dev.simplecore.simplix.stream.security.ConnectTicketService;
 import dev.simplecore.simplix.stream.security.SessionValidator;
 import dev.simplecore.simplix.stream.security.StreamAuthorizationService;
@@ -51,7 +51,7 @@ public class SseStreamController {
     private final SessionManager sessionManager;
     private final SubscriptionManager subscriptionManager;
     private final SimpliXStreamDataCollectorRegistry collectorRegistry;
-    private final LocalBroadcaster broadcaster;
+    private final MessageSenderRegistry broadcaster;
     private final StreamAuthorizationService authorizationService;
     private final StreamProperties properties;
     private final ObjectMapper objectMapper;

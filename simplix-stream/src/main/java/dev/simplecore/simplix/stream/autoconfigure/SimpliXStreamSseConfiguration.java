@@ -5,7 +5,7 @@ import dev.simplecore.simplix.stream.collector.SimpliXStreamDataCollectorRegistr
 import dev.simplecore.simplix.stream.config.StreamProperties;
 import dev.simplecore.simplix.stream.core.session.SessionManager;
 import dev.simplecore.simplix.stream.core.subscription.SubscriptionManager;
-import dev.simplecore.simplix.stream.infrastructure.local.LocalBroadcaster;
+import dev.simplecore.simplix.stream.core.broadcast.MessageSenderRegistry;
 import dev.simplecore.simplix.stream.security.ConnectTicketService;
 import dev.simplecore.simplix.stream.security.SessionValidator;
 import dev.simplecore.simplix.stream.security.StreamAuthorizationService;
@@ -57,7 +57,7 @@ public class SimpliXStreamSseConfiguration implements WebMvcConfigurer {
             SessionManager sessionManager,
             SubscriptionManager subscriptionManager,
             SimpliXStreamDataCollectorRegistry collectorRegistry,
-            LocalBroadcaster broadcaster,
+            MessageSenderRegistry broadcaster,
             StreamAuthorizationService authorizationService,
             StreamProperties properties,
             ObjectMapper objectMapper,

@@ -114,7 +114,27 @@ class EventStreamHandlerTest {
 
             handler.onEvent(event);
 
-            verifyNoInteractions(broadcastService);
+            // The handler asks only whether other instances are reached; it broadcasts nothing
+            verify(broadcastService, never()).broadcast(any(), any(), any());
+            verify(eventSource, never()).extractData(any());
+        }
+
+        @Test
+        @DisplayName("should publish without a local subscriber when the broadcaster reaches other instances")
+        void shouldPublishWithoutLocalSubscriberWhenOtherInstancesAreReached() {
+            Event event = createMockEvent("StockChanged", "payload");
+            when(eventSourceRegistry.findByEventType("StockChanged")).thenReturn(Optional.of(eventSource));
+            when(eventSource.supports("StockChanged", "payload")).thenReturn(true);
+            when(eventSource.getResource()).thenReturn("stock");
+            when(eventSource.extractParams("payload")).thenReturn(Map.of());
+            when(eventSource.extractData("payload")).thenReturn("data");
+            when(subscriberRegistry.getSubscribers(any(SubscriptionKey.class))).thenReturn(Set.of());
+            when(subscriberRegistry.getSubscribersByResource("stock")).thenReturn(Set.of());
+            when(broadcastService.reachesOtherInstances()).thenReturn(true);
+
+            handler.onEvent(event);
+
+            verify(broadcastService).broadcast(any(SubscriptionKey.class), any(StreamMessage.class), eq(Set.of()));
         }
 
         @Test
