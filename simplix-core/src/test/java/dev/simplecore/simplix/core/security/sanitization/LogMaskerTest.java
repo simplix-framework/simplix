@@ -32,6 +32,27 @@ class LogMaskerTest {
         }
 
         @Test
+        @DisplayName("should leave a UUID whose groups are all digits as it is")
+        void shouldLeaveUuidWithDigitGroups() {
+            // A time-ordered UUID often has digit-only groups, which read as a phone or card number
+            String json = "{\"recipientUserAccountIds\":[\"01a24c13-8501-7881-8531-03871fba3f20\"],"
+                    + "\"kioskStaffCallId\":\"01900000-1234-7000-8000-123456789012\"}";
+
+            assertThat(LogMasker.maskSensitiveData(json)).isEqualTo(json);
+        }
+
+        @Test
+        @DisplayName("should still mask a phone number beside a UUID")
+        void shouldMaskPhoneBesideUuid() {
+            String json = "{\"id\":\"01a24c13-8501-7881-8531-03871fba3f20\",\"phone\":\"010-1234-5678\"}";
+
+            String result = LogMasker.maskSensitiveData(json);
+
+            assertThat(result).contains("01a24c13-8501-7881-8531-03871fba3f20");
+            assertThat(result).doesNotContain("010-1234-5678");
+        }
+
+        @Test
         @DisplayName("should return null for null input")
         void shouldReturnNullForNull() {
             assertThat(LogMasker.maskSensitiveData(null)).isNull();

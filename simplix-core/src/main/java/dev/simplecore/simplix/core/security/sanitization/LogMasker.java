@@ -1,5 +1,7 @@
 package dev.simplecore.simplix.core.security.sanitization;
 
+import java.util.function.UnaryOperator;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -39,6 +41,11 @@ public final class LogMasker {
     // IP Address pattern
     private static final Pattern IP_PATTERN = Pattern.compile(
         "\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b"
+    );
+
+    // A UUID: its groups can be digits only and then read as a phone or card number
+    private static final Pattern UUID_PATTERN = Pattern.compile(
+        "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
     );
 
     private LogMasker() {
@@ -86,10 +93,10 @@ public final class LogMasker {
             return null;
         }
 
-        return RRN_PATTERN.matcher(input).replaceAll(m -> {
+        return maskOutsideUuids(input, text -> RRN_PATTERN.matcher(text).replaceAll(m -> {
             String matched = m.group(0);
             return DataMaskingUtils.maskRRN(matched);
-        });
+        }));
     }
 
     /**
@@ -101,10 +108,10 @@ public final class LogMasker {
             return null;
         }
 
-        return CARD_PATTERN.matcher(input).replaceAll(m -> {
+        return maskOutsideUuids(input, text -> CARD_PATTERN.matcher(text).replaceAll(m -> {
             String matched = m.group(0);
             return DataMaskingUtils.maskCreditCard(matched);
-        });
+        }));
     }
 
     /**
@@ -116,10 +123,31 @@ public final class LogMasker {
             return null;
         }
 
-        return PHONE_PATTERN.matcher(input).replaceAll(m -> {
+        return maskOutsideUuids(input, text -> PHONE_PATTERN.matcher(text).replaceAll(m -> {
             String matched = m.group(0);
             return DataMaskingUtils.maskPhoneNumber(matched);
-        });
+        }));
+    }
+
+    /**
+     * Applies a masking of digit patterns to the text around each UUID and leaves the UUIDs as
+     * they are. An identifier is not personal data, and one changed by a mask no longer names
+     * its record.
+     */
+    private static String maskOutsideUuids(String input, UnaryOperator<String> masking) {
+        Matcher uuid = UUID_PATTERN.matcher(input);
+        if (!uuid.find()) {
+            return masking.apply(input);
+        }
+        StringBuilder result = new StringBuilder(input.length());
+        int from = 0;
+        do {
+            result.append(masking.apply(input.substring(from, uuid.start())));
+            result.append(uuid.group());
+            from = uuid.end();
+        } while (uuid.find());
+        result.append(masking.apply(input.substring(from)));
+        return result.toString();
     }
 
     /**
