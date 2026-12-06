@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.simplecore.simplix.stream.config.StreamProperties;
 import dev.simplecore.simplix.stream.core.broadcast.BroadcastService;
 import dev.simplecore.simplix.stream.core.broadcast.MessageSender;
+import dev.simplecore.simplix.stream.core.broadcast.MessageSenderRegistry;
 import dev.simplecore.simplix.stream.core.broadcast.SubscriberLookup;
 import dev.simplecore.simplix.stream.core.model.StreamMessage;
 import dev.simplecore.simplix.stream.core.model.SubscriptionKey;
@@ -18,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 
 /**
  * Redis Pub/Sub implementation of BroadcastService.
@@ -26,13 +28,13 @@ import java.util.concurrent.ConcurrentHashMap;
  * Each server subscribes to channels and delivers messages to local sessions.
  */
 @Slf4j
-public class RedisBroadcaster implements BroadcastService {
+public class RedisBroadcaster implements BroadcastService, MessageSenderRegistry {
 
     private final StringRedisTemplate redisTemplate;
     private final ObjectMapper objectMapper;
     private final String channelPrefix;
     private final String instanceId;
-    private final List<SubscriberLookup> subscriberLookups;
+    private final Supplier<List<SubscriberLookup>> subscriberLookups;
 
     private final Map<String, MessageSender> localSenders = new ConcurrentHashMap<>();
     private volatile boolean available = false;
@@ -55,11 +57,46 @@ public class RedisBroadcaster implements BroadcastService {
             StreamProperties properties,
             String instanceId,
             List<SubscriberLookup> subscriberLookups) {
+        this(redisTemplate, objectMapper, properties.getDistributed().getPubsub().getChannelPrefix(),
+                instanceId, fixed(subscriberLookups));
+    }
+
+    private RedisBroadcaster(
+            StringRedisTemplate redisTemplate,
+            ObjectMapper objectMapper,
+            String channelPrefix,
+            String instanceId,
+            Supplier<List<SubscriberLookup>> subscriberLookups) {
         this.redisTemplate = redisTemplate;
         this.objectMapper = objectMapper;
-        this.channelPrefix = properties.getDistributed().getPubsub().getChannelPrefix();
+        this.channelPrefix = channelPrefix;
         this.instanceId = instanceId;
-        this.subscriberLookups = subscriberLookups != null ? subscriberLookups : List.of();
+        this.subscriberLookups = subscriberLookups;
+    }
+
+    /**
+     * Create a broadcaster that asks for the subscriber lookups each time a message
+     * arrives from another instance, not when it is built.
+     * <p>
+     * The lookups depend on beans that themselves need the broadcaster (the scheduler
+     * manager), so the auto-configuration cannot hand them over as a ready list.
+     *
+     * @param subscriberLookups supplies the lookups of this instance's subscribers
+     * @return the broadcaster
+     */
+    public static RedisBroadcaster resolvingLookupsOnReceipt(
+            StringRedisTemplate redisTemplate,
+            ObjectMapper objectMapper,
+            StreamProperties properties,
+            String instanceId,
+            Supplier<List<SubscriberLookup>> subscriberLookups) {
+        return new RedisBroadcaster(redisTemplate, objectMapper,
+                properties.getDistributed().getPubsub().getChannelPrefix(), instanceId, subscriberLookups);
+    }
+
+    private static Supplier<List<SubscriberLookup>> fixed(List<SubscriberLookup> subscriberLookups) {
+        List<SubscriberLookup> lookups = subscriberLookups != null ? subscriberLookups : List.of();
+        return () -> lookups;
     }
 
     /**
@@ -68,6 +105,7 @@ public class RedisBroadcaster implements BroadcastService {
      * @param sessionId the session ID
      * @param sender    the message sender
      */
+    @Override
     public void registerSender(String sessionId, MessageSender sender) {
         localSenders.put(sessionId, sender);
         log.debug("Local sender registered for session: {}", sessionId);
@@ -78,6 +116,7 @@ public class RedisBroadcaster implements BroadcastService {
      *
      * @param sessionId the session ID
      */
+    @Override
     public void unregisterSender(String sessionId) {
         localSenders.remove(sessionId);
         log.debug("Local sender unregistered for session: {}", sessionId);
@@ -190,7 +229,8 @@ public class RedisBroadcaster implements BroadcastService {
      * originating instance's session IDs when no lookups are configured.
      */
     private Set<String> resolveLocalSubscribers(BroadcastMessage broadcastMessage) {
-        if (subscriberLookups.isEmpty()) {
+        List<SubscriberLookup> lookups = subscriberLookups.get();
+        if (lookups.isEmpty()) {
             // Fallback: use session IDs from the originating instance
             return broadcastMessage.sessionIds();
         }
@@ -198,7 +238,7 @@ public class RedisBroadcaster implements BroadcastService {
         SubscriptionKey key = SubscriptionKey.fromString(broadcastMessage.subscriptionKey());
         Set<String> resolved = new HashSet<>();
 
-        for (SubscriberLookup lookup : subscriberLookups) {
+        for (SubscriberLookup lookup : lookups) {
             resolved.addAll(lookup.getSubscribers(key));
         }
 
@@ -220,6 +260,11 @@ public class RedisBroadcaster implements BroadcastService {
         if (sender != null && sender.isActive()) {
             sender.send(directMessage.message());
         }
+    }
+
+    @Override
+    public boolean reachesOtherInstances() {
+        return true;
     }
 
     @Override

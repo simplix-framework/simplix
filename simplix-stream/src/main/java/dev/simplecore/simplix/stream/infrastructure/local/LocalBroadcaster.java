@@ -2,6 +2,7 @@ package dev.simplecore.simplix.stream.infrastructure.local;
 
 import dev.simplecore.simplix.stream.core.broadcast.BroadcastService;
 import dev.simplecore.simplix.stream.core.broadcast.MessageSender;
+import dev.simplecore.simplix.stream.core.broadcast.MessageSenderRegistry;
 import dev.simplecore.simplix.stream.core.model.StreamMessage;
 import dev.simplecore.simplix.stream.core.model.SubscriptionKey;
 import lombok.extern.slf4j.Slf4j;
@@ -17,7 +18,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * Suitable for single-server deployments.
  */
 @Slf4j
-public class LocalBroadcaster implements BroadcastService {
+public class LocalBroadcaster implements BroadcastService, MessageSenderRegistry {
 
     private final Map<String, MessageSender> senders = new ConcurrentHashMap<>();
     private volatile boolean available = false;
@@ -28,6 +29,7 @@ public class LocalBroadcaster implements BroadcastService {
      * @param sessionId the session ID
      * @param sender    the message sender
      */
+    @Override
     public void registerSender(String sessionId, MessageSender sender) {
         senders.put(sessionId, sender);
         log.debug("Sender registered for session: {}", sessionId);
@@ -38,6 +40,7 @@ public class LocalBroadcaster implements BroadcastService {
      *
      * @param sessionId the session ID
      */
+    @Override
     public void unregisterSender(String sessionId) {
         MessageSender removed = senders.remove(sessionId);
         if (removed != null) {

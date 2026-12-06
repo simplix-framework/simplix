@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.simplecore.simplix.stream.config.StreamProperties;
 import dev.simplecore.simplix.stream.core.broadcast.BroadcastService;
 import dev.simplecore.simplix.stream.core.broadcast.MessageSender;
+import dev.simplecore.simplix.stream.core.broadcast.MessageSenderRegistry;
 import dev.simplecore.simplix.stream.core.broadcast.SubscriberLookup;
 import dev.simplecore.simplix.stream.core.model.StreamMessage;
 import dev.simplecore.simplix.stream.core.model.SubscriptionKey;
@@ -16,6 +17,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 
 /**
  * NATS core pub/sub implementation of {@link BroadcastService}.
@@ -34,14 +36,14 @@ import java.util.concurrent.ConcurrentHashMap;
  * </ul>
  */
 @Slf4j
-public class NatsBroadcaster implements BroadcastService {
+public class NatsBroadcaster implements BroadcastService, MessageSenderRegistry {
 
     private final Connection connection;
     private final ObjectMapper objectMapper;
     private final String broadcastSubject;
     private final String directSubject;
     private final String instanceId;
-    private final List<SubscriberLookup> subscriberLookups;
+    private final Supplier<List<SubscriberLookup>> subscriberLookups;
 
     private final Map<String, MessageSender> localSenders = new ConcurrentHashMap<>();
     private volatile boolean available = false;
@@ -53,20 +55,56 @@ public class NatsBroadcaster implements BroadcastService {
             StreamProperties properties,
             String instanceId,
             List<SubscriberLookup> subscriberLookups) {
+        this(connection, objectMapper, properties.getDistributed().getNats(), instanceId,
+                fixed(subscriberLookups));
+    }
+
+    private NatsBroadcaster(
+            Connection connection,
+            ObjectMapper objectMapper,
+            StreamProperties.NatsConfig natsConfig,
+            String instanceId,
+            Supplier<List<SubscriberLookup>> subscriberLookups) {
         this.connection = connection;
         this.objectMapper = objectMapper;
-        StreamProperties.NatsConfig natsConfig = properties.getDistributed().getNats();
         this.broadcastSubject = natsConfig.getSubjectPrefix() + natsConfig.getBroadcastSubjectSegment();
         this.directSubject = natsConfig.getSubjectPrefix() + natsConfig.getDirectSubjectSegment();
         this.instanceId = instanceId;
-        this.subscriberLookups = subscriberLookups != null ? subscriberLookups : List.of();
+        this.subscriberLookups = subscriberLookups;
     }
 
+    /**
+     * Create a broadcaster that asks for the subscriber lookups each time a message
+     * arrives from another instance, not when it is built.
+     * <p>
+     * The lookups depend on beans that themselves need the broadcaster (the scheduler
+     * manager), so the auto-configuration cannot hand them over as a ready list.
+     *
+     * @param subscriberLookups supplies the lookups of this instance's subscribers
+     * @return the broadcaster
+     */
+    public static NatsBroadcaster resolvingLookupsOnReceipt(
+            Connection connection,
+            ObjectMapper objectMapper,
+            StreamProperties properties,
+            String instanceId,
+            Supplier<List<SubscriberLookup>> subscriberLookups) {
+        return new NatsBroadcaster(connection, objectMapper, properties.getDistributed().getNats(),
+                instanceId, subscriberLookups);
+    }
+
+    private static Supplier<List<SubscriberLookup>> fixed(List<SubscriberLookup> subscriberLookups) {
+        List<SubscriberLookup> lookups = subscriberLookups != null ? subscriberLookups : List.of();
+        return () -> lookups;
+    }
+
+    @Override
     public void registerSender(String sessionId, MessageSender sender) {
         localSenders.put(sessionId, sender);
         log.debug("Local sender registered for session: {}", sessionId);
     }
 
+    @Override
     public void unregisterSender(String sessionId) {
         localSenders.remove(sessionId);
         log.debug("Local sender unregistered for session: {}", sessionId);
@@ -149,15 +187,21 @@ public class NatsBroadcaster implements BroadcastService {
     }
 
     private Set<String> resolveLocalSubscribers(BroadcastMessage broadcastMessage) {
-        if (subscriberLookups.isEmpty()) {
+        List<SubscriberLookup> lookups = subscriberLookups.get();
+        if (lookups.isEmpty()) {
             return broadcastMessage.sessionIds();
         }
         SubscriptionKey key = SubscriptionKey.fromString(broadcastMessage.subscriptionKey());
         Set<String> resolved = new HashSet<>();
-        for (SubscriberLookup lookup : subscriberLookups) {
+        for (SubscriberLookup lookup : lookups) {
             resolved.addAll(lookup.getSubscribers(key));
         }
         return resolved;
+    }
+
+    @Override
+    public boolean reachesOtherInstances() {
+        return true;
     }
 
     @Override

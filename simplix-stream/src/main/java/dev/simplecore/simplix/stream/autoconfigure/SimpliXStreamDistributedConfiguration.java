@@ -11,9 +11,9 @@ import dev.simplecore.simplix.stream.infrastructure.distributed.RedisLeaderElect
 import dev.simplecore.simplix.stream.infrastructure.local.LocalBroadcaster;
 import io.nats.client.Connection;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
+import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -26,23 +26,30 @@ import org.springframework.data.redis.listener.PatternTopic;
 import org.springframework.data.redis.listener.RedisMessageListenerContainer;
 import org.springframework.data.redis.listener.adapter.MessageListenerAdapter;
 
-import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ScheduledExecutorService;
 
 /**
- * Auto-configuration for distributed mode.
+ * Auto-configuration of the broadcaster: how data reaches the sessions of the other instances.
  * <p>
- * In distributed mode:
+ * {@code simplix.stream.distributed.broker} chooses it, whatever {@code simplix.stream.mode}
+ * says about where sessions are kept:
  * <ul>
- *   <li>Session management is always DB-based (via SimpliXStreamPersistenceConfiguration)</li>
- *   <li>When Redis is enabled (redis.enabled=true): Redis leader election + Redis Pub/Sub broadcast</li>
- *   <li>When Redis is disabled: Each server runs independently with local broadcast only</li>
+ *   <li>{@code NONE} (default): every instance delivers to its own sessions only</li>
+ *   <li>{@code REDIS}: Redis Pub/Sub broadcast and Redis leader election</li>
+ *   <li>{@code NATS}: NATS broadcast and NATS key-value leader election</li>
  * </ul>
+ * It is ordered after the Redis auto-configuration of Spring Boot and the messaging
+ * auto-configuration, which supply the {@code StringRedisTemplate} and the NATS
+ * {@code Connection}. A broker whose connection bean is missing fails the start.
  */
 @Slf4j
-@Configuration
-@ConditionalOnProperty(name = "simplix.stream.mode", havingValue = "distributed")
+@AutoConfiguration(afterName = {
+        "org.springframework.boot.data.redis.autoconfigure.DataRedisAutoConfiguration",
+        "org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration",
+        "dev.simplecore.simplix.messaging.autoconfigure.MessagingAutoConfiguration"
+})
+@ConditionalOnProperty(name = "simplix.stream.enabled", havingValue = "true", matchIfMissing = true)
 public class SimpliXStreamDistributedConfiguration {
 
     @Value("${simplix.stream.instance-id:#{T(java.util.UUID).randomUUID().toString()}}")
@@ -60,33 +67,30 @@ public class SimpliXStreamDistributedConfiguration {
     }
 
     /**
-     * Local broadcaster for distributed mode without a cross-server broker.
+     * Local broadcaster, used without a cross-server broker.
      * <p>
-     * Activated when {@code simplix.stream.distributed.broker=NONE} (default).
-     * Each server operates independently, broadcasting only to its own local
-     * sessions.
+     * Activated when {@code simplix.stream.distributed.broker=NONE} (default), in
+     * either mode. Each server delivers only to its own sessions.
      */
     @Bean
     @ConditionalOnProperty(name = "simplix.stream.distributed.broker", havingValue = "NONE", matchIfMissing = true)
     @ConditionalOnMissingBean(BroadcastService.class)
-    public LocalBroadcaster distributedLocalBroadcaster() {
+    public LocalBroadcaster localBroadcaster() {
         LocalBroadcaster broadcaster = new LocalBroadcaster();
         broadcaster.initialize();
-        log.info("Created local broadcaster for distributed mode (broker=NONE)");
         return broadcaster;
     }
 
     /**
-     * Redis-enabled configuration for distributed mode.
+     * Redis broker configuration.
      * <p>
-     * Activated when {@code simplix.stream.distributed.broker=REDIS} and a
-     * {@code StringRedisTemplate} bean is available. Provides leader election
-     * and cross-server broadcasting via Redis Pub/Sub.
+     * Activated when {@code simplix.stream.distributed.broker=REDIS}. Provides leader
+     * election and cross-server broadcasting via Redis Pub/Sub. The
+     * {@code StringRedisTemplate} is required: without it the application does not start.
      */
     @Configuration
     @ConditionalOnClass(name = "org.springframework.data.redis.core.RedisTemplate")
     @ConditionalOnProperty(name = "simplix.stream.distributed.broker", havingValue = "REDIS")
-    @ConditionalOnBean(StringRedisTemplate.class)
     public static class RedisEnabledConfiguration {
 
         /**
@@ -104,14 +108,15 @@ public class SimpliXStreamDistributedConfiguration {
                 ObjectMapper objectMapper,
                 StreamProperties properties,
                 String streamInstanceId,
-                @Autowired(required = false) List<SubscriberLookup> subscriberLookups) {
+                ObjectProvider<SubscriberLookup> subscriberLookups) {
 
-            List<SubscriberLookup> lookups = subscriberLookups != null ? subscriberLookups : List.of();
-            RedisBroadcaster broadcaster = new RedisBroadcaster(
-                    redisTemplate, objectMapper, properties, streamInstanceId, lookups);
+            // The lookups are resolved when a message arrives: the scheduler's lookup needs
+            // the scheduler manager, which needs this broadcaster.
+            RedisBroadcaster broadcaster = RedisBroadcaster.resolvingLookupsOnReceipt(
+                    redisTemplate, objectMapper, properties, streamInstanceId,
+                    () -> subscriberLookups.orderedStream().toList());
             broadcaster.initialize();
-            log.info("Created Redis broadcaster for cross-server messaging (subscriberLookups={})",
-                    lookups.size());
+            log.info("Created Redis broadcaster for cross-server messaging");
             return broadcaster;
         }
 
@@ -161,9 +166,10 @@ public class SimpliXStreamDistributedConfiguration {
     }
 
     /**
-     * NATS-enabled configuration for distributed mode. Activated when
-     * {@code simplix.stream.distributed.broker=NATS} and an
-     * {@code io.nats.client.Connection} bean is available.
+     * NATS broker configuration. Activated when
+     * {@code simplix.stream.distributed.broker=NATS}. The
+     * {@code io.nats.client.Connection} bean is required: without it the application
+     * does not start.
      *
      * <p>Provides leader election + cross-server broadcasting purely on NATS,
      * removing the runtime dependency on Redis.
@@ -176,26 +182,23 @@ public class SimpliXStreamDistributedConfiguration {
         @Bean
         @Primary
         @ConditionalOnMissingBean(BroadcastService.class)
-        @ConditionalOnBean(Connection.class)
         public NatsBroadcaster natsBroadcaster(
                 Connection connection,
                 ObjectMapper objectMapper,
                 StreamProperties properties,
                 String streamInstanceId,
-                @Autowired(required = false) List<SubscriberLookup> subscriberLookups) {
+                ObjectProvider<SubscriberLookup> subscriberLookups) {
 
-            List<SubscriberLookup> lookups = subscriberLookups != null ? subscriberLookups : List.of();
-            NatsBroadcaster broadcaster = new NatsBroadcaster(
-                    connection, objectMapper, properties, streamInstanceId, lookups);
+            NatsBroadcaster broadcaster = NatsBroadcaster.resolvingLookupsOnReceipt(
+                    connection, objectMapper, properties, streamInstanceId,
+                    () -> subscriberLookups.orderedStream().toList());
             broadcaster.initialize();
-            log.info("Created NATS broadcaster for cross-server messaging (subscriberLookups={})",
-                    lookups.size());
+            log.info("Created NATS broadcaster for cross-server messaging");
             return broadcaster;
         }
 
         @Bean
         @ConditionalOnMissingBean
-        @ConditionalOnBean(Connection.class)
         public NatsLeaderElection natsLeaderElection(
                 Connection connection,
                 ScheduledExecutorService streamScheduledExecutor,

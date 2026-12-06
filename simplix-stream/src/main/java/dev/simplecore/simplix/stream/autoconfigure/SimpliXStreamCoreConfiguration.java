@@ -11,7 +11,6 @@ import dev.simplecore.simplix.stream.core.subscription.SubscriptionManager;
 import dev.simplecore.simplix.stream.eventsource.EventStreamHandler;
 import dev.simplecore.simplix.stream.eventsource.SimpliXStreamEventSourceRegistry;
 import dev.simplecore.simplix.stream.infrastructure.distributed.LeaderElection;
-import dev.simplecore.simplix.stream.infrastructure.local.LocalBroadcaster;
 import dev.simplecore.simplix.stream.infrastructure.local.LocalSessionRegistry;
 import dev.simplecore.simplix.stream.persistence.service.DbSessionRegistry;
 import dev.simplecore.simplix.stream.transport.sse.SseStreamController;
@@ -121,14 +120,6 @@ public class SimpliXStreamCoreConfiguration {
             LocalSessionRegistry registry = new LocalSessionRegistry();
             registry.initialize();
             return registry;
-        }
-
-        @Bean
-        @ConditionalOnMissingBean(BroadcastService.class)
-        public LocalBroadcaster localBroadcaster() {
-            LocalBroadcaster broadcaster = new LocalBroadcaster();
-            broadcaster.initialize();
-            return broadcaster;
         }
     }
 

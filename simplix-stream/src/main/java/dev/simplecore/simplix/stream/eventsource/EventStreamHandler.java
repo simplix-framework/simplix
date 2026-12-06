@@ -99,7 +99,9 @@ public class EventStreamHandler {
         if (subscribers.isEmpty()) {
             subscribers = subscriberRegistry.getSubscribersByResource(source.getResource());
         }
-        if (subscribers.isEmpty()) {
+        // Without a local subscriber the event is still published when the broadcaster
+        // reaches other instances: their subscribers are resolved on their side.
+        if (subscribers.isEmpty() && !broadcastService.reachesOtherInstances()) {
             log.trace("No subscribers for resource: {}", source.getResource());
             return;
         }

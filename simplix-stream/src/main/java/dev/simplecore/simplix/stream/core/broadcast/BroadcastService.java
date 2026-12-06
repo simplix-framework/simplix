@@ -47,4 +47,16 @@ public interface BroadcastService {
      * Shutdown the service.
      */
     void shutdown();
+
+    /**
+     * Whether a broadcast is also published to the other instances.
+     * <p>
+     * A broadcaster backed by a broker returns true: a message is then worth
+     * publishing even when this instance has no subscriber for it.
+     *
+     * @return true if other instances receive the broadcast
+     */
+    default boolean reachesOtherInstances() {
+        return false;
+    }
 }
