@@ -14,6 +14,14 @@ SimpliX의 주요 변경 내용을 기록합니다. 항목에 연결된 GitHub �
   - `chain`에서는 버킷만 필수이고, 키를 함께 지정하면 저장소를 설정되지 않은 상태로 처리
   - `StorageConfigurationSource`가 `credentials` 값 없이 설정을 반환하면 오류로 중단하지 않고 설정되지 않은 상태로 처리
 
+#### 수정 사항
+- **인스턴스 간 스트림 데이터 전달 (simplix-stream)**
+  - `simplix.stream.distributed.broker: REDIS`와 `NATS`에서 시작되지 않던 문제를 수정. 브로커 구성을 Redis와 메시징 자동 구성 뒤에 평가하고, 브로드캐스터의 의존성 순환을 없앴으며, SSE와 WebSocket 전송이 사용 중인 브로드캐스터에 세션을 등록
+  - 브로커를 두 모드 모두에 적용. 세션을 메모리에 보관하는 구성(`mode: local`)에서도 다른 인스턴스의 데이터를 수신
+  - 이벤트가 발생한 인스턴스에 구독자가 없어도 이벤트를 발행
+  - 브로커에 필요한 `StringRedisTemplate` 또는 NATS `Connection` 빈이 없으면 시작을 거부하고 빠진 빈을 표시
+  - JPA를 자동 구성으로 쓰는 애플리케이션이 `mode: distributed`와 `persistence.enabled`에서 시작되지 않던 문제를 수정
+
 ### 2026-11
 
 #### 새로운 기능
