@@ -22,6 +22,9 @@ SimpliX의 주요 변경 내용을 기록합니다. 항목에 연결된 GitHub �
   - 브로커에 필요한 `StringRedisTemplate` 또는 NATS `Connection` 빈이 없으면 시작을 거부하고 빠진 빈을 표시
   - JPA를 자동 구성으로 쓰는 애플리케이션이 `mode: distributed`와 `persistence.enabled`에서 시작되지 않던 문제를 수정
 
+- **민감 정보 마스킹에서 식별자 보존 (simplix-core)**
+  - `LogMasker`와 `@MaskSensitive(type = JSON)` 필드가 UUID를 그대로 유지. 그룹이 숫자로만 된 UUID를 전화번호로 판정해 바꾸었고, 그 결과 저장된 JSON의 식별자가 대상 레코드와 일치하지 않았음
+
 ### 2026-11
 
 #### 새로운 기능

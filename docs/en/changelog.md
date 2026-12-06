@@ -22,6 +22,9 @@ The notable changes of SimpliX. An entry that links a GitHub commit shows the ch
   - A broker without its `StringRedisTemplate` or NATS `Connection` bean refuses to start and names the bean
   - `mode: distributed` with `persistence.enabled` starts in an application whose JPA is auto-configured
 
+- **Identifiers kept by the sensitive-data mask (simplix-core)**
+  - `LogMasker`, and with it a field marked `@MaskSensitive(type = JSON)`, leaves a UUID as it is. A UUID whose groups are digits only was read as a phone number and changed, so a stored JSON no longer named its record
+
 ### 2026-11
 
 #### New features
