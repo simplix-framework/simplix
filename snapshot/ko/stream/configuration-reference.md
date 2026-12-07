@@ -70,17 +70,18 @@
 | `server.heartbeat-interval` | 30초 | 인스턴스의 하트비트 기록 주기 |
 | `server.dead-threshold` | 2분 | 하트비트가 없는 인스턴스의 세션을 종료하기까지의 시간 |
 | `server.cleanup-interval` | 60초 | 하트비트가 없는 인스턴스를 확인하는 주기 |
-| `distributed.broker` | `NONE` | `NONE`, `REDIS`, `NATS` 중 하나(`StreamProperties.Broker`). 두 모드 모두에 적용됩니다 |
+| `distributed.broker` | `NONE` | `NONE`, `REDIS`, `NATS`, `POSTGRES` 중 하나(`StreamProperties.Broker`). 두 모드 모두에 적용됩니다 |
 | `distributed.leader-election.ttl` | 30초 | 리더 자격의 유효 시간 |
-| `distributed.leader-election.renew-interval` | 10초 | 리더가 자격을 갱신하는 주기 |
+| `distributed.leader-election.renew-interval` | 10초 | 리더가 자격을 갱신하는 주기. `POSTGRES`에서는 리더가 잠금을 보유한 연결을 확인하는 주기 |
 | `distributed.leader-election.retry-interval` | 5초 | 효과가 없습니다. 이 값을 읽는 코드가 없습니다 |
 | `distributed.pubsub.channel-prefix` | `stream:data:` | Redis 채널의 접두어 |
-| `distributed.registry.key-prefix` | `stream:` | Redis 리더 키의 접두어 |
+| `distributed.registry.key-prefix` | `stream:` | Redis 리더 키의 접두어. PostgreSQL 권고 잠금의 이름에도 사용합니다 |
 | `distributed.registry.ttl` | 1시간 | 효과가 없습니다. 이 값을 읽는 코드가 없습니다 |
 | `distributed.nats.subject-prefix` | `stream.data.` | NATS 서브젝트의 접두어 |
 | `distributed.nats.broadcast-subject-segment` | `broadcast` | 접두어 뒤에 추가하는 키별 메시지의 서브젝트 |
 | `distributed.nats.direct-subject-segment` | `direct` | 접두어 뒤에 추가하는 세션 대상 메시지의 서브젝트 |
 | `distributed.nats.leader-bucket` | `simplix-stream-leaders` | 리더를 보관하는 키-값 버킷 |
+| `distributed.postgres.channel` | `simplix_stream` | 키별 메시지를 보내는 `NOTIFY` 채널. 세션 대상 메시지는 이 이름 뒤에 `_direct`를 추가한 채널을 사용합니다. 영문 소문자, 숫자, 밑줄만 쓰고 영문 소문자나 밑줄로 시작하며 50자 이하입니다 |
 
 ## 관리 명령
 

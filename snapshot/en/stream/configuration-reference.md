@@ -70,17 +70,18 @@ Every property of the module, under `simplix.stream`.
 | `server.heartbeat-interval` | 30 seconds | how often the instance writes its heartbeat |
 | `server.dead-threshold` | 2 minutes | how long an instance may be silent before its sessions are terminated |
 | `server.cleanup-interval` | 60 seconds | how often silent instances are looked for |
-| `distributed.broker` | `NONE` | `NONE`, `REDIS` or `NATS`, a `StreamProperties.Broker`; applies in both modes |
+| `distributed.broker` | `NONE` | `NONE`, `REDIS`, `NATS` or `POSTGRES`, a `StreamProperties.Broker`; applies in both modes |
 | `distributed.leader-election.ttl` | 30 seconds | the lifetime of a leadership |
-| `distributed.leader-election.renew-interval` | 10 seconds | how often a leader renews it |
+| `distributed.leader-election.renew-interval` | 10 seconds | how often a leader renews it; with `POSTGRES`, how often a leader checks the connection that holds its locks |
 | `distributed.leader-election.retry-interval` | 5 seconds | no effect: no code reads it |
 | `distributed.pubsub.channel-prefix` | `stream:data:` | the prefix of the Redis channels |
-| `distributed.registry.key-prefix` | `stream:` | the prefix of the Redis leader keys |
+| `distributed.registry.key-prefix` | `stream:` | the prefix of the Redis leader keys, and of the names the PostgreSQL advisory locks are derived from |
 | `distributed.registry.ttl` | 1 hour | no effect: no code reads it |
 | `distributed.nats.subject-prefix` | `stream.data.` | the prefix of the NATS subjects |
 | `distributed.nats.broadcast-subject-segment` | `broadcast` | the subject of keyed messages, after the prefix |
 | `distributed.nats.direct-subject-segment` | `direct` | the subject of messages to one session, after the prefix |
 | `distributed.nats.leader-bucket` | `simplix-stream-leaders` | the key-value bucket of the leaders |
+| `distributed.postgres.channel` | `simplix_stream` | the `NOTIFY` channel of keyed messages; messages to one session use the name followed by `_direct`. Lower-case letters, digits and underscores, starting with a letter or an underscore, at most 50 characters |
 
 ## Admin commands
 
