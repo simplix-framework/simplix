@@ -9,6 +9,12 @@ SimpliX의 주요 변경 내용을 기록합니다. 항목에 연결된 GitHub �
 ### 2026-12
 
 #### 새로운 기능
+- **PostgreSQL을 스트림 브로커로 사용 (simplix-stream)**
+  - `simplix.stream.distributed.broker: POSTGRES`에서 애플리케이션의 `DataSource`로 `LISTEN`/`NOTIFY`를 실행해 인스턴스 간에 스트림 데이터를 전달하고, 권고 잠금으로 수집 인스턴스를 선출. 다른 서버가 필요 없음
+  - 인스턴스는 풀의 연결 하나로 `LISTEN`하고, 그 연결이 끊기면 5초마다 다시 시도. `DataSource`가 PostgreSQL이 아니면 시작을 거부
+  - `NOTIFY`로 보낼 수 없는 메시지(8000바이트 이상)는 이벤트가 발생한 인스턴스에만 전달하고 오류 로그를 기록
+  - `simplix.stream.distributed.postgres.channel`로 채널 이름을 지정
+
 - **설정 밖에 둔 인증 정보로 서명하는 S3 저장소 (simplix-file)**
   - `simplix.file.storage.s3.credentials`로 `static`(기본값, 기존처럼 `access-key`와 `secret-key` 사용) 또는 `chain`(ECS 작업 역할 같은 AWS SDK 기본 자격 증명 체인) 선택
   - `chain`에서는 버킷만 필수이고, 키를 함께 지정하면 저장소를 설정되지 않은 상태로 처리

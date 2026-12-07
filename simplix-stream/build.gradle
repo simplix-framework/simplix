@@ -56,6 +56,12 @@ dependencies {
     compileOnly 'io.nats:jnats:2.21.4'
     testImplementation 'io.nats:jnats:2.21.4'
 
+    // Optional: PostgreSQL for the LISTEN/NOTIFY broker. The tests run it against a PostgreSQL
+    // that is started for them.
+    compileOnly 'org.postgresql:postgresql'
+    testImplementation 'org.postgresql:postgresql'
+    testImplementation "io.zonky.test:embedded-postgres:${embeddedPostgresVersion}"
+
     // Optional: JPA for distributed admin commands
     compileOnly 'org.springframework.boot:spring-boot-starter-data-jpa'
     compileOnly 'jakarta.persistence:jakarta.persistence-api'

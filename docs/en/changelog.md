@@ -9,6 +9,12 @@ The notable changes of SimpliX. An entry that links a GitHub commit shows the ch
 ### 2026-12
 
 #### New features
+- **PostgreSQL as the stream broker (simplix-stream)**
+  - `simplix.stream.distributed.broker: POSTGRES` passes stream data between instances with `LISTEN`/`NOTIFY` on the application's `DataSource`, and elects the collecting instance with advisory locks; no other server is needed
+  - Each instance listens on one connection of the pool and listens again every 5 seconds after that connection is lost; a `DataSource` that is not PostgreSQL refuses to start
+  - A message `NOTIFY` cannot carry (8000 bytes or more) is delivered on the raising instance only and logged as an error
+  - `simplix.stream.distributed.postgres.channel` names the channel
+
 - **S3 storage signed with credentials kept outside the settings (simplix-file)**
   - `simplix.file.storage.s3.credentials` chooses `static` (default: `access-key` and `secret-key`, as before) or `chain` (the AWS SDK default credentials chain, such as an ECS task role)
   - Under `chain` only the bucket is required, and a key set as well leaves the store not configured

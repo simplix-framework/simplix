@@ -221,6 +221,7 @@ Commands older than `admin.retention-period` are deleted by the job `admin.clean
 | `NONE`, the default | no data crosses instances; every instance collects for its own sessions, and an event reaches only the sessions of the instance it was raised on |
 | `REDIS` | `RedisLeaderElection` (a `LeaderElection`) lets one instance per subscription key collect, and `RedisBroadcaster` publishes the data on Redis channels under `distributed.pubsub.channel-prefix` to the instances that hold subscribers |
 | `NATS` | the same with `NatsLeaderElection`, which keeps leaders in the key-value bucket `distributed.nats.leader-bucket`, and `NatsBroadcaster`, which publishes on subjects under `distributed.nats.subject-prefix` |
+| `POSTGRES` | the same on the PostgreSQL database of the application, with no other server: `PostgresLeaderElection` holds an advisory lock per subscription key, and `PostgresBroadcaster` publishes with `NOTIFY` on the channel `distributed.postgres.channel`, which every instance listens on |
 
 ```yaml
 simplix:
@@ -245,6 +246,27 @@ spring:
 - While Redis cannot be reached, an instance still starts and still delivers to its own sessions. It tries to subscribe again every 5 seconds and receives the data of the other instances once Redis answers; what is published in the meantime does not reach the other instances.
 - Publishing to Redis runs on a thread of its own, so the request that raised a message does not wait on Redis. Set `spring.data.redis.timeout` and `connect-timeout` to a few seconds: with the client defaults a publish to an unreachable Redis occupies that thread for up to a minute, and of the messages waiting behind it only 1000 are kept.
 - The health indicator `stream` reports the broadcaster as unavailable while the instance is not subscribed.
+
+### The PostgreSQL broker
+
+```yaml
+simplix:
+  stream:
+    mode: local
+    instance-id: ${HOSTNAME}
+    distributed:
+      broker: POSTGRES
+```
+
+`POSTGRES` uses the `DataSource` of the application and needs no setting besides the broker. What holds for every broker above holds here; the following is its own.
+
+- The `DataSource` has to connect to PostgreSQL. The first attempt to listen is made within the start: on another database the application does not start, and the failure names the database it found.
+- Each instance keeps one connection of the pool for as long as it runs, the one it listens on, so the pool serves the application with one connection fewer. An instance that leads a subscription key keeps a second one while it leads. The database gets no connection beyond the pool.
+- `NOTIFY` carries fewer than 8000 bytes. A message between instances holds the data twice, as the JSON for clients and as the payload, so data of more than about 3.5 KB of JSON does not cross: the raising instance delivers it to its own sessions, logs an error and does not publish it. Send a signal or an identifier and let the client read the rest.
+- While the database cannot be reached, or after the listening connection is lost (a restart, a failover), the instance listens again every 5 seconds. What is published in the meantime is not received.
+- Publishing takes a connection of the pool for the one statement, on a thread of its own, and of the messages waiting behind a statement only 1000 are kept.
+- A connection pooler in transaction mode between the application and the database (PgBouncer, RDS Proxy) does not carry `LISTEN`: connect the application to the database itself.
+- Instances that share a database and are not to hear each other, such as two applications, take different values of `distributed.postgres.channel`.
 
 ## Related documents
 

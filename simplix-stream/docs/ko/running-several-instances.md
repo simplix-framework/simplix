@@ -221,6 +221,7 @@ simplix:
 | `NONE`(기본값) | 인스턴스 간에 데이터를 전달하지 않습니다. 각 인스턴스가 자신의 세션을 위해 수집하고, 이벤트는 이벤트가 발생한 인스턴스의 세션에만 전달됩니다 |
 | `REDIS` | `RedisLeaderElection`(`LeaderElection`)으로 구독 키마다 인스턴스 하나만 수집하고, `RedisBroadcaster`가 `distributed.pubsub.channel-prefix` 아래의 Redis 채널로 구독자를 유지하는 인스턴스에 데이터를 발행합니다 |
 | `NATS` | 같은 방식으로 동작합니다. `NatsLeaderElection`은 키-값 버킷 `distributed.nats.leader-bucket`에 리더를 보관하고, `NatsBroadcaster`는 `distributed.nats.subject-prefix` 아래의 서브젝트로 발행합니다 |
+| `POSTGRES` | 다른 서버 없이 애플리케이션의 PostgreSQL 데이터베이스에서 같은 방식으로 동작합니다. `PostgresLeaderElection`은 구독 키마다 권고 잠금을 보유하고, `PostgresBroadcaster`는 모든 인스턴스가 `LISTEN`하는 채널 `distributed.postgres.channel`에 `NOTIFY`로 발행합니다 |
 
 ```yaml
 simplix:
@@ -245,6 +246,27 @@ spring:
 - Redis에 연결할 수 없어도 인스턴스는 시작되고 자신의 세션에 데이터를 전달합니다. 5초마다 구독을 다시 시도하고, Redis가 응답하면 다른 인스턴스의 데이터를 받기 시작합니다. 그동안 발행한 데이터는 다른 인스턴스에 전달되지 않습니다.
 - Redis 발행은 별도 스레드에서 실행되므로, 메시지를 발생시킨 요청은 Redis를 기다리지 않습니다. `spring.data.redis.timeout`과 `connect-timeout`을 몇 초로 지정하세요. 클라이언트 기본값에서는 연결할 수 없는 Redis로의 발행 한 건이 그 스레드를 최대 1분 동안 차지하고, 뒤에서 대기하는 메시지는 1000개까지만 보관됩니다.
 - 인스턴스가 구독하지 못한 동안 `stream` 헬스 인디케이터는 브로드캐스터를 사용할 수 없는 상태로 표시합니다.
+
+### PostgreSQL 브로커
+
+```yaml
+simplix:
+  stream:
+    mode: local
+    instance-id: ${HOSTNAME}
+    distributed:
+      broker: POSTGRES
+```
+
+`POSTGRES`는 애플리케이션의 `DataSource`를 사용하며, 브로커 외에 지정할 설정이 없습니다. 위에서 모든 브로커에 대해 설명한 내용이 그대로 적용되고, 아래는 이 브로커에만 해당합니다.
+
+- `DataSource`는 PostgreSQL에 연결해야 합니다. 첫 `LISTEN`은 애플리케이션이 시작되는 중에 시도합니다. 다른 데이터베이스이면 애플리케이션이 시작되지 않고, 오류 메시지에 연결된 데이터베이스 이름이 표시됩니다.
+- 인스턴스는 실행되는 동안 풀의 연결 하나를 `LISTEN`용으로 계속 사용하므로, 애플리케이션이 쓸 수 있는 풀의 연결이 하나 줄어듭니다. 구독 키의 리더인 인스턴스는 리더인 동안 연결을 하나 더 사용합니다. 데이터베이스에는 풀 밖의 연결이 생기지 않습니다.
+- `NOTIFY`로 보낼 수 있는 크기는 8000바이트 미만입니다. 인스턴스 간 메시지에는 데이터가 클라이언트용 JSON과 페이로드로 두 번 들어가므로, JSON으로 약 3.5KB를 넘는 데이터는 다른 인스턴스에 전달되지 않습니다. 이벤트가 발생한 인스턴스는 자신의 세션에만 전달하고 오류 로그를 남기며 발행하지 않습니다. 신호나 식별자만 보내고 나머지는 클라이언트가 조회하게 하세요.
+- 데이터베이스에 연결할 수 없거나 `LISTEN` 연결이 끊기면(재시작, 장애 조치) 인스턴스는 5초마다 `LISTEN`을 다시 시도합니다. 그동안 발행된 데이터는 받지 못합니다.
+- 발행은 별도 스레드에서 풀의 연결로 문장 하나를 실행하고, 뒤에서 대기하는 메시지는 1000개까지만 보관됩니다.
+- 애플리케이션과 데이터베이스 사이에 트랜잭션 모드의 연결 풀러(PgBouncer, RDS Proxy)가 있으면 `LISTEN`이 동작하지 않습니다. 애플리케이션을 데이터베이스에 직접 연결하세요.
+- 데이터베이스를 함께 쓰지만 서로의 메시지를 받지 않아야 하는 인스턴스(예: 서로 다른 애플리케이션)에는 `distributed.postgres.channel`을 다르게 지정하세요.
 
 ## 관련 문서
 
