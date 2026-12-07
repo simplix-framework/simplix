@@ -21,6 +21,10 @@ SimpliX의 주요 변경 내용을 기록합니다. 항목에 연결된 GitHub �
   - `StorageConfigurationSource`가 `credentials` 값 없이 설정을 반환하면 오류로 중단하지 않고 설정되지 않은 상태로 처리
 
 #### 수정 사항
+- **HTTPS를 강제하는 애플리케이션이 시작되지 않던 문제 수정 (simplix-auth)**
+  - `simplix.auth.security.require-https: true`에서 `NoClassDefFoundError`로 시작이 중단되던 문제를 수정. 웹 체인이 `requiresChannel` 대신 `redirectToHttps`로 리다이렉트. `requiresChannel`이 쓰는 클래스는 Spring Security 7에서 제거됨
+  - 리다이렉트 동작은 그대로: HTTPS로 들어오지 않은 웹 체인의 요청을 HTTPS 주소로 리다이렉트
+
 - **인스턴스 간 스트림 데이터 전달 (simplix-stream)**
   - `simplix.stream.distributed.broker: REDIS`와 `NATS`에서 시작되지 않던 문제를 수정. 브로커 구성을 Redis와 메시징 자동 구성 뒤에 평가하고, 브로드캐스터의 의존성 순환을 없앴으며, SSE와 WebSocket 전송이 사용 중인 브로드캐스터에 세션을 등록
   - 브로커를 두 모드 모두에 적용. 세션을 메모리에 보관하는 구성(`mode: local`)에서도 다른 인스턴스의 데이터를 수신
