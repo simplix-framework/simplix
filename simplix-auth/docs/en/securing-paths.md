@@ -86,6 +86,10 @@ CSRF protection applies to the web chain, where a session cookie authenticates t
 | `referrer-policy`, `permissions-policy` | not sent | the headers of the same names |
 | `enable-http-basic` | `false` | accepts HTTP Basic on the web chain |
 
+`require-https` applies to the web chain only: the API chain and the chains an application defines answer as before. Behind a load balancer that ends TLS, the application has to read the forwarded protocol (`server.forward-headers-strategy`), or every request of the web chain is redirected. A health check the load balancer sends over plain HTTP, without a forwarded protocol, is redirected as well when the web chain serves its path: serve the health path from a chain of the application, as a chain that matches `/actuator/**` does.
+
+The redirect is built from the port a request arrived on: port 80 is sent to 443 and port 8080 to 8443. A plain HTTP request on any other port cannot be redirected and is answered with status 500. Behind a load balancer that forwards the port (`X-Forwarded-Port`) the request counts as arrived on that port. An application that listens on another port and takes plain HTTP itself, with no load balancer in front, cannot use `require-https`.
+
 ## The login page
 
 The web chain serves a login page at `login-page-path` (`/login`) from the Thymeleaf template named by `login-page-template` (`login`), and processes the form at `login-processing-url`. Beans named `authenticationSuccessHandler` and `authenticationFailureHandler` replace what happens after a login attempt.
