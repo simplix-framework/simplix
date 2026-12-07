@@ -36,7 +36,10 @@
 | 애플리케이션이 시작되지 않음: `SessionRegistry` 타입의 빈을 찾을 수 없음 | 세션 레지스트리 없이 `mode: distributed`를 지정했습니다 | `simplix.stream.persistence.enabled: true`를 지정하세요 |
 | 애플리케이션이 시작되지 않음: `Not a managed type: class ...StreamSessionEntity` | 모듈의 엔티티가 스캔되지 않았습니다 | `@EntityScan`에 애플리케이션 패키지와 함께 `dev.simplecore.simplix.stream.persistence.entity`를 지정하세요 |
 | `distributed.broker: REDIS` 또는 `NATS`에서 애플리케이션이 시작되지 않음: `StringRedisTemplate` 또는 `io.nats.client.Connection` 타입의 빈을 찾을 수 없음 | 브로커 연결이 구성되지 않았습니다 | `spring-boot-starter-data-redis`와 `spring.data.redis.*` 설정을 추가하거나, simplix-messaging의 브로커를 `nats`로 지정하세요 |
-| 한 인스턴스에 연결된 화면에 다른 인스턴스에서 발생한 변경이 표시되지 않음 | `distributed.broker`가 `NONE`입니다 | `distributed.broker`를 `REDIS` 또는 `NATS`로 지정하세요 |
+| `distributed.broker: POSTGRES`에서 애플리케이션이 시작되지 않음: `needs a PostgreSQL DataSource: this one connects to ...` | `DataSource`가 다른 데이터베이스에 연결합니다 | 이 브로커는 PostgreSQL에서만 사용하고, 다른 데이터베이스로 실행할 때는 `NONE`을 지정하세요 |
+| 로그에 `Message not published to PostgreSQL ... NOTIFY carries at most 7999`가 기록됨 | 인스턴스 간 메시지가 `NOTIFY`로 보낼 수 있는 크기를 넘었습니다 | 신호나 식별자만 보내고 데이터는 클라이언트가 조회하게 하세요 |
+| `distributed.broker: POSTGRES`에서 다른 인스턴스가 발행한 데이터를 어느 인스턴스도 받지 못하고 오류 로그도 없음 | 애플리케이션과 데이터베이스 사이에 트랜잭션 모드의 연결 풀러가 있습니다 | 애플리케이션을 데이터베이스에 직접 연결하세요 |
+| 한 인스턴스에 연결된 화면에 다른 인스턴스에서 발생한 변경이 표시되지 않음 | `distributed.broker`가 `NONE`입니다 | `distributed.broker`를 `REDIS`, `NATS`, `POSTGRES` 중 하나로 지정하세요 |
 | `admin.enabled`를 지정했는데 `distributedAdminEnabled`가 `false`임 | 명령 저장소가 등록되지 않았습니다 | `@EnableJpaRepositories`와 `@EntityScan`에 `dev.simplecore.simplix.stream.admin.command`를 지정하세요 |
 | `/ws/stream`의 WebSocket 핸드셰이크가 리다이렉트로 실패함 | 경로에 웹 로그인이 적용되어 있습니다 | `/ws/stream`과 `/ws/stream/**`을 허용하거나 먼저 사용자를 로그인시키세요 |
 

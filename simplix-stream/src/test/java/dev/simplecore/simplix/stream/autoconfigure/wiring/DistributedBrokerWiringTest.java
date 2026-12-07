@@ -180,4 +180,23 @@ class DistributedBrokerWiringTest {
                 .hasRootCauseInstanceOf(NoSuchBeanDefinitionException.class)
                 .rootCause().hasMessageContaining("io.nats.client.Connection");
     }
+
+    @Test
+    @DisplayName("the PostgreSQL broker on a database that is not PostgreSQL refuses to start and says so")
+    void postgresOnAnotherDatabase() {
+        assertThatThrownBy(() -> start(new Class<?>[]{App.class},
+                "simplix.stream.distributed.broker=POSTGRES"))
+                .hasRootCauseInstanceOf(IllegalStateException.class)
+                .rootCause().hasMessageContaining("needs a PostgreSQL DataSource").hasMessageContaining("H2");
+    }
+
+    @Test
+    @DisplayName("the PostgreSQL broker refuses a channel that is not a plain identifier")
+    void postgresChannelName() {
+        assertThatThrownBy(() -> start(new Class<?>[]{App.class},
+                "simplix.stream.distributed.broker=POSTGRES",
+                "simplix.stream.distributed.postgres.channel=stream; DROP"))
+                .hasRootCauseInstanceOf(IllegalStateException.class)
+                .rootCause().hasMessageContaining("simplix.stream.distributed.postgres.channel");
+    }
 }

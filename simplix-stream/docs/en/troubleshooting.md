@@ -36,7 +36,10 @@ Symptoms an application meets with streams, the cause of each and what to change
 | The application does not start: a bean of type `SessionRegistry` could not be found | `mode: distributed` without a session registry | set `simplix.stream.persistence.enabled: true` |
 | The application does not start: `Not a managed type: class ...StreamSessionEntity` | the entities of the module are not scanned | name `dev.simplecore.simplix.stream.persistence.entity` in `@EntityScan`, together with the package of the application |
 | The application does not start with `distributed.broker: REDIS` or `NATS`: a bean of type `StringRedisTemplate` or `io.nats.client.Connection` could not be found | the connection of the broker is not configured | add `spring-boot-starter-data-redis` and the `spring.data.redis.*` settings, or set the broker of simplix-messaging to `nats` |
-| A screen connected to one instance misses what happened on another | `distributed.broker` is `NONE` | set `distributed.broker` to `REDIS` or `NATS` |
+| The application does not start with `distributed.broker: POSTGRES`: `needs a PostgreSQL DataSource: this one connects to ...` | the `DataSource` connects to another database | use the broker on PostgreSQL only, and `NONE` where the application runs on another database |
+| The log shows `Message not published to PostgreSQL ... NOTIFY carries at most 7999` | the message between instances is longer than `NOTIFY` takes | send a signal or an identifier and let the client read the data |
+| With `distributed.broker: POSTGRES` no instance receives what the others publish, and no error is logged | a connection pooler in transaction mode stands between the application and the database | connect the application to the database itself |
+| A screen connected to one instance misses what happened on another | `distributed.broker` is `NONE` | set `distributed.broker` to `REDIS`, `NATS` or `POSTGRES` |
 | `distributedAdminEnabled` is `false` although `admin.enabled` is set | the repository of the commands is not registered | name `dev.simplecore.simplix.stream.admin.command` in `@EnableJpaRepositories` and in `@EntityScan` |
 | A WebSocket handshake to `/ws/stream` fails with a redirect | the path is behind the web login | permit `/ws/stream` and `/ws/stream/**`, or log the user in first |
 

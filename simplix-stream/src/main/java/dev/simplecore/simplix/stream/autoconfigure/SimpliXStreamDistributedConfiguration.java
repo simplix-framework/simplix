@@ -6,6 +6,9 @@ import dev.simplecore.simplix.stream.core.broadcast.BroadcastService;
 import dev.simplecore.simplix.stream.core.broadcast.SubscriberLookup;
 import dev.simplecore.simplix.stream.infrastructure.distributed.NatsBroadcaster;
 import dev.simplecore.simplix.stream.infrastructure.distributed.NatsLeaderElection;
+import dev.simplecore.simplix.stream.infrastructure.distributed.PostgresBroadcaster;
+import dev.simplecore.simplix.stream.infrastructure.distributed.PostgresLeaderElection;
+import dev.simplecore.simplix.stream.infrastructure.distributed.PostgresSubscription;
 import dev.simplecore.simplix.stream.infrastructure.distributed.RedisBroadcaster;
 import dev.simplecore.simplix.stream.infrastructure.distributed.RedisLeaderElection;
 import dev.simplecore.simplix.stream.infrastructure.distributed.RedisSubscription;
@@ -28,6 +31,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.listener.PatternTopic;
 import org.springframework.data.redis.listener.RedisMessageListenerContainer;
 
+import javax.sql.DataSource;
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -35,6 +39,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
 /**
  * Auto-configuration of the broadcaster: how data reaches the sessions of the other instances.
@@ -45,21 +50,25 @@ import java.util.concurrent.TimeUnit;
  *   <li>{@code NONE} (default): every instance delivers to its own sessions only</li>
  *   <li>{@code REDIS}: Redis Pub/Sub broadcast and Redis leader election</li>
  *   <li>{@code NATS}: NATS broadcast and NATS key-value leader election</li>
+ *   <li>{@code POSTGRES}: PostgreSQL LISTEN/NOTIFY broadcast and advisory-lock leader election</li>
  * </ul>
- * It is ordered after the Redis auto-configuration of Spring Boot and the messaging
- * auto-configuration, which supply the {@code StringRedisTemplate} and the NATS
- * {@code Connection}. A broker whose connection bean is missing fails the start.
+ * It is ordered after the Redis and data source auto-configurations of Spring Boot and the
+ * messaging auto-configuration, which supply the {@code StringRedisTemplate}, the
+ * {@code DataSource} and the NATS {@code Connection}. A broker whose connection bean is missing
+ * fails the start.
  */
 @Slf4j
 @AutoConfiguration(afterName = {
         "org.springframework.boot.data.redis.autoconfigure.DataRedisAutoConfiguration",
         "org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration",
+        "org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration",
+        "org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration",
         "dev.simplecore.simplix.messaging.autoconfigure.MessagingAutoConfiguration"
 })
 @ConditionalOnProperty(name = "simplix.stream.enabled", havingValue = "true", matchIfMissing = true)
 public class SimpliXStreamDistributedConfiguration {
 
-    /** Messages that wait for the Redis publisher; beyond it a message is not published. */
+    /** Messages that wait for the publisher of a broker; beyond it a message is not published. */
     static final int PUBLISH_QUEUE_CAPACITY = 1000;
 
     @Value("${simplix.stream.instance-id:#{T(java.util.UUID).randomUUID().toString()}}")
@@ -258,6 +267,93 @@ public class SimpliXStreamDistributedConfiguration {
             log.info("Created NATS leader election");
             return new NatsLeaderElection(
                     connection, streamScheduledExecutor, streamInstanceId, properties);
+        }
+    }
+
+    /**
+     * PostgreSQL broker configuration. Activated when
+     * {@code simplix.stream.distributed.broker=POSTGRES}. The {@code DataSource} bean is
+     * required, and it has to connect to PostgreSQL: without either the application does not
+     * start.
+     *
+     * <p>Provides leader election + cross-server broadcasting on the database the application
+     * already uses, with LISTEN/NOTIFY and advisory locks.
+     */
+    @Configuration
+    @ConditionalOnClass(name = "org.postgresql.PGConnection")
+    @ConditionalOnProperty(name = "simplix.stream.distributed.broker", havingValue = "POSTGRES")
+    public static class PostgresEnabledConfiguration {
+
+        private static final Pattern CHANNEL = Pattern.compile("[a-z_][a-z0-9_]{0,49}");
+
+        @Bean
+        @Primary
+        @ConditionalOnMissingBean(BroadcastService.class)
+        public PostgresBroadcaster postgresBroadcaster(
+                DataSource dataSource,
+                ObjectMapper objectMapper,
+                StreamProperties properties,
+                String streamInstanceId,
+                ObjectProvider<SubscriberLookup> subscriberLookups,
+                @Qualifier("streamPostgresPublishExecutor") ExecutorService streamPostgresPublishExecutor) {
+            String channel = properties.getDistributed().getPostgres().getChannel();
+            if (channel == null || !CHANNEL.matcher(channel).matches()) {
+                // The name is written into LISTEN as it stands
+                throw new IllegalStateException("simplix.stream.distributed.postgres.channel has to be lower-case "
+                        + "letters, digits and underscores, starting with a letter or an underscore, at most 50 "
+                        + "characters: " + channel);
+            }
+            PostgresBroadcaster broadcaster = PostgresBroadcaster.resolvingLookupsOnReceipt(
+                    dataSource, objectMapper, properties, streamInstanceId,
+                    () -> subscriberLookups.orderedStream().toList(),
+                    streamPostgresPublishExecutor);
+            broadcaster.initialize();
+            log.info("Created PostgreSQL broadcaster for cross-server messaging");
+            return broadcaster;
+        }
+
+        @Bean
+        @ConditionalOnMissingBean
+        public PostgresLeaderElection postgresLeaderElection(
+                DataSource dataSource,
+                ScheduledExecutorService streamScheduledExecutor,
+                String streamInstanceId,
+                StreamProperties properties) {
+            log.info("Created PostgreSQL leader election");
+            return new PostgresLeaderElection(
+                    dataSource, streamScheduledExecutor, streamInstanceId, properties);
+        }
+
+        /**
+         * The one thread that runs {@code pg_notify}, so the thread that raised a message never
+         * waits on the database. While the database cannot be reached the queue fills, and what
+         * does not fit is not published: the other instances miss those messages, this
+         * instance's own sessions do not.
+         */
+        @Bean(destroyMethod = "shutdownNow")
+        @ConditionalOnMissingBean(name = "streamPostgresPublishExecutor")
+        public ExecutorService streamPostgresPublishExecutor() {
+            return new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
+                    new ArrayBlockingQueue<>(PUBLISH_QUEUE_CAPACITY),
+                    r -> {
+                        Thread t = new Thread(r, "stream-postgres-publisher");
+                        t.setDaemon(true);
+                        return t;
+                    });
+        }
+
+        /**
+         * Listens on the channels and keeps trying while the database cannot be reached.
+         */
+        @Bean
+        @ConditionalOnMissingBean
+        public PostgresSubscription streamPostgresSubscription(
+                DataSource dataSource,
+                PostgresBroadcaster postgresBroadcaster) {
+            PostgresSubscription subscription = new PostgresSubscription(
+                    dataSource, postgresBroadcaster.channels(), postgresBroadcaster::handleMessage);
+            postgresBroadcaster.subscriptionState(subscription::isSubscribed);
+            return subscription;
         }
     }
 

@@ -230,7 +230,7 @@ public class StreamProperties {
     }
 
     /**
-     * Distributed mode configuration (Redis or NATS)
+     * Distributed mode configuration (Redis, NATS or PostgreSQL)
      */
     @Data
     public static class DistributedConfig {
@@ -246,6 +246,9 @@ public class StreamProperties {
          *       optimistic-lock leader election. Requires an
          *       {@code io.nats.client.Connection} bean (typically supplied by
          *       simplix-messaging when its broker is set to {@code nats}).</li>
+         *   <li>{@link Broker#POSTGRES} — PostgreSQL LISTEN/NOTIFY broadcaster +
+         *       advisory-lock leader election. Requires a {@code DataSource} bean
+         *       that connects to PostgreSQL.</li>
          * </ul>
          */
         private Broker broker = Broker.NONE;
@@ -254,6 +257,11 @@ public class StreamProperties {
          * NATS-specific distributed configuration
          */
         private NatsConfig nats = new NatsConfig();
+
+        /**
+         * PostgreSQL-specific distributed configuration
+         */
+        private PostgresConfig postgres = new PostgresConfig();
 
         /**
          * Leader election configuration
@@ -280,7 +288,24 @@ public class StreamProperties {
         /** Redis-backed broadcaster + leader election. */
         REDIS,
         /** NATS-backed broadcaster + leader election. */
-        NATS
+        NATS,
+        /** PostgreSQL-backed broadcaster (LISTEN/NOTIFY) + leader election (advisory locks). */
+        POSTGRES
+    }
+
+    /**
+     * PostgreSQL-specific distributed configuration.
+     */
+    @Data
+    public static class PostgresConfig {
+        /**
+         * Channel of {@code NOTIFY} for cross-instance broadcast messages; direct
+         * (per-session) messages use this name followed by {@code _direct}. Lower-case
+         * letters, digits and underscores, starting with a letter or an underscore, at
+         * most 50 characters. Instances that share a database and are to hear each other
+         * share the name.
+         */
+        private String channel = "simplix_stream";
     }
 
     /**
