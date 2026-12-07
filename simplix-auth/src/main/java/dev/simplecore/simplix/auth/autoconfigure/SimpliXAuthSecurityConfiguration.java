@@ -250,9 +250,10 @@ public class SimpliXAuthSecurityConfiguration {
             http.cors(cors -> cors.configurationSource(corsConfigurationSource()));
         }
 
-        // HTTPS requirements
+        // HTTPS requirements: a request of this chain that did not arrive over HTTPS is sent to
+        // the HTTPS address
         if (properties.getSecurity() != null && properties.getSecurity().isRequireHttps()) {
-            http.requiresChannel(channel -> channel.anyRequest().requiresSecure());
+            http.redirectToHttps(Customizer.withDefaults());
         }
 
         // Log the real denied path for an authenticated-but-unauthorized user (403).

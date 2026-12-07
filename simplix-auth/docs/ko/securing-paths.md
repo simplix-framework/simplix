@@ -86,6 +86,10 @@ CSRF 보호는 세션 쿠키로 호출자를 인증하는 웹 체인에 적용�
 | `referrer-policy`, `permissions-policy` | 전송하지 않음 | 같은 이름의 헤더 |
 | `enable-http-basic` | `false` | 웹 체인에서 HTTP Basic 허용 |
 
+`require-https`는 웹 체인에만 적용됩니다. API 체인과 애플리케이션이 정의한 체인은 이전과 같이 응답합니다. TLS를 종료하는 로드 밸런서 뒤에서는 애플리케이션이 전달된 프로토콜을 읽어야 합니다(`server.forward-headers-strategy`). 읽지 않으면 웹 체인의 모든 요청이 리다이렉트됩니다. 로드 밸런서가 전달 프로토콜 헤더 없이 HTTP로 보내는 헬스 체크도 그 경로를 웹 체인이 처리하면 리다이렉트됩니다. 헬스 체크 경로는 `/actuator/**`에 일치하는 체인처럼 애플리케이션이 정의한 체인에서 처리하세요.
+
+리다이렉트할 주소는 요청이 들어온 포트로 정합니다. 80번 포트는 443번으로, 8080번 포트는 8443번으로 리다이렉트합니다. 그 외 포트로 들어온 HTTP 요청은 리다이렉트할 수 없어 상태 코드 500으로 응답합니다. 포트를 전달하는 로드 밸런서(`X-Forwarded-Port`) 뒤에서는 요청이 그 포트로 들어온 것으로 판정합니다. 다른 포트를 쓰면서 로드 밸런서 없이 HTTP 요청을 직접 받는 애플리케이션에서는 `require-https`를 사용할 수 없습니다.
+
 ## 로그인 페이지
 
 웹 체인은 `login-page-path`(`/login`)에서 `login-page-template`(`login`)으로 지정한 Thymeleaf 템플릿으로 로그인 페이지를 제공하고, `login-processing-url`에서 폼을 처리합니다. `authenticationSuccessHandler`와 `authenticationFailureHandler`라는 이름의 빈을 등록하면 로그인 시도 후의 동작을 대체합니다.

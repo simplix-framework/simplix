@@ -21,6 +21,10 @@ The notable changes of SimpliX. An entry that links a GitHub commit shows the ch
   - A `StorageConfigurationSource` that returns no `credentials` value leaves the store not configured instead of failing
 
 #### Fixes
+- **An application that requires HTTPS starts (simplix-auth)**
+  - `simplix.auth.security.require-https: true` no longer stops the start with `NoClassDefFoundError`: the web chain redirects with `redirectToHttps` in place of `requiresChannel`, whose classes Spring Security 7 removed
+  - The redirect is unchanged: a request of the web chain that did not arrive over HTTPS is sent to the HTTPS address
+
 - **Stream data that crosses instances (simplix-stream)**
   - `simplix.stream.distributed.broker: REDIS` and `NATS` start: the broker configuration is ordered after the Redis and messaging auto-configuration, the dependency cycle of the broadcaster is gone, and the SSE and WebSocket transports register a session with the broadcaster in use
   - The broker applies in both modes, so sessions kept in memory (`mode: local`) receive the data of the other instances
