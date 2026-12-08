@@ -10,9 +10,10 @@ import org.springframework.context.annotation.Configuration;
 /**
  * Auto-configuration for entity event publishing.
  * <p>
- * Registers {@link EntityEventPublishingListener} as a Spring bean so that
- * it can receive injected dependencies (ApplicationEventPublisher, EntityManagerFactory)
- * via static setter injection.
+ * Registers {@link EntityEventPublishingListener} as a Spring bean. The bean receives the
+ * context's ApplicationEventPublisher and EntityManagerFactory and records the publisher under
+ * that factory, so every listener instance, also one Hibernate creates itself, publishes an
+ * entity's events to the context its factory belongs to.
  * <p>
  * This configuration is automatically enabled when:
  * <ul>

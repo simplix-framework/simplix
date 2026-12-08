@@ -31,6 +31,10 @@ The notable changes of SimpliX. An entry that links a GitHub commit shows the ch
   - The jobs of the modules run on threads of their own, started and stopped with the application context, at the intervals of the same properties: the end of inactive stream sessions, the heartbeat of a stream instance and the search for dead instances, the polling and deletion of admin commands, the cache metrics, and the purge of the in-memory token blacklist, which until now ran only in an application that enabled scheduling. `simplix-scheduler` no longer records these jobs
   - Upgrading: an application whose `@Scheduled` methods ran only because one of these modules enabled scheduling adds `@EnableScheduling` itself. This includes the re-verification and heartbeat jobs of simplix-license, whose documents already ask for it
 
+- **Entity events reach the context of their entity (simplix-hibernate)**
+  - `EntityEventPublishingListener` kept one publisher for the whole JVM, the one of the application context started last, so with several contexts in one JVM (a test suite's cached contexts) an entity saved in an earlier context published into the last one
+  - Each context's listener bean now records its publisher under its `EntityManagerFactory`, and an event goes to the context whose transactional session holds the entity. A factory built with a `HibernateJpaVendorAdapter` that is not a bean, whose listener Hibernate creates itself, keeps publishing
+
 - **The same entity list settings on every Meta run (spring-boot-starter-simplix)**
   - The `defaultSort`, `statusCounts` and `aggregates` of an entity served by more than one controller came from whichever controller the handler map met last, an order that changes between starts. They now come from the controller whose `@Tag` is named after the entity, and the entity has none when that controller declares none
   - Without such a controller, the entity takes the declaration the declaring controllers share; controllers that declare different ones are refused (status 409) and named, instead of one being picked
