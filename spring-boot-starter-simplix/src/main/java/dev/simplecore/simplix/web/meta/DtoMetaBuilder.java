@@ -58,6 +58,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -106,18 +107,21 @@ public class DtoMetaBuilder {
         Map<String, SimpliXListFigures> figures = new TreeMap<>();
         // A set: an entity and each of its search operations check the same declaration.
         Set<String> violations = new LinkedHashSet<>();
+        Map<String, Set<Class<?>>> entityControllers = new TreeMap<>();
         handlerMethods.values().forEach(handler -> {
             if (skip(handler)) return;
             Class<?> entity = entityOf(handler.getBeanType());
             if (entity == null) return;
             entityClasses.put(entity.getSimpleName(), entity);
             if (!servedEntities.contains(entity)) servedEntities.add(entity);
-            SimpliXDefaultSort sort = AnnotatedElementUtils.findMergedAnnotation(
-                    handler.getBeanType(), SimpliXDefaultSort.class);
-            if (sort != null) defaultSorts.put(entity.getSimpleName(), sort);
-            SimpliXListFigures declared = AnnotatedElementUtils.findMergedAnnotation(
-                    handler.getBeanType(), SimpliXListFigures.class);
-            if (declared != null) figures.put(entity.getSimpleName(), declared);
+            entityControllers.computeIfAbsent(entity.getSimpleName(), k -> new LinkedHashSet<>())
+                    .add(handler.getBeanType());
+        });
+        entityControllers.forEach((entity, controllers) -> {
+            SimpliXDefaultSort sort = entityDeclaration(entity, controllers, SimpliXDefaultSort.class, violations);
+            if (sort != null) defaultSorts.put(entity, sort);
+            SimpliXListFigures declared = entityDeclaration(entity, controllers, SimpliXListFigures.class, violations);
+            if (declared != null) figures.put(entity, declared);
         });
 
         handlerMethods.forEach((info, handler) -> {
@@ -210,6 +214,54 @@ public class DtoMetaBuilder {
     }
 
     /**
+     * The declaration of one kind an entity's own entry carries, chosen from the controllers that
+     * serve the entity. The handler map arrives in an order that changes between starts, so the
+     * choice never depends on it:
+     * <ul>
+     *   <li>A controller whose tag has the entity's simple name as its simple name is the entity's
+     *       own, and its declaration is the entity's; the entity has none when it declares none.</li>
+     *   <li>Without such a controller, the declaration the controllers that declare one make.</li>
+     *   <li>When the controllers this leaves declare different ones, none is chosen and a violation
+     *       names them.</li>
+     * </ul>
+     * Each search operation carries its own controller's declaration either way.
+     */
+    private static <A extends Annotation> A entityDeclaration(String entity, Set<Class<?>> controllers,
+                                                              Class<A> kind, Set<String> violations) {
+        List<Class<?>> own = controllers.stream()
+                .filter(controller -> entity.equals(simpleName(tagName(controller))))
+                .toList();
+        List<A> distinct = new ArrayList<>();
+        Set<String> declaring = new TreeSet<>();
+        for (Class<?> controller : own.isEmpty() ? controllers : own) {
+            A declared = AnnotatedElementUtils.findMergedAnnotation(controller, kind);
+            if (declared == null) continue;
+            declaring.add(controller.getSimpleName());
+            if (distinct.stream().noneMatch(declared::equals)) distinct.add(declared);
+        }
+        if (distinct.size() <= 1) return distinct.isEmpty() ? null : distinct.get(0);
+        violations.add("Entity " + entity + " is served by controllers "
+                + (own.isEmpty() ? "" : "tagged " + entity + " ") + "that declare different @"
+                + kind.getSimpleName() + " (" + String.join(", ", declaring) + ")"
+                + (own.isEmpty()
+                        ? " and none of them is tagged " + entity
+                        + ": tag the entity's own controller with its name, or make the declarations agree"
+                        : ": make the declarations agree"));
+        return null;
+    }
+
+    /** The tag a controller's operations carry: its {@code @Tag} name, or its simple class name. */
+    private static String tagName(Class<?> beanType) {
+        Tag tag = AnnotatedElementUtils.findMergedAnnotation(beanType, Tag.class);
+        return tag != null ? tag.name() : beanType.getSimpleName();
+    }
+
+    /** The last segment of a dotted tag name. */
+    private static String simpleName(String tag) {
+        return tag.substring(tag.lastIndexOf('.') + 1);
+    }
+
+    /**
      * One {@link TagMeta} per operation tag that is not named after an entity and whose name the
      * label bundles carry under {@code entities.<simple name of the tag>}. A second controller
      * over an entity (the terms among the documents) is named this way; a tag no bundle names is
@@ -220,7 +272,7 @@ public class DtoMetaBuilder {
         for (OperationMeta operation : operations) {
             String tag = operation.tag();
             if (tag == null || tag.isBlank() || result.containsKey(tag)) continue;
-            String simpleName = tag.substring(tag.lastIndexOf('.') + 1);
+            String simpleName = simpleName(tag);
             if (simpleName.isBlank() || entityNames.contains(simpleName)) continue;
             String labelKey = "entities." + simpleName;
             Map<String, String> label = labelResolver.apply(labelKey);
@@ -548,8 +600,7 @@ public class DtoMetaBuilder {
                 .replaceFirst("RestController$", "");
         String id = controller + "_" + handler.getMethod().getName();
 
-        Tag tag = AnnotatedElementUtils.findMergedAnnotation(beanType, Tag.class);
-        String tagName = tag != null ? tag.name() : beanType.getSimpleName();
+        String tagName = tagName(beanType);
 
         Operation openapi = handler.getMethodAnnotation(Operation.class);
         String summary = openapi != null && !openapi.summary().isEmpty() ? openapi.summary() : null;

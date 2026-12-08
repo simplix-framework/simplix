@@ -250,6 +250,8 @@ The kinds of constraint are `notBlank`, `notEmpty`, `minLength`, `maxLength`, `m
 | `holders` | list of `HolderMeta` | the entities whose records refer to this one: `entity`, `field`, `operators` and the `searchOperation` that lists them |
 | `defaultSort`, `statusCounts`, `aggregates` |  | the list settings of the entity, as on an operation |
 
+An entity served by more than one controller takes its list settings from the controller whose `@Tag` is named after the entity: `library.catalog.Author` for `Author`. Its declaration is the entity's, and the entity has none when that controller declares none. Without such a controller, the entity takes the declaration the declaring controllers share, and controllers that declare different ones are refused with status 409, naming the controllers. Each search operation carries its own controller's settings in every case.
+
 ## TagMeta
 
 A second controller over an entity another controller already serves (the terms among the agreement documents) has a tag of its own, and a screen over it is titled by its own name. The name is read from the entity label bundles under the simple name of the tag: `entities.<Tag>`, `entities.<Tag>._plural` and `entities.<Tag>._description`. A tag named after an entity has no entry, since the entity carries its name. A tag whose name no bundle carries has no entry either, and its screens are titled by the entity its operations name.

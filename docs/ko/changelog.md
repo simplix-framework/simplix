@@ -26,6 +26,11 @@ SimpliX의 주요 변경 내용을 기록합니다. 항목에 연결된 GitHub �
   - `HashingUtils.isValidSha256Hash`와 이를 사용하는 변환기의 해시 판정이 `HashingUtils.hash`가 반환하는 형식(Base64 문자 43자 뒤에 `=` 하나)만 허용. 이 형식이 아닌 44자 평문(Base64로 표현한 33바이트 토큰, 44자 키 등)을 그대로 저장하지 않고 해싱
   - 이 형식과 정확히 같은 값은 기존처럼 그대로 저장하고, 저장된 해시로 조회해도 행을 찾음. 외부에서 받은 비밀 값은 조회 전에 직접 해싱해야 함(민감 정보 보호 문서 참고)
 
+- **Meta를 실행할 때마다 같은 엔티티 목록 설정을 생성 (spring-boot-starter-simplix)**
+  - 컨트롤러 여러 개가 제공하는 엔티티의 `defaultSort`, `statusCounts`, `aggregates`가 핸들러 맵에서 마지막에 처리한 컨트롤러의 값으로 정해졌고, 이 순서는 시작할 때마다 달라졌음. 수정 후에는 `@Tag` 이름이 엔티티 이름과 같은 컨트롤러의 선언을 사용하고, 그 컨트롤러가 선언하지 않았으면 엔티티에도 설정이 없음
+  - 이런 컨트롤러가 없으면 선언한 컨트롤러들의 공통 선언을 사용. 선언이 서로 다르면 하나를 고르지 않고 상태 409로 거부하며, 응답에 선언이 다른 컨트롤러를 표시
+  - 검색 오퍼레이션에는 기존처럼 자기 컨트롤러의 설정이 들어감
+
 - **HTTPS를 강제하는 애플리케이션이 시작되지 않던 문제 수정 (simplix-auth)**
   - `simplix.auth.security.require-https: true`에서 `NoClassDefFoundError`로 시작이 중단되던 문제를 수정. 웹 체인이 `requiresChannel` 대신 `redirectToHttps`로 리다이렉트. `requiresChannel`이 쓰는 클래스는 Spring Security 7에서 제거됨
   - 리다이렉트 동작은 그대로: HTTPS로 들어오지 않은 웹 체인의 요청을 HTTPS 주소로 리다이렉트

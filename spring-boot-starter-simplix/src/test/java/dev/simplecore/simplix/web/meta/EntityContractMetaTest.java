@@ -368,6 +368,100 @@ class EntityContractMetaTest {
                 });
     }
 
+    /** The member's own controller: its tag is named after the entity. */
+    @Tag(name = "club.Member")
+    static class MemberOwnRestController extends MemberRestController {}
+
+    /** A second controller over the member whose list opens and sums up differently. */
+    @Tag(name = "club.MemberDesk")
+    @SimpliXDefaultSort(field = "memberNameSortKo", direction = "asc")
+    @SimpliXListFigures(statusCounts = {"memberNameSortKo"})
+    static class MemberDeskFiguresRestController extends MemberRestController {}
+
+    /** The member's own controller declaring neither an order nor figures. */
+    @Tag(name = "club.Member")
+    static class PlainMemberRestController extends SimpliXBaseController<Member, String> {
+        PlainMemberRestController() { super(null); }
+
+        @PostMapping("/search")
+        public SimpliXApiResponse<Page<MemberDTOs.MemberDetailDTO>> search(
+                @RequestBody SearchCondition<MemberDTOs.MemberSearchDTO> condition) { return null; }
+    }
+
+    /** Builds a document whose handler map meets the given member controllers in the given order. */
+    private DtoMeta buildMembers(Object... controllers) throws Exception {
+        RequestMappingInfo.BuilderConfiguration config = new RequestMappingInfo.BuilderConfiguration();
+        config.setPatternParser(new PathPatternParser());
+        Map<RequestMappingInfo, HandlerMethod> map = new LinkedHashMap<>();
+        for (Object controller : controllers) {
+            String base = "/" + controller.getClass().getSimpleName();
+            map.put(RequestMappingInfo.paths(base + "/search").methods(RequestMethod.POST).options(config).build(),
+                    new HandlerMethod(controller, controller.getClass().getMethod("search", SearchCondition.class)));
+        }
+        return new DtoMetaBuilder(new ObjectMapper(), List.of(),
+                key -> BUNDLE.getOrDefault(key, Map.of())).build(map);
+    }
+
+    @Test
+    void theEntityTakesTheListSettingsOfTheControllerTaggedWithItsNameInEitherOrder() throws Exception {
+        for (DtoMeta meta : List.of(
+                buildMembers(new MemberOwnRestController(), new MemberDeskFiguresRestController()),
+                buildMembers(new MemberDeskFiguresRestController(), new MemberOwnRestController()))) {
+            EntityMeta member = meta.entities().get("Member");
+            assertThat(member.defaultSort()).isEqualTo(new DefaultSortMeta("memberName", "desc"));
+            assertThat(member.statusCounts()).containsExactly("active", "memberNameSortEn");
+            assertThat(member.aggregates()).extracting(AggregateMeta::field).containsExactly("creditMicros", "memberId");
+            // Each search operation still carries its own controller's.
+            assertThat(meta.operations()).filteredOn(op -> "club.MemberDesk".equals(op.tag())).singleElement()
+                    .satisfies(op -> {
+                        assertThat(op.defaultSort()).isEqualTo(new DefaultSortMeta("memberNameSortKo", "asc"));
+                        assertThat(op.statusCounts()).containsExactly("memberNameSortKo");
+                    });
+        }
+    }
+
+    @Test
+    void theEntityHasNoListSettingsWhenTheControllerTaggedWithItsNameDeclaresNone() throws Exception {
+        for (DtoMeta meta : List.of(
+                buildMembers(new PlainMemberRestController(), new MemberDeskFiguresRestController()),
+                buildMembers(new MemberDeskFiguresRestController(), new PlainMemberRestController()))) {
+            EntityMeta member = meta.entities().get("Member");
+            assertThat(member.defaultSort()).isNull();
+            assertThat(member.statusCounts()).isNull();
+            assertThat(member.aggregates()).isNull();
+        }
+    }
+
+    @Test
+    void controllersThatAgreeGiveTheEntityTheirListSettingsWithoutOneTaggedWithItsName() throws Exception {
+        EntityMeta member = buildMembers(new MemberRestController(), new MemberArchiveRestController())
+                .entities().get("Member");
+        assertThat(member.defaultSort()).isEqualTo(new DefaultSortMeta("memberName", "desc"));
+        assertThat(member.statusCounts()).containsExactly("active", "memberNameSortEn");
+    }
+
+    @Test
+    void controllersThatDisagreeWithoutOneTaggedWithTheEntitysNameAreRefused() {
+        for (Object[] order : List.of(
+                new Object[] {new MemberRestController(), new MemberDeskFiguresRestController()},
+                new Object[] {new MemberDeskFiguresRestController(), new MemberRestController()})) {
+            assertThatThrownBy(() -> buildMembers(order))
+                    .isInstanceOf(SimpliXMetaViolationException.class)
+                    .satisfies(thrown -> assertThat(((SimpliXMetaViolationException) thrown).violations())
+                            .containsExactlyInAnyOrder(
+                                    "Entity Member is served by controllers that declare different"
+                                            + " @SimpliXDefaultSort (MemberDeskFiguresRestController,"
+                                            + " MemberRestController) and none of them is tagged Member:"
+                                            + " tag the entity's own controller with its name, or make the"
+                                            + " declarations agree",
+                                    "Entity Member is served by controllers that declare different"
+                                            + " @SimpliXListFigures (MemberDeskFiguresRestController,"
+                                            + " MemberRestController) and none of them is tagged Member:"
+                                            + " tag the entity's own controller with its name, or make the"
+                                            + " declarations agree"));
+        }
+    }
+
     @Test
     void defaultSortIsAbsentWhenUndeclared() throws Exception {
         assertThat(build().entities().get("Grade").defaultSort()).isNull();
