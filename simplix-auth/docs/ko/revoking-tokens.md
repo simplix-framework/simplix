@@ -32,7 +32,7 @@ curl -X POST \
 
 > ⚠ 로컬 저장소는 공유되지 않습니다. 한 인스턴스에서 폐기한 토큰을 다른 인스턴스에서는 계속 사용할 수 있습니다. 인스턴스가 여러 개이면 Redis나 NATS를 사용하세요.
 
-항목은 토큰의 원래 만료 시각까지만 보관하므로 블랙리스트가 계속 커지지 않습니다. 다른 저장소를 사용하려면 `TokenBlacklistService`(`blacklist(jti, ttl)`, `isBlacklisted(jti)`)를 구현한 빈을 등록하세요.
+항목은 토큰의 원래 만료 시각까지만 보관하므로 블랙리스트가 계속 커지지 않습니다. 메모리 저장소는 애플리케이션의 `@EnableScheduling` 여부와 관계없이 모듈의 스레드(`simplix-auth-blacklist-N`)에서 1분마다 만료된 항목을 삭제합니다. 다른 저장소를 사용하려면 `TokenBlacklistService`(`blacklist(jti, ttl)`, `isBlacklisted(jti)`)를 구현한 빈을 등록하세요.
 
 ## 저장소에 연결할 수 없을 때
 

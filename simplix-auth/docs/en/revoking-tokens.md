@@ -32,7 +32,7 @@ curl -X POST \
 
 > ⚠ A local store is not shared: a token revoked on one instance keeps working on the others. Use Redis or NATS when more than one instance runs.
 
-An entry is kept until the token would have expired, so the blacklist does not grow without bound. To keep it elsewhere, register a bean that implements `TokenBlacklistService` (`blacklist(jti, ttl)` and `isBlacklisted(jti)`).
+An entry is kept until the token would have expired, so the blacklist does not grow without bound. The in-memory store removes expired entries every minute on a thread of the module, named `simplix-auth-blacklist-N`, with or without `@EnableScheduling` in the application. To keep it elsewhere, register a bean that implements `TokenBlacklistService` (`blacklist(jti, ttl)` and `isBlacklisted(jti)`).
 
 ## When the store cannot be reached
 

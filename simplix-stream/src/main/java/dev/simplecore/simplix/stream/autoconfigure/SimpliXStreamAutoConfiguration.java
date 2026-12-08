@@ -7,7 +7,6 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.ComponentScan;
 import org.springframework.context.annotation.FilterType;
-import org.springframework.scheduling.annotation.EnableScheduling;
 
 /**
  * SimpliX Stream Auto Configuration.
@@ -24,6 +23,9 @@ import org.springframework.scheduling.annotation.EnableScheduling;
  *   <li>{@code persistence} — requires JPA infrastructure. Managed by
  *       {@code SimpliXStreamPersistenceConfiguration}.</li>
  * </ul>
+ * <p>The module does not enable {@code @Scheduled} processing: its periodic housekeeping runs on
+ * schedulers of its own ({@code ModuleTaskScheduler} beans), so the application's {@code @Scheduled}
+ * methods run only when the application enables scheduling itself.
  */
 @AutoConfiguration
 @EnableConfigurationProperties(StreamProperties.class)
@@ -39,7 +41,6 @@ import org.springframework.scheduling.annotation.EnableScheduling;
                         pattern = "dev\\.simplecore\\.simplix\\.stream\\.persistence\\..*")
         }
 )
-@EnableScheduling
 @Slf4j
 public class SimpliXStreamAutoConfiguration {
 

@@ -9,10 +9,12 @@ import dev.simplecore.simplix.cache.strategy.LocalCacheStrategy;
 import dev.simplecore.simplix.cache.strategy.NatsCacheStrategy;
 import dev.simplecore.simplix.cache.strategy.RedisCacheStrategy;
 import dev.simplecore.simplix.core.cache.CacheProvider;
+import dev.simplecore.simplix.core.scheduling.ModuleTaskScheduler;
 import io.nats.client.Connection;
 import java.time.Duration;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.actuate.health.HealthIndicator;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
@@ -33,7 +35,6 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.serializer.GenericJackson2JsonRedisSerializer;
 import org.springframework.data.redis.serializer.RedisSerializationContext;
 import org.springframework.data.redis.serializer.StringRedisSerializer;
-import org.springframework.scheduling.annotation.EnableScheduling;
 
 /**
  * SimpliX Cache Auto Configuration
@@ -250,12 +251,23 @@ public class SimpliXCacheAutoConfiguration {
 
     /**
      * Metrics Configuration
-     * Enables scheduling for cache metrics collection when metrics are enabled
+     * Collects the cache metrics on a scheduler of the module's own when metrics are enabled, so the
+     * module does not turn on {@code @Scheduled} processing for the application.
      */
     @Configuration
-    @EnableScheduling
     @ConditionalOnProperty(name = "simplix.cache.metrics.enabled", havingValue = "true", matchIfMissing = true)
     public static class MetricsConfiguration {
-        // Scheduling is enabled for CacheMetricsCollector @Scheduled methods
+
+        /**
+         * Runs {@link CacheMetricsCollector#collectMetrics()} with
+         * {@code simplix.cache.metrics.collectionIntervalSeconds} between two runs.
+         */
+        @Bean
+        public ModuleTaskScheduler cacheMetricsHousekeeping(
+                CacheMetricsCollector cacheMetricsCollector,
+                @Value("${simplix.cache.metrics.collectionIntervalSeconds:60}") long collectionIntervalSeconds) {
+            return new ModuleTaskScheduler("simplix-cache-metrics-", tasks -> tasks.addFixedDelayTask(
+                    cacheMetricsCollector::collectMetrics, Duration.ofSeconds(collectionIntervalSeconds)));
+        }
     }
 }

@@ -8,7 +8,6 @@ import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.net.InetAddress;
@@ -102,9 +101,9 @@ public class StreamServerManager {
     /**
      * Send heartbeat and update statistics.
      * <p>
-     * Called periodically by the scheduler.
+     * The module calls it every {@code simplix.stream.server.heartbeat-interval} on a scheduler of
+     * its own.
      */
-    @Scheduled(fixedRateString = "${simplix.stream.server.heartbeat-interval:30000}")
     @Transactional
     public void heartbeat() {
         if (!running) {
@@ -129,9 +128,9 @@ public class StreamServerManager {
     /**
      * Check for dead servers and clean up orphan sessions.
      * <p>
-     * Called periodically by the scheduler.
+     * The module calls it every {@code simplix.stream.server.cleanup-interval} on a scheduler of
+     * its own.
      */
-    @Scheduled(fixedRateString = "${simplix.stream.server.cleanup-interval:60000}")
     @Transactional
     public void cleanupDeadServers() {
         if (!running) {

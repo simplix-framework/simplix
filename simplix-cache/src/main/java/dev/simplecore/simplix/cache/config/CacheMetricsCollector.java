@@ -2,7 +2,6 @@ package dev.simplecore.simplix.cache.config;
 
 import dev.simplecore.simplix.cache.strategy.CacheStrategy;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.scheduling.annotation.Scheduled;
 
 /**
  * Cache Metrics Collector
@@ -23,8 +22,9 @@ public class CacheMetricsCollector {
      * Collect cache metrics periodically.
      * In multi-instance deployments, each instance collects its own metrics.
      * For cluster-wide metrics aggregation, use a centralized monitoring solution.
+     * The module calls it with {@code simplix.cache.metrics.collectionIntervalSeconds} between two
+     * runs, on a scheduler of its own.
      */
-    @Scheduled(fixedDelayString = "#{${simplix.cache.metrics.collectionIntervalSeconds:60} * 1000}")
     public void collectMetrics() {
         if (!properties.getMetrics().isEnabled()) {
             return;

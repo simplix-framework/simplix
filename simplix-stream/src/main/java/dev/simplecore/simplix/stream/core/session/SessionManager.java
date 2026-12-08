@@ -9,7 +9,6 @@ import dev.simplecore.simplix.stream.exception.SessionExpiredException;
 import dev.simplecore.simplix.stream.exception.SessionNotFoundException;
 import dev.simplecore.simplix.stream.persistence.service.DbSessionRegistry;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.scheduling.annotation.Scheduled;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -390,9 +389,9 @@ public class SessionManager {
     }
 
     /**
-     * Cleanup inactive sessions periodically.
+     * Cleanup inactive sessions. The module calls it every
+     * {@code simplix.stream.session.cleanup-interval} on a scheduler of its own.
      */
-    @Scheduled(fixedRateString = "${simplix.stream.session.cleanup-interval:30000}")
     public void cleanupInactiveSessions() {
         Duration timeout = properties.getSession().getTimeout();
         if (timeout.isZero()) {

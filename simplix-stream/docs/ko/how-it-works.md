@@ -57,6 +57,9 @@
 | 스케줄러 | `scheduler.thread-pool-size`(10) | 수집기, 하트비트, 유예 시간 타이머 |
 | 쓰기(`sse-writer-N`) | `send.writer-threads`. 0이면 프로세서 수(최소 4) | 큐에서 대기 중인 메시지를 연결에 기록합니다. 느린 클라이언트 하나가 다른 클라이언트를 지연시키지 않습니다 |
 | 세션 검증 | 필요에 따라 증가 | `SessionValidator`. `session.validation-timeout`으로 제한합니다 |
+| 정리 작업(`simplix-stream-session-N`, `simplix-stream-server-N`, `simplix-stream-admin-N`) | 각 1 | `session.cleanup-interval`마다 비활성 세션을 종료합니다. 영속화를 활성화하면 `server.heartbeat-interval`마다 인스턴스의 하트비트를 기록하고 `server.cleanup-interval`마다 중단된 인스턴스를 찾습니다. `admin.enabled`를 지정하면 `admin.polling-interval`마다 관리 명령을 조회하고 `admin.cleanup-cron`에 따라 오래된 명령을 삭제합니다 |
+
+정리 작업은 모듈의 스레드에서 실행되며, 애플리케이션 컨텍스트와 함께 시작하고 종료합니다. 모듈은 `@Scheduled` 처리를 활성화하지 않으므로, 애플리케이션의 `@Scheduled` 메서드는 애플리케이션이 직접 스케줄링을 활성화한 경우에만 실행됩니다.
 
 ## 엔드포인트의 오류
 
