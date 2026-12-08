@@ -7,6 +7,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Base64;
+import java.util.regex.Pattern;
 
 /**
  * General-purpose hashing utility for creating one-way hashes of sensitive data.
@@ -84,6 +85,8 @@ public final class HashingUtils {
 
     private static final String DEFAULT_ALGORITHM = SHA_256;
 
+    private static final Pattern SHA_256_BASE64 = Pattern.compile("^[A-Za-z0-9+/]{43}=$");
+
     private HashingUtils() {
         throw new UnsupportedOperationException("Utility class cannot be instantiated");
     }
@@ -128,6 +131,10 @@ public final class HashingUtils {
 
     /**
      * Validates if a string is a valid SHA-256 hash in Base64 format.
+     * <p>
+     * Accepts only the shape {@link #hash(String)} produces: 43 characters of the standard Base64
+     * alphabet followed by one {@code =}. A plain text of exactly that shape, such as 32 random bytes
+     * in standard padded Base64, cannot be told apart from a hash and is accepted as well.
      *
      * @param hash The string to validate
      * @return true if the string appears to be a valid SHA-256 hash
@@ -137,8 +144,8 @@ public final class HashingUtils {
             return false;
         }
 
-        // SHA-256 produces 32 bytes, which in Base64 is 44 characters (including padding)
-        return hash.matches("^[A-Za-z0-9+/]+=*$") && hash.length() == 44;
+        // SHA-256 produces 32 bytes, which in Base64 is always 43 characters and one '=' of padding
+        return SHA_256_BASE64.matcher(hash).matches();
     }
 
     /**
