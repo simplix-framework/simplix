@@ -57,6 +57,9 @@ The module registers the beans below only when the application has no bean of th
 | scheduler | `scheduler.thread-pool-size`, 10 | collectors, heartbeats, grace period timers |
 | writers, named `sse-writer-N` | `send.writer-threads`; 0 means the number of processors, at least 4 | the writing of queued messages to connections, so that one slow client does not hold up the others |
 | session validation | grows as needed | the `SessionValidator`, bounded by `session.validation-timeout` |
+| housekeeping, named `simplix-stream-session-N`, `simplix-stream-server-N` and `simplix-stream-admin-N` | 1 each | the end of inactive sessions every `session.cleanup-interval`; with persistence, the heartbeat of the instance every `server.heartbeat-interval` and the search for dead instances every `server.cleanup-interval`; with `admin.enabled`, the polling of admin commands every `admin.polling-interval` and their deletion on `admin.cleanup-cron` |
+
+The housekeeping runs on threads of the module, started and stopped with the application context. The module does not enable `@Scheduled` processing, so the `@Scheduled` methods of the application run only when the application enables scheduling itself.
 
 ## Errors of the endpoints
 

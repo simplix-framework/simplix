@@ -21,6 +21,25 @@ The notable changes of SimpliX. An entry that links a GitHub commit shows the ch
   - A `StorageConfigurationSource` that returns no `credentials` value leaves the store not configured instead of failing
 
 #### Fixes
+- **Hashing converter: no value in the log, and only a real hash passed through (simplix-core)**
+  - `HashingAttributeConverter` no longer writes the value it hashes, or the hash, to its `TRACE` log; it logs their lengths only
+  - `HashingUtils.isValidSha256Hash`, and with it the converter's check for a value that is already hashed, accepts only the shape `HashingUtils.hash` returns: 43 Base64 characters and one `=`. A plain value of 44 characters without that shape, such as a 33-byte token in Base64 or a 44-character key, is now hashed instead of being stored as it is
+  - A value that has exactly that shape is still stored as given, and a query given a stored hash still finds its row: hash a secret received from outside before the lookup (see Protecting sensitive data)
+
+- **The application decides whether its `@Scheduled` methods run (simplix-stream, simplix-cache, simplix-auth)**
+  - simplix-stream, its distributed admin commands and the cache metrics no longer put `@EnableScheduling` on the application context. That annotation turns on `@Scheduled` processing for every bean, so an application could keep its own jobs off only by turning these features off
+  - The jobs of the modules run on threads of their own, started and stopped with the application context, at the intervals of the same properties: the end of inactive stream sessions, the heartbeat of a stream instance and the search for dead instances, the polling and deletion of admin commands, the cache metrics, and the purge of the in-memory token blacklist, which until now ran only in an application that enabled scheduling. `simplix-scheduler` no longer records these jobs
+  - Upgrading: an application whose `@Scheduled` methods ran only because one of these modules enabled scheduling adds `@EnableScheduling` itself. This includes the re-verification and heartbeat jobs of simplix-license, whose documents already ask for it
+
+- **Entity events reach the context of their entity (simplix-hibernate)**
+  - `EntityEventPublishingListener` kept one publisher for the whole JVM, the one of the application context started last, so with several contexts in one JVM (a test suite's cached contexts) an entity saved in an earlier context published into the last one
+  - Each context's listener bean now records its publisher under its `EntityManagerFactory`, and an event goes to the context whose transactional session holds the entity. A factory built with a `HibernateJpaVendorAdapter` that is not a bean, whose listener Hibernate creates itself, keeps publishing
+
+- **The same entity list settings on every Meta run (spring-boot-starter-simplix)**
+  - The `defaultSort`, `statusCounts` and `aggregates` of an entity served by more than one controller came from whichever controller the handler map met last, an order that changes between starts. They now come from the controller whose `@Tag` is named after the entity, and the entity has none when that controller declares none
+  - Without such a controller, the entity takes the declaration the declaring controllers share; controllers that declare different ones are refused (status 409) and named, instead of one being picked
+  - The search operations still carry their own controller's settings
+
 - **An application that requires HTTPS starts (simplix-auth)**
   - `simplix.auth.security.require-https: true` no longer stops the start with `NoClassDefFoundError`: the web chain redirects with `redirectToHttps` in place of `requiresChannel`, whose classes Spring Security 7 removed
   - The redirect is unchanged: a request of the web chain that did not arrive over HTTPS is sent to the HTTPS address

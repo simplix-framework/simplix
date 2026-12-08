@@ -26,7 +26,7 @@ CacheStatistics[hits=4, misses=3, evictions=0, puts=1, removals=0, hitRate=0.571
 
 ## 로그의 통계
 
-모듈은 60초마다 `cache-configs`에 선언한 캐시 중 사용된 캐시의 적중, 미스, 적중률, 크기, 축출 횟수를 `DEBUG` 수준으로 기록합니다. 로거 `dev.simplecore.simplix.cache`를 `DEBUG`로 설정하면 확인할 수 있습니다.
+모듈은 60초마다 `cache-configs`에 선언한 캐시 중 사용된 캐시의 적중, 미스, 적중률, 크기, 축출 횟수를 `DEBUG` 수준으로 기록합니다. 로거 `dev.simplecore.simplix.cache`를 `DEBUG`로 설정하면 확인할 수 있습니다. 통계 수집은 모듈의 스레드(`simplix-cache-metrics-N`)에서 실행되므로 애플리케이션에 `@EnableScheduling`이 필요 없습니다.
 
 | 속성 | 기본값 | 의미 |
 |---|---|---|

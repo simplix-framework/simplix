@@ -64,6 +64,8 @@ public class BranchEvents {
 | `@TransactionalEventListener(BEFORE_COMMIT)` | before the commit, in the same transaction | writes that must succeed or fail with the change, such as an outbox row |
 | `@TransactionalEventListener(AFTER_COMMIT)` | after a successful commit | notifications and calls to other systems |
 
+An event is published in the application context the entity's `EntityManagerFactory` belongs to. Several contexts in one JVM, such as the contexts a test suite keeps cached, each receive the events of their own entities only. This holds for a factory built with a `HibernateJpaVendorAdapter` that is not a bean as well.
+
 ## What an event holds
 
 Creating a branch named Central, renaming it and deleting it publishes these events.

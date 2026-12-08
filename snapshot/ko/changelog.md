@@ -21,6 +21,25 @@ SimpliX의 주요 변경 내용을 기록합니다. 항목에 연결된 GitHub �
   - `StorageConfigurationSource`가 `credentials` 값 없이 설정을 반환하면 오류로 중단하지 않고 설정되지 않은 상태로 처리
 
 #### 수정 사항
+- **해싱 변환기가 로그에 값을 남기지 않고 실제 해시만 그대로 저장 (simplix-core)**
+  - `HashingAttributeConverter`가 `TRACE` 로그에 해싱하는 값과 해시를 기록하지 않고 길이만 기록
+  - `HashingUtils.isValidSha256Hash`와 이를 사용하는 변환기의 해시 판정이 `HashingUtils.hash`가 반환하는 형식(Base64 문자 43자 뒤에 `=` 하나)만 허용. 이 형식이 아닌 44자 평문(Base64로 표현한 33바이트 토큰, 44자 키 등)을 그대로 저장하지 않고 해싱
+  - 이 형식과 정확히 같은 값은 기존처럼 그대로 저장하고, 저장된 해시로 조회해도 행을 찾음. 외부에서 받은 비밀 값은 조회 전에 직접 해싱해야 함(민감 정보 보호 문서 참고)
+
+- **애플리케이션의 `@Scheduled` 메서드 실행 여부를 애플리케이션이 결정 (simplix-stream, simplix-cache, simplix-auth)**
+  - simplix-stream, 스트림의 분산 관리 명령, 캐시 통계 수집이 애플리케이션 컨텍스트에 `@EnableScheduling`을 적용하지 않음. 이 어노테이션은 모든 빈의 `@Scheduled` 처리를 활성화하므로, 애플리케이션이 자기 작업을 끄려면 이 기능들을 꺼야 했음
+  - 모듈의 작업은 애플리케이션 컨텍스트와 함께 시작하고 종료하는 모듈의 스레드에서, 기존과 같은 속성의 주기로 실행. 대상은 비활성 스트림 세션 종료, 스트림 인스턴스의 하트비트 기록과 중단된 인스턴스 검색, 관리 명령 조회와 삭제, 캐시 통계 수집, 메모리 토큰 블랙리스트의 만료 항목 삭제(기존에는 스케줄링을 활성화한 애플리케이션에서만 실행). `simplix-scheduler`는 이 작업들을 더 이상 기록하지 않음
+  - 업그레이드 시 조치: 이 모듈들이 활성화한 스케줄링 때문에만 `@Scheduled` 메서드가 실행되던 애플리케이션은 직접 `@EnableScheduling`을 추가해야 함. simplix-license의 재검증과 하트비트 작업도 해당하며, 이 모듈의 문서는 이미 `@EnableScheduling`을 요구함
+
+- **엔티티 이벤트를 엔티티가 속한 컨텍스트에 발행 (simplix-hibernate)**
+  - `EntityEventPublishingListener`가 JVM 전체에서 발행기 하나(마지막에 시작한 애플리케이션 컨텍스트의 발행기)만 사용했으므로, 테스트가 캐시에 보관하는 컨텍스트처럼 JVM 하나에 컨텍스트가 여러 개 있으면 먼저 시작한 컨텍스트에서 저장한 엔티티의 이벤트가 마지막 컨텍스트에 발행되었음
+  - 각 컨텍스트의 리스너 빈이 자신의 `EntityManagerFactory`에 발행기를 기록하고, 이벤트는 엔티티를 보유한 트랜잭션 세션의 컨텍스트에 발행. 빈으로 등록하지 않은 `HibernateJpaVendorAdapter`로 만든 팩토리(Hibernate가 리스너를 직접 생성)에서도 기존처럼 이벤트를 발행
+
+- **Meta를 실행할 때마다 같은 엔티티 목록 설정을 생성 (spring-boot-starter-simplix)**
+  - 컨트롤러 여러 개가 제공하는 엔티티의 `defaultSort`, `statusCounts`, `aggregates`가 핸들러 맵에서 마지막에 처리한 컨트롤러의 값으로 정해졌고, 이 순서는 시작할 때마다 달라졌음. 수정 후에는 `@Tag` 이름이 엔티티 이름과 같은 컨트롤러의 선언을 사용하고, 그 컨트롤러가 선언하지 않았으면 엔티티에도 설정이 없음
+  - 이런 컨트롤러가 없으면 선언한 컨트롤러들의 공통 선언을 사용. 선언이 서로 다르면 하나를 고르지 않고 상태 409로 거부하며, 응답에 선언이 다른 컨트롤러를 표시
+  - 검색 오퍼레이션에는 기존처럼 자기 컨트롤러의 설정이 들어감
+
 - **HTTPS를 강제하는 애플리케이션이 시작되지 않던 문제 수정 (simplix-auth)**
   - `simplix.auth.security.require-https: true`에서 `NoClassDefFoundError`로 시작이 중단되던 문제를 수정. 웹 체인이 `requiresChannel` 대신 `redirectToHttps`로 리다이렉트. `requiresChannel`이 쓰는 클래스는 Spring Security 7에서 제거됨
   - 리다이렉트 동작은 그대로: HTTPS로 들어오지 않은 웹 체인의 요청을 HTTPS 주소로 리다이렉트

@@ -26,7 +26,7 @@ A cache that was never used answers with zeros in every field.
 
 ## Statistics in the log
 
-Every 60 seconds the module logs, at `DEBUG`, the hits, misses, hit rate, size and evictions of each cache declared under `cache-configs` that was used. Set the logger `dev.simplecore.simplix.cache` to `DEBUG` to see them.
+Every 60 seconds the module logs, at `DEBUG`, the hits, misses, hit rate, size and evictions of each cache declared under `cache-configs` that was used. Set the logger `dev.simplecore.simplix.cache` to `DEBUG` to see them. The collection runs on a thread of the module, named `simplix-cache-metrics-N`, so it needs no `@EnableScheduling` in the application.
 
 | Property | Default | Meaning |
 |---|---|---|
