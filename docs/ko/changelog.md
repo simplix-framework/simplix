@@ -21,6 +21,11 @@ SimpliX의 주요 변경 내용을 기록합니다. 항목에 연결된 GitHub �
   - `StorageConfigurationSource`가 `credentials` 값 없이 설정을 반환하면 오류로 중단하지 않고 설정되지 않은 상태로 처리
 
 #### 수정 사항
+- **해싱 변환기가 로그에 값을 남기지 않고 실제 해시만 그대로 저장 (simplix-core)**
+  - `HashingAttributeConverter`가 `TRACE` 로그에 해싱하는 값과 해시를 기록하지 않고 길이만 기록
+  - `HashingUtils.isValidSha256Hash`와 이를 사용하는 변환기의 해시 판정이 `HashingUtils.hash`가 반환하는 형식(Base64 문자 43자 뒤에 `=` 하나)만 허용. 이 형식이 아닌 44자 평문(Base64로 표현한 33바이트 토큰, 44자 키 등)을 그대로 저장하지 않고 해싱
+  - 이 형식과 정확히 같은 값은 기존처럼 그대로 저장하고, 저장된 해시로 조회해도 행을 찾음. 외부에서 받은 비밀 값은 조회 전에 직접 해싱해야 함(민감 정보 보호 문서 참고)
+
 - **HTTPS를 강제하는 애플리케이션이 시작되지 않던 문제 수정 (simplix-auth)**
   - `simplix.auth.security.require-https: true`에서 `NoClassDefFoundError`로 시작이 중단되던 문제를 수정. 웹 체인이 `requiresChannel` 대신 `redirectToHttps`로 리다이렉트. `requiresChannel`이 쓰는 클래스는 Spring Security 7에서 제거됨
   - 리다이렉트 동작은 그대로: HTTPS로 들어오지 않은 웹 체인의 요청을 HTTPS 주소로 리다이렉트

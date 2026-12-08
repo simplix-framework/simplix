@@ -121,6 +121,13 @@ private String emailHash;
 
 Normalise the value before it is stored, for example `email.toLowerCase().trim()`. A query through the converted attribute accepts the plain value as well as its hash: the converter hashes a plain parameter the same way.
 
+The converter takes a value for a hash when it has the exact shape `HashingUtils.hash` returns: 43 Base64 characters and one `=`. Any other value is hashed, whatever its length. Because a value of that shape is stored as given, watch for these cases:
+
+- A plain value of exactly that shape, such as 32 random bytes in standard padded Base64, is stored as it is. Do not put such values through the converter.
+- A query given the stored hash finds the row, as it would with the plain value. When the value searched for is a secret received from outside, such as a token or a key, whoever can read the hash column could present the hash in place of the secret. Hash the received value yourself with `HashingUtils.hash` before the lookup, against a column without the converter, or refuse a received value that has the shape of a hash.
+
+The converter logs at `TRACE` only the length of the value and of its hash, never the value or the hash.
+
 ### Hashing functions
 
 | Call | Result |

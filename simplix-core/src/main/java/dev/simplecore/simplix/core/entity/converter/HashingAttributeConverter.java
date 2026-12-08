@@ -17,6 +17,23 @@ import org.springframework.stereotype.Component;
  * - Prevents double-hashing by detecting already-hashed values
  * - Works transparently with JPA queries and comparisons
  * - One-way hashing (values cannot be reversed)
+ * - Logs lengths only, never the value or its hash
+ * <p>
+ * A value counts as already hashed when it has the exact shape {@link HashingUtils#hash(String)}
+ * produces: 43 Base64 characters followed by one {@code =} ({@link HashingUtils#isValidSha256Hash(String)}).
+ * Such a value is stored and compared as given. This keeps an entity loaded from the database, whose
+ * attribute holds the hash, unchanged on its next flush, and lets a query take a hash as its parameter.
+ * Two consequences follow, which no check of the shape can remove:
+ * <ul>
+ *   <li>A plain value that happens to have that shape, such as a 32-byte secret in standard padded
+ *       Base64, is stored as given, not hashed. Do not put such values through this converter;
+ *       hash them with {@link HashingUtils#hash(String)} or store them in another form.</li>
+ *   <li>A query through the converted attribute matches a stored row when it is given the stored hash
+ *       itself. A caller that looks a row up by a secret received from outside (a token, a key) must
+ *       not pass that input to the query as it came: whoever holds the stored hash could present it in
+ *       place of the secret. Hash the input with {@link HashingUtils#hash(String)} and compare against
+ *       a column that is not converted, or refuse an input that has the shape of a hash.</li>
+ * </ul>
  * <p>
  * Usage:
  * <pre>
@@ -61,8 +78,8 @@ public class HashingAttributeConverter implements AttributeConverter<String, Str
 
             // Hash the plain text value
             String hashed = HashingUtils.hash(attribute);
-            log.trace("Hashed value for database: input='{}' (length={}), hash='{}' (length={})",
-                    attribute, attribute.length(), hashed, hashed.length());
+            log.trace("Hashed value for database: input length={}, hash length={}",
+                    attribute.length(), hashed.length());
             return hashed;
         } catch (Exception e) {
             log.error("Hashing failed", e);
@@ -85,8 +102,8 @@ public class HashingAttributeConverter implements AttributeConverter<String, Str
     }
 
     /**
-     * Checks if a value is already hashed.
-     * Uses SHA-256 hash validation (44 chars base64).
+     * Checks if a value is already hashed: the exact shape of a SHA-256 hash in Base64
+     * (43 characters and one {@code =}), as {@link HashingUtils#hash(String)} produces it.
      *
      * @param value The value to check
      * @return true if the value appears to be already hashed

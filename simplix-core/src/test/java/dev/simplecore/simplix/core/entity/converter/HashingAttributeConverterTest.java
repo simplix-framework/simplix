@@ -1,10 +1,16 @@
 package dev.simplecore.simplix.core.entity.converter;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import dev.simplecore.simplix.core.security.hashing.HashingUtils;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -61,6 +67,20 @@ class HashingAttributeConverterTest {
         }
 
         @Test
+        @DisplayName("should hash a 44-character value that does not have the shape of a hash")
+        void shouldHashFortyFourCharactersWithoutHashShape() {
+            String alphanumeric = "Kim0Minsu0PersonalNote0Plain0Value0abcdefghi";
+            String thirtyThreeBytesBase64 = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNkZWZn";
+
+            assertThat(alphanumeric).hasSize(44);
+            assertThat(thirtyThreeBytesBase64).hasSize(44);
+            assertThat(converter.convertToDatabaseColumn(alphanumeric))
+                    .isEqualTo(HashingUtils.hash(alphanumeric));
+            assertThat(converter.convertToDatabaseColumn(thirtyThreeBytesBase64))
+                    .isEqualTo(HashingUtils.hash(thirtyThreeBytesBase64));
+        }
+
+        @Test
         @DisplayName("should produce consistent hash for same input")
         void shouldProduceConsistentHash() {
             String input = "consistent-input";
@@ -69,6 +89,45 @@ class HashingAttributeConverterTest {
             String result2 = converter.convertToDatabaseColumn(input);
 
             assertThat(result1).isEqualTo(result2);
+        }
+    }
+
+    @Nested
+    @DisplayName("logging")
+    class Logging {
+
+        private final Logger logger = (Logger) LoggerFactory.getLogger(HashingAttributeConverter.class);
+        private final ListAppender<ILoggingEvent> events = new ListAppender<>();
+        private Level previousLevel;
+
+        @BeforeEach
+        void attach() {
+            previousLevel = logger.getLevel();
+            logger.setLevel(Level.TRACE);
+            events.start();
+            logger.addAppender(events);
+        }
+
+        @AfterEach
+        void detach() {
+            logger.detachAppender(events);
+            logger.setLevel(previousLevel);
+        }
+
+        @Test
+        @DisplayName("should log neither the value nor its hash at TRACE")
+        void shouldLogNeitherValueNorHash() {
+            String plainText = "kim.minsu@example.com";
+            String hashed = HashingUtils.hash(plainText);
+
+            converter.convertToDatabaseColumn(plainText);
+            converter.convertToDatabaseColumn(hashed);
+
+            assertThat(events.list).isNotEmpty();
+            assertThat(events.list).allSatisfy(event -> {
+                assertThat(event.getFormattedMessage()).doesNotContain(plainText);
+                assertThat(event.getFormattedMessage()).doesNotContain(hashed);
+            });
         }
     }
 

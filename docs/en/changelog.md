@@ -21,6 +21,11 @@ The notable changes of SimpliX. An entry that links a GitHub commit shows the ch
   - A `StorageConfigurationSource` that returns no `credentials` value leaves the store not configured instead of failing
 
 #### Fixes
+- **Hashing converter: no value in the log, and only a real hash passed through (simplix-core)**
+  - `HashingAttributeConverter` no longer writes the value it hashes, or the hash, to its `TRACE` log; it logs their lengths only
+  - `HashingUtils.isValidSha256Hash`, and with it the converter's check for a value that is already hashed, accepts only the shape `HashingUtils.hash` returns: 43 Base64 characters and one `=`. A plain value of 44 characters without that shape, such as a 33-byte token in Base64 or a 44-character key, is now hashed instead of being stored as it is
+  - A value that has exactly that shape is still stored as given, and a query given a stored hash still finds its row: hash a secret received from outside before the lookup (see Protecting sensitive data)
+
 - **An application that requires HTTPS starts (simplix-auth)**
   - `simplix.auth.security.require-https: true` no longer stops the start with `NoClassDefFoundError`: the web chain redirects with `redirectToHttps` in place of `requiresChannel`, whose classes Spring Security 7 removed
   - The redirect is unchanged: a request of the web chain that did not arrive over HTTPS is sent to the HTTPS address
