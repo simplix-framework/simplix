@@ -6,7 +6,6 @@ import dev.simplecore.simplix.stream.core.session.SessionManager;
 import dev.simplecore.simplix.stream.core.session.SessionRegistry;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Duration;
@@ -36,9 +35,9 @@ public class AdminCommandProcessor {
     /**
      * Process pending admin commands.
      * <p>
-     * Runs at configured interval (default 2 seconds).
+     * The module calls it every {@code simplix.stream.admin.polling-interval} (default 2 seconds)
+     * on a scheduler of its own.
      */
-    @Scheduled(fixedRateString = "${simplix.stream.admin.polling-interval:2000}")
     @Transactional
     public void processCommands() {
         List<AdminCommand> pendingCommands = commandRepository.findByStatusOrderByCreatedAtAsc(
@@ -70,9 +69,9 @@ public class AdminCommandProcessor {
     /**
      * Cleanup old executed/expired commands.
      * <p>
-     * Runs daily to prevent table growth.
+     * The module calls it on {@code simplix.stream.admin.cleanup-cron} (daily by default) to
+     * prevent table growth.
      */
-    @Scheduled(cron = "${simplix.stream.admin.cleanup-cron:0 0 3 * * ?}")
     @Transactional
     public void cleanupOldCommands() {
         Duration retentionPeriod = properties.getAdmin().getRetentionPeriod();

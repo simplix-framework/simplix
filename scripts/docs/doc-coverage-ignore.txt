@@ -17,6 +17,7 @@ simplix-core:UuidV7GeneratorImpl  # generator behind @UuidV7Generator
 simplix-core:ValidateWithValidator  # validator behind @ValidateWith
 simplix-core:SimpliXTreeBaseService.ChildrenWithCountSetter  # callback type used inside the tree service
 simplix-core:GenericEvent.Builder  # reached through GenericEvent.builder(); its methods are documented
+simplix-core:ModuleTaskScheduler  # runs the housekeeping of the SimpliX modules on their own threads; applications schedule with Spring
 
 spring-boot-starter-simplix:AccessExpressionParser  # reads @PreAuthorize for the metadata document
 spring-boot-starter-simplix:ConstraintExtractor  # reads validation annotations for the metadata document
@@ -164,4 +165,10 @@ simplix-stream:DbSessionRegistry.*  # SessionRegistry over the database
 simplix-stream:WebSocketStreamSession.*  # MessageSender of a WebSocket connection
 simplix-stream:SseStreamSession.*  # MessageSender of an SSE connection
 simplix-stream:SubscriptionDiff.*  # difference between two subscription lists
+simplix-stream:SessionManager.cleanupInactiveSessions  # housekeeping the module schedules itself
+simplix-stream:StreamServerManager.cleanupDeadServers  # housekeeping the module schedules itself
+simplix-stream:AdminCommandProcessor.processCommands  # housekeeping the module schedules itself
+simplix-stream:AdminCommandProcessor.cleanupOldCommands  # housekeeping the module schedules itself
+simplix-cache:CacheMetricsCollector.collectMetrics  # housekeeping the module schedules itself
+simplix-auth:InMemoryTokenBlacklistService.cleanupExpiredTokens  # housekeeping the module schedules itself
 spring-boot-starter-simplix:SimpliXExceptionHandler.handleSpringMvcClientException  # exception handler method Spring MVC calls

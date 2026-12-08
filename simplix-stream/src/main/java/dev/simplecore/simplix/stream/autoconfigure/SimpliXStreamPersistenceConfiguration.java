@@ -1,5 +1,6 @@
 package dev.simplecore.simplix.stream.autoconfigure;
 
+import dev.simplecore.simplix.core.scheduling.ModuleTaskScheduler;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.simplecore.simplix.stream.config.StreamProperties;
 import dev.simplecore.simplix.stream.core.session.SessionRegistry;
@@ -106,6 +107,20 @@ public class SimpliXStreamPersistenceConfiguration {
 
         log.info("Creating stream server manager");
         return new StreamServerManager(serverRepository, sessionRepository, properties);
+    }
+
+    /**
+     * Writes this instance's heartbeat every {@code simplix.stream.server.heartbeat-interval} and
+     * looks for dead instances every {@code simplix.stream.server.cleanup-interval}, on a scheduler
+     * of the module's own.
+     */
+    @Bean
+    public ModuleTaskScheduler streamServerHousekeeping(StreamServerManager streamServerManager,
+                                                       StreamProperties properties) {
+        return new ModuleTaskScheduler("simplix-stream-server-", tasks -> {
+            tasks.addFixedRateTask(streamServerManager::heartbeat, properties.getServer().getHeartbeatInterval());
+            tasks.addFixedRateTask(streamServerManager::cleanupDeadServers, properties.getServer().getCleanupInterval());
+        });
     }
 
     /**

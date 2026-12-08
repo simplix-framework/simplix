@@ -2,13 +2,14 @@ package dev.simplecore.simplix.auth.service.impl;
 
 import dev.simplecore.simplix.auth.properties.SimpliXAuthProperties;
 import dev.simplecore.simplix.auth.service.TokenBlacklistService;
+import dev.simplecore.simplix.core.scheduling.ModuleTaskScheduler;
 import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.context.SmartLifecycle;
 import org.springframework.stereotype.Service;
 
 import java.time.Duration;
@@ -17,7 +18,8 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Simple in-memory implementation of TokenBlacklistService.
- * Uses ConcurrentHashMap with scheduled cleanup.
+ * Uses ConcurrentHashMap with a cleanup every minute, run on a scheduler of its own while the
+ * application context runs, so it needs no {@code @EnableScheduling} in the application.
  * Only suitable for development/testing or single-server deployments.
  * Will lose all data on server restart.
  */
@@ -28,11 +30,15 @@ import java.util.concurrent.ConcurrentHashMap;
         "'${simplix.auth.token.blacklist-store:AUTO}'.equalsIgnoreCase('AUTO') "
                 + "or '${simplix.auth.token.blacklist-store:AUTO}'.equalsIgnoreCase('MEMORY') "
                 + "or '${simplix.auth.token.blacklist-store:AUTO}'.equalsIgnoreCase('NATS')")
-public class InMemoryTokenBlacklistService implements TokenBlacklistService {
+public class InMemoryTokenBlacklistService implements TokenBlacklistService, SmartLifecycle {
 
     private static final Logger log = LoggerFactory.getLogger(InMemoryTokenBlacklistService.class);
+    private static final Duration CLEANUP_INTERVAL = Duration.ofMinutes(1);
+
     private final ConcurrentHashMap<String, Instant> blacklist = new ConcurrentHashMap<>();
     private final SimpliXAuthProperties properties;
+    private final ModuleTaskScheduler cleanup = new ModuleTaskScheduler("simplix-auth-blacklist-",
+            tasks -> tasks.addFixedRateTask(this::cleanupExpiredTokens, CLEANUP_INTERVAL));
 
     public InMemoryTokenBlacklistService(SimpliXAuthProperties properties) {
         this.properties = properties;
@@ -72,11 +78,25 @@ public class InMemoryTokenBlacklistService implements TokenBlacklistService {
         return true;
     }
 
+    @Override
+    public void start() {
+        cleanup.start();
+    }
+
+    @Override
+    public void stop() {
+        cleanup.stop();
+    }
+
+    @Override
+    public boolean isRunning() {
+        return cleanup.isRunning();
+    }
+
     /**
-     * Scheduled cleanup task to remove expired entries
-     * Runs every minute to prevent memory leaks
+     * Cleanup task to remove expired entries.
+     * Runs every minute while the application context runs, to prevent memory leaks.
      */
-    @Scheduled(fixedRate = 60000)  // Every 1 minute
     public void cleanupExpiredTokens() {
         Instant now = Instant.now();
         int removed = 0;

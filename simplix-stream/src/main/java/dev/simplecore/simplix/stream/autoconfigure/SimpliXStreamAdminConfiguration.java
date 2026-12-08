@@ -1,5 +1,6 @@
 package dev.simplecore.simplix.stream.autoconfigure;
 
+import dev.simplecore.simplix.core.scheduling.ModuleTaskScheduler;
 import dev.simplecore.simplix.stream.admin.StreamAdminController;
 import dev.simplecore.simplix.stream.admin.command.*;
 import dev.simplecore.simplix.stream.config.StreamProperties;
@@ -19,7 +20,6 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.scheduling.annotation.EnableScheduling;
 
 import java.util.Optional;
 import java.util.UUID;
@@ -103,7 +103,6 @@ public class SimpliXStreamAdminConfiguration {
      * Configuration for database-based distributed admin commands.
      */
     @Configuration
-    @EnableScheduling
     @ConditionalOnProperty(name = "simplix.stream.admin.enabled", havingValue = "true")
     @ConditionalOnClass(name = "org.springframework.data.jpa.repository.JpaRepository")
     @ConditionalOnBean(AdminCommandRepository.class)
@@ -143,6 +142,23 @@ public class SimpliXStreamAdminConfiguration {
                     properties,
                     instanceId
             );
+        }
+
+        /**
+         * Polls the admin commands every {@code simplix.stream.admin.polling-interval} and deletes
+         * old ones on {@code simplix.stream.admin.cleanup-cron}, on a scheduler of the module's own.
+         */
+        @Bean
+        public ModuleTaskScheduler adminCommandHousekeeping(
+                AdminCommandProcessor adminCommandProcessor,
+                StreamProperties properties) {
+
+            return new ModuleTaskScheduler("simplix-stream-admin-", tasks -> {
+                tasks.addFixedRateTask(adminCommandProcessor::processCommands,
+                        properties.getAdmin().getPollingInterval());
+                tasks.addCronTask(adminCommandProcessor::cleanupOldCommands,
+                        properties.getAdmin().getCleanupCron());
+            });
         }
     }
 }

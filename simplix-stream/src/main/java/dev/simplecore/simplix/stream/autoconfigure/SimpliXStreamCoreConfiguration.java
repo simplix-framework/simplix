@@ -1,5 +1,6 @@
 package dev.simplecore.simplix.stream.autoconfigure;
 
+import dev.simplecore.simplix.core.scheduling.ModuleTaskScheduler;
 import dev.simplecore.simplix.stream.collector.SimpliXStreamDataCollectorRegistry;
 import dev.simplecore.simplix.stream.config.StreamProperties;
 import dev.simplecore.simplix.stream.core.broadcast.BroadcastService;
@@ -137,6 +138,16 @@ public class SimpliXStreamCoreConfiguration {
             ScheduledExecutorService streamScheduledExecutor,
             @Autowired(required = false) DbSessionRegistry dbSessionRegistry) {
         return new SessionManager(sessionRegistry, properties, streamScheduledExecutor, dbSessionRegistry);
+    }
+
+    /**
+     * Ends the sessions inactive for longer than {@code simplix.stream.session.timeout}, every
+     * {@code simplix.stream.session.cleanup-interval}, on a scheduler of the module's own.
+     */
+    @Bean
+    public ModuleTaskScheduler streamSessionHousekeeping(SessionManager sessionManager, StreamProperties properties) {
+        return new ModuleTaskScheduler("simplix-stream-session-", tasks -> tasks.addFixedRateTask(
+                sessionManager::cleanupInactiveSessions, properties.getSession().getCleanupInterval()));
     }
 
     /**
