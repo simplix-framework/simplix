@@ -10,7 +10,9 @@ import java.util.List;
  * {@link DtoMeta#entities()}); it is absent on a controller that serves no single entity.
  * {@code defaultSort} is the order the list a search operation serves opens in, read from its own
  * controller's {@code @SimpliXDefaultSort}: two controllers over one entity (an operators' list and
- * a person's own) each publish theirs here, where the entity's carries only one. {@code statusCounts}
+ * a person's own) each publish theirs here, where the entity's carries only one: that of the controller
+ * whose tag is named after the entity, or, without one, the one the declaring controllers agree on
+ * (controllers that disagree are refused). {@code statusCounts}
  * and {@code aggregates} are that controller's list figures from {@code @SimpliXListFigures}, on its
  * search operations for the same reason, and {@code timeAxis} is the field its {@code GET /counts}
  * slices a window on.

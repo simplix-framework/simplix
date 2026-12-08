@@ -15,6 +15,10 @@ import java.util.Map;
  * {@code defaultSort} is the order its list opens in, absent when the controller declares none.
  * {@code statusCounts} are the fields its {@code GET /status-counts} accepts and {@code aggregates}
  * the figures its {@code GET /aggregates} returns, in order; each is absent when none is declared.
+ * Where several controllers serve the entity, these come from the one whose tag is named after the
+ * entity (its simple name is the entity's simple name); without such a controller, from the
+ * declaration the declaring controllers share, and controllers that declare different ones are
+ * refused.
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record EntityMeta(

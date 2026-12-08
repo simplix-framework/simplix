@@ -72,6 +72,11 @@ The notable changes of SimpliX. An entry that links a GitHub commit shows the ch
   - `HashingUtils.isValidSha256Hash`, and with it the converter's check for a value that is already hashed, accepts only the shape `HashingUtils.hash` returns: 43 Base64 characters and one `=`. A plain value of 44 characters without that shape, such as a 33-byte token in Base64 or a 44-character key, is now hashed instead of being stored as it is
   - A value that has exactly that shape is still stored as given, and a query given a stored hash still finds its row: hash a secret received from outside before the lookup (see Protecting sensitive data)
 
+- **The same entity list settings on every Meta run (spring-boot-starter-simplix)**
+  - The `defaultSort`, `statusCounts` and `aggregates` of an entity served by more than one controller came from whichever controller the handler map met last, an order that changes between starts. They now come from the controller whose `@Tag` is named after the entity, and the entity has none when that controller declares none
+  - Without such a controller, the entity takes the declaration the declaring controllers share; controllers that declare different ones are refused (status 409) and named, instead of one being picked
+  - The search operations still carry their own controller's settings
+
 - **An application that requires HTTPS starts (simplix-auth)**
   - `simplix.auth.security.require-https: true` no longer stops the start with `NoClassDefFoundError`: the web chain redirects with `redirectToHttps` in place of `requiresChannel`, whose classes Spring Security 7 removed
   - The redirect is unchanged: a request of the web chain that did not arrive over HTTPS is sent to the HTTPS address
