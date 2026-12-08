@@ -64,6 +64,8 @@ public class BranchEvents {
 | `@TransactionalEventListener(BEFORE_COMMIT)` | 커밋 전, 같은 트랜잭션 안 | 아웃박스 행처럼 변경과 함께 성공하거나 실패해야 하는 기록 |
 | `@TransactionalEventListener(AFTER_COMMIT)` | 커밋이 성공한 뒤 | 알림과 다른 시스템 호출 |
 
+이벤트는 엔티티의 `EntityManagerFactory`가 속한 애플리케이션 컨텍스트에 발행됩니다. 테스트가 캐시에 보관하는 컨텍스트처럼 JVM 하나에 컨텍스트가 여러 개 있어도, 각 컨텍스트는 자신의 엔티티에서 발생한 이벤트만 받습니다. 빈으로 등록하지 않은 `HibernateJpaVendorAdapter`로 만든 팩토리도 같습니다.
+
 ## 이벤트의 내용
 
 이름이 Central인 지점을 생성하고, 이름을 바꾸고, 삭제하면 다음 이벤트가 발행됩니다.

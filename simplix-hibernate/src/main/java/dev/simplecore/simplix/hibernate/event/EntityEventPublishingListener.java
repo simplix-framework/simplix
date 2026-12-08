@@ -18,11 +18,15 @@ import org.hibernate.persister.entity.EntityPersister;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
+import org.springframework.beans.factory.DisposableBean;
+import org.springframework.beans.factory.InitializingBean;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.core.annotation.AnnotationUtils;
 import org.springframework.orm.jpa.EntityManagerFactoryUtils;
+import org.springframework.orm.jpa.EntityManagerHolder;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.EntityManagerFactory;
@@ -34,6 +38,7 @@ import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * JPA Entity Listener that publishes {@link EventMessage} events for entity lifecycle changes.
@@ -56,14 +61,29 @@ import java.util.Set;
  * @EntityEventConfig(onCreate = "USER_CREATED")
  * public class User extends BaseEntity { ... }
  * }</pre>
+ *
+ * <p>
+ * An event goes to the application context the entity's {@link EntityManagerFactory} belongs to,
+ * also when several contexts live in one JVM (a test suite keeps them cached). The Spring bean of
+ * this class records its context's publisher under its context's factory when the context starts
+ * and removes it when the context closes. At each callback the listener looks for the recorded
+ * factory whose transactional session holds the entity and publishes to that factory's context.
+ * This serves an instance Hibernate takes from Spring's bean container and one Hibernate creates
+ * itself, which happens when the factory is built with a vendor adapter that is not a bean.
+ * When no such session is found (an {@code EntityManager} outside a Spring transaction), the
+ * publisher injected into, or set on, the instance is used, and otherwise the only recorded one;
+ * with several recorded and none of them holding the entity, no event is published.
  */
 @Component
-public class EntityEventPublishingListener {
+public class EntityEventPublishingListener implements InitializingBean, DisposableBean {
 
     private static final Logger log = LoggerFactory.getLogger(EntityEventPublishingListener.class);
 
-    private static ApplicationEventPublisher applicationEventPublisher;
-    private static EntityManagerFactory entityManagerFactory;
+    /** The publisher of each running context, under the factory of that context. */
+    private static final Map<EntityManagerFactory, ApplicationEventPublisher> PUBLISHERS = new ConcurrentHashMap<>();
+
+    private ApplicationEventPublisher applicationEventPublisher;
+    private EntityManagerFactory entityManagerFactory;
 
     /**
      * ThreadLocal to store dirty properties captured in @PreUpdate.
@@ -72,21 +92,40 @@ public class EntityEventPublishingListener {
     private static final ThreadLocal<IdentityHashMap<Object, Set<String>>> PRE_UPDATE_DIRTY_PROPS =
         ThreadLocal.withInitial(IdentityHashMap::new);
 
+    /** The publisher of this instance's context, injected by Spring. */
     @Autowired
     public void setApplicationEventPublisher(ApplicationEventPublisher publisher) {
-        EntityEventPublishingListener.applicationEventPublisher = publisher;
+        this.applicationEventPublisher = publisher;
     }
 
+    /** The factory of this instance's context, injected by Spring. */
     @Autowired
     public void setEntityManagerFactory(EntityManagerFactory emf) {
-        EntityEventPublishingListener.entityManagerFactory = emf;
+        this.entityManagerFactory = emf;
+    }
+
+    /** Records this context's publisher under its factory, for the instances Hibernate creates. */
+    @Override
+    public void afterPropertiesSet() {
+        if (entityManagerFactory != null && applicationEventPublisher != null) {
+            PUBLISHERS.put(entityManagerFactory, applicationEventPublisher);
+        }
+    }
+
+    /** Forgets this context's publisher when the context closes. */
+    @Override
+    public void destroy() {
+        if (entityManagerFactory != null && applicationEventPublisher != null) {
+            PUBLISHERS.remove(entityManagerFactory, applicationEventPublisher);
+        }
     }
 
     // --- JPA Callbacks ---
 
     @PreUpdate
     public void onPreUpdate(Object entity) {
-        if (!shouldPublish(entity)) return;
+        Target target = targetOf(entity);
+        if (!shouldPublish(target, entity)) return;
 
         EntityEventConfig config = getConfig(entity);
         if (config == null || !config.publishUpdate()) return;
@@ -94,7 +133,7 @@ public class EntityEventPublishingListener {
         // Skip dirty check for soft-deleted entities (will be handled as DELETE in @PostUpdate)
         if (entity instanceof SoftDeletable sd && sd.isDeleted()) return;
 
-        Set<String> dirtyProperties = resolveDirtyProperties(entity);
+        Set<String> dirtyProperties = resolveDirtyProperties(target.factory(), entity);
         if (dirtyProperties == null || dirtyProperties.isEmpty()) return;
 
         Set<String> filtered = applyPropertyFilter(dirtyProperties, config);
@@ -105,17 +144,19 @@ public class EntityEventPublishingListener {
 
     @PostPersist
     public void onPostPersist(Object entity) {
-        if (!shouldPublish(entity)) return;
+        Target target = targetOf(entity);
+        if (!shouldPublish(target, entity)) return;
 
         EntityEventConfig config = getConfig(entity);
         if (config == null || !config.publishCreate()) return;
 
-        publishEvent(config.onCreate(), entity, null, null);
+        publishEvent(target, config.onCreate(), entity, null, null);
     }
 
     @PostUpdate
     public void onPostUpdate(Object entity) {
-        if (!shouldPublish(entity)) return;
+        Target target = targetOf(entity);
+        if (!shouldPublish(target, entity)) return;
 
         EntityEventConfig config = getConfig(entity);
         if (config == null) return;
@@ -126,7 +167,7 @@ public class EntityEventPublishingListener {
 
             Map<String, Object> extraMetadata = new HashMap<>();
             extraMetadata.put("softDelete", true);
-            publishEvent(config.onDelete(), entity, null, extraMetadata);
+            publishEvent(target, config.onDelete(), entity, null, extraMetadata);
             return;
         }
 
@@ -134,7 +175,7 @@ public class EntityEventPublishingListener {
         Set<String> dirtyProperties = PRE_UPDATE_DIRTY_PROPS.get().remove(entity);
         if (dirtyProperties == null || dirtyProperties.isEmpty()) return;
 
-        publishEvent(config.onUpdate(), entity, dirtyProperties, null);
+        publishEvent(target, config.onUpdate(), entity, dirtyProperties, null);
     }
 
     /**
@@ -146,18 +187,51 @@ public class EntityEventPublishingListener {
      */
     @PreRemove
     public void onPreRemove(Object entity) {
-        if (!shouldPublish(entity)) return;
+        Target target = targetOf(entity);
+        if (!shouldPublish(target, entity)) return;
 
         EntityEventConfig config = getConfig(entity);
         if (config == null || !config.publishDelete()) return;
 
-        publishEvent(config.onDelete(), entity, null, null);
+        publishEvent(target, config.onDelete(), entity, null, null);
     }
 
     // --- Internal methods ---
 
-    private boolean shouldPublish(Object entity) {
-        if (applicationEventPublisher == null) return false;
+    /** The publisher an entity's event goes to, and the factory its dirty state is read from. */
+    private record Target(ApplicationEventPublisher publisher, EntityManagerFactory factory) {}
+
+    /**
+     * The context of the entity: the recorded factory whose transactional session holds it; without
+     * one, this instance's own publisher and factory; without those, the only recorded context.
+     */
+    private Target targetOf(Object entity) {
+        for (Map.Entry<EntityManagerFactory, ApplicationEventPublisher> recorded : PUBLISHERS.entrySet()) {
+            if (holds(recorded.getKey(), entity)) {
+                return new Target(recorded.getValue(), recorded.getKey());
+            }
+        }
+        if (applicationEventPublisher != null) {
+            return new Target(applicationEventPublisher, entityManagerFactory);
+        }
+        if (PUBLISHERS.size() == 1) {
+            Map.Entry<EntityManagerFactory, ApplicationEventPublisher> only = PUBLISHERS.entrySet().iterator().next();
+            return new Target(only.getValue(), only.getKey());
+        }
+        return null;
+    }
+
+    /** Whether the session the factory has bound to the current transaction holds the entity. */
+    private static boolean holds(EntityManagerFactory factory, Object entity) {
+        if (!(TransactionSynchronizationManager.getResource(factory) instanceof EntityManagerHolder holder)) {
+            return false;
+        }
+        SessionImplementor session = holder.getEntityManager().unwrap(SessionImplementor.class);
+        return session.getPersistenceContextInternal().getEntry(entity) != null;
+    }
+
+    private boolean shouldPublish(Target target, Object entity) {
+        if (target == null) return false;
         if (EventContext.isEventsSuppressed()) return false;
         EntityEventConfig config = getConfig(entity);
         return config != null && config.enabled();
@@ -169,7 +243,7 @@ public class EntityEventPublishingListener {
         return AnnotationUtils.findAnnotation(entity.getClass(), EntityEventConfig.class);
     }
 
-    private void publishEvent(String eventType, Object entity, Set<String> changedProperties,
+    private void publishEvent(Target target, String eventType, Object entity, Set<String> changedProperties,
             Map<String, Object> extraMetadata) {
         EntityEventConfig config = getConfig(entity);
         boolean failOnError = config == null || config.failOnError();
@@ -186,7 +260,7 @@ public class EntityEventPublishingListener {
                 payload, metadata, changedProperties, Instant.now()
             );
 
-            applicationEventPublisher.publishEvent(event);
+            target.publisher().publishEvent(event);
 
             log.trace("Published entity event: type={}, aggregate={}, id={}",
                 eventType, aggregateType, aggregateId);
@@ -206,11 +280,11 @@ public class EntityEventPublishingListener {
      * Resolve dirty properties by comparing loaded state with current entity values.
      * Called during @PreUpdate when EntityEntry.loadedState still reflects the old values.
      */
-    private Set<String> resolveDirtyProperties(Object entity) {
-        if (entityManagerFactory == null) return null;
+    private Set<String> resolveDirtyProperties(EntityManagerFactory factory, Object entity) {
+        if (factory == null) return null;
 
         try {
-            EntityManager em = EntityManagerFactoryUtils.getTransactionalEntityManager(entityManagerFactory);
+            EntityManager em = EntityManagerFactoryUtils.getTransactionalEntityManager(factory);
             if (em == null) return null;
 
             SessionImplementor session = em.unwrap(SessionImplementor.class);
