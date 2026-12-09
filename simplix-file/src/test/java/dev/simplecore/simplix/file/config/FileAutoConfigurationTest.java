@@ -3,6 +3,7 @@ package dev.simplecore.simplix.file.config;
 import dev.simplecore.simplix.file.infrastructure.storage.FileStorageService;
 import dev.simplecore.simplix.file.infrastructure.storage.StorageConfigurationSource;
 import dev.simplecore.simplix.file.infrastructure.storage.impl.S3FileStorageService;
+import dev.simplecore.simplix.file.infrastructure.upload.FileDirectoryResolver;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -126,6 +127,57 @@ class FileAutoConfigurationTest {
                     assertThat(context).hasNotFailed();
                     assertThat(context.getBean(FileStorageService.class).isConfigured()).isTrue();
                 });
+        }
+    }
+
+    @Nested
+    @DisplayName("FileDirectoryResolver bean")
+    class DirectoryResolverBean {
+
+        private final ApplicationContextRunner runner = new ApplicationContextRunner()
+            .withConfiguration(AutoConfigurations.of(FileAutoConfiguration.class));
+
+        @Test
+        @DisplayName("Should provide the resolver with the built-in rules by default")
+        void shouldProvideResolverByDefault() {
+            runner.run(context -> {
+                assertThat(context).hasNotFailed();
+                FileDirectoryResolver resolver =
+                    context.getBean("fileDirectoryResolver", FileDirectoryResolver.class);
+
+                assertThat(resolver.resolve("image/png")).isEqualTo("images");
+                assertThat(resolver.resolve("video/mp4")).isEqualTo("videos");
+                assertThat(resolver.resolve("application/pdf")).isEqualTo("files");
+            });
+        }
+
+        @Test
+        @DisplayName("Should apply the rules under simplix.file.directories")
+        void shouldApplyConfiguredRules() {
+            runner.withPropertyValues(
+                "simplix.file.directories.documents[0]=application/pdf",
+                "simplix.file.directories.images[0]=image/png"
+            ).run(context -> {
+                FileDirectoryResolver resolver = context.getBean(FileDirectoryResolver.class);
+
+                assertThat(resolver.resolve("application/pdf")).isEqualTo("documents");
+                assertThat(resolver.resolve("image/png")).isEqualTo("images");
+                assertThat(resolver.resolve("image/gif")).isEqualTo("files");
+            });
+        }
+
+        @Test
+        @DisplayName("Should fail to start when one MIME type is listed under two directories")
+        void shouldFailToStartOnDuplicate() {
+            runner.withPropertyValues(
+                "simplix.file.directories.a[0]=application/pdf",
+                "simplix.file.directories.b[0]=application/pdf"
+            ).run(context -> {
+                assertThat(context).hasFailed();
+                assertThat(context.getStartupFailure())
+                    .hasRootCauseInstanceOf(IllegalStateException.class)
+                    .rootCause().hasMessageContaining("application/pdf");
+            });
         }
     }
 

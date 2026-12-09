@@ -2,6 +2,7 @@ package dev.simplecore.simplix.file.config;
 
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import dev.simplecore.simplix.file.infrastructure.storage.StorageConfigurationSource;
+import dev.simplecore.simplix.file.infrastructure.upload.FileDirectoryResolver;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -66,5 +67,16 @@ public class FileAutoConfiguration {
     @ConditionalOnMissingBean(StorageConfigurationSource.class)
     public StorageConfigurationSource storageConfigurationSource(StorageProperties storageProperties) {
         return new PropertiesStorageConfigurationSource(storageProperties);
+    }
+
+    /**
+     * Decides the storage directory of an upload from its MIME type, with the rules under
+     * {@code simplix.file.directories} on top of the built-in ones. A MIME value listed under
+     * two directories fails here, so the application does not start.
+     */
+    @Bean
+    @ConditionalOnMissingBean(FileDirectoryResolver.class)
+    public FileDirectoryResolver fileDirectoryResolver(FileProperties fileProperties) {
+        return new FileDirectoryResolver(fileProperties.getDirectories());
     }
 }
