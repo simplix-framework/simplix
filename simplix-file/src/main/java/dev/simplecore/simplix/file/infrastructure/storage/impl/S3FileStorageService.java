@@ -23,8 +23,11 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 import software.amazon.awssdk.auth.credentials.AwsCredentialsProvider;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
+import software.amazon.awssdk.core.ResponseInputStream;
 import software.amazon.awssdk.core.exception.SdkException;
 import software.amazon.awssdk.core.sync.RequestBody;
+import software.amazon.awssdk.http.Abortable;
+import software.amazon.awssdk.http.AbortableInputStream;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.*;
 import software.amazon.awssdk.services.s3.presigner.S3Presigner;
@@ -33,6 +36,7 @@ import software.amazon.awssdk.services.s3.presigner.model.PresignedPutObjectRequ
 import software.amazon.awssdk.services.s3.presigner.model.PutObjectPresignRequest;
 
 import java.io.ByteArrayInputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.PushbackInputStream;
@@ -46,6 +50,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
@@ -64,7 +69,8 @@ import java.util.function.Function;
  * <b>Memory.</b> {@code store} reads the stream through one buffer of at most the configured
  * multipart part size, however large the file is. A stream shorter than one part is sent in a single
  * request, a longer one as a multipart upload that is aborted when anything fails.
- * {@code retrieve} still returns the whole object as a byte array.
+ * {@code retrieve} reads the object's metadata and returns a {@link S3ObjectResource}; the bytes are
+ * transferred while a stream of that resource is read, never held as a whole.
  */
 @Service
 @ConditionalOnProperty(name = "simplix.file.storage.provider", havingValue = "s3")
@@ -190,30 +196,110 @@ public class S3FileStorageService implements FileStorageService {
         });
     }
 
+    /**
+     * {@inheritDoc}
+     * <p>
+     * Sends one HEAD request, so a missing object fails here with {@code PATH_NOT_FOUND}. The
+     * returned resource knows the length and the modification time and transfers nothing until
+     * one of its streams is read. Close every stream taken from it: an open stream holds an S3
+     * connection.
+     */
     @Override
     public Resource retrieve(String storedPath) {
         return withHolder(holder -> {
             try {
-                GetObjectRequest getRequest = GetObjectRequest.builder()
+                HeadObjectResponse head = holder.client().headObject(HeadObjectRequest.builder()
                     .bucket(holder.config().getBucket())
                     .key(storedPath)
-                    .build();
-
-                byte[] data = holder.client().getObjectAsBytes(getRequest).asByteArray();
-                return new ByteArrayResource(data);
-            } catch (NoSuchKeyException e) {
-                throw new StorageException(
-                    StorageException.StorageErrorCode.PATH_NOT_FOUND,
-                    "File not found in S3: " + storedPath
+                    .build());
+                return new S3ObjectResource(
+                    storedPath,
+                    head.contentLength() == null ? 0L : head.contentLength(),
+                    head.lastModified(),
+                    offset -> openBody(storedPath, offset)
                 );
             } catch (S3Exception e) {
-                throw new StorageException(
-                    StorageException.StorageErrorCode.READ_FAILED,
-                    "S3 error reading file: " + storedPath + " - " + detail(e),
-                    e
-                );
+                throw readFailure(storedPath, e);
             }
         });
+    }
+
+    /**
+     * Start one GET of an object from a byte offset. The lease on the clients is held until the
+     * returned stream is closed or aborted, so a configuration change in the meantime does not
+     * close the connection the stream reads from.
+     */
+    private AbortableInputStream openBody(String storedPath, long offset) {
+        S3ClientHolder holder = acquire();
+        try {
+            ResponseInputStream<GetObjectResponse> body = holder.client().getObject(GetObjectRequest.builder()
+                .bucket(holder.config().getBucket())
+                .key(storedPath)
+                .range(offset > 0 ? "bytes=" + offset + "-" : null)
+                .build());
+            return AbortableInputStream.create(new LeasedBody(body, holder));
+        } catch (S3Exception e) {
+            holder.release();
+            throw readFailure(storedPath, e);
+        } catch (RuntimeException e) {
+            holder.release();
+            throw e;
+        }
+    }
+
+    private static StorageException readFailure(String storedPath, S3Exception e) {
+        if (isNotFound(e)) {
+            return new StorageException(
+                StorageException.StorageErrorCode.PATH_NOT_FOUND,
+                "File not found in S3: " + storedPath
+            );
+        }
+        return new StorageException(
+            StorageException.StorageErrorCode.READ_FAILED,
+            "S3 error reading file: " + storedPath + " - " + detail(e),
+            e
+        );
+    }
+
+    /**
+     * The body of one GET together with the lease on the clients it is read through. Closing or
+     * aborting it ends the request and gives the lease back, once.
+     */
+    private static final class LeasedBody extends FilterInputStream implements Abortable {
+
+        private final ResponseInputStream<GetObjectResponse> body;
+        private final S3ClientHolder holder;
+        private final AtomicBoolean released = new AtomicBoolean();
+
+        LeasedBody(ResponseInputStream<GetObjectResponse> body, S3ClientHolder holder) {
+            super(body);
+            this.body = body;
+            this.holder = holder;
+        }
+
+        @Override
+        public void close() throws IOException {
+            try {
+                body.close();
+            } finally {
+                release();
+            }
+        }
+
+        @Override
+        public void abort() {
+            try {
+                body.abort();
+            } finally {
+                release();
+            }
+        }
+
+        private void release() {
+            if (released.compareAndSet(false, true)) {
+                holder.release();
+            }
+        }
     }
 
     @Override
@@ -390,10 +476,10 @@ public class S3FileStorageService implements FileStorageService {
         }
 
         try {
-            Resource original = retrieve(storedPath);
-            ProcessedImage thumbnail = imageProcessingService.generateThumbnail(
-                original.getInputStream(), width, height
-            );
+            ProcessedImage thumbnail;
+            try (InputStream original = retrieve(storedPath).getInputStream()) {
+                thumbnail = imageProcessingService.generateThumbnail(original, width, height);
+            }
 
             withHolder(holder -> {
                 PutObjectRequest putRequest = PutObjectRequest.builder()
@@ -600,6 +686,18 @@ public class S3FileStorageService implements FileStorageService {
      * call, so a rebuild in the meantime cannot close the clients under it.
      */
     private <T> T withHolder(Function<S3ClientHolder, T> operation) {
+        S3ClientHolder holder = acquire();
+        try {
+            return operation.apply(holder);
+        } finally {
+            holder.release();
+        }
+    }
+
+    /**
+     * Take a lease on the clients of the current revision. The caller releases it.
+     */
+    private S3ClientHolder acquire() {
         while (true) {
             S3ClientHolder holder = resolve();
             if (!holder.isConfigured()) {
@@ -609,11 +707,7 @@ public class S3FileStorageService implements FileStorageService {
                 );
             }
             if (holder.tryAcquire()) {
-                try {
-                    return operation.apply(holder);
-                } finally {
-                    holder.release();
-                }
+                return holder;
             }
         }
     }

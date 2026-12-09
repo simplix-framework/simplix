@@ -18,8 +18,9 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.core.io.Resource;
 import software.amazon.awssdk.auth.credentials.AnonymousCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.AwsCredentialsProvider;
-import software.amazon.awssdk.core.ResponseBytes;
+import software.amazon.awssdk.core.ResponseInputStream;
 import software.amazon.awssdk.core.sync.RequestBody;
+import software.amazon.awssdk.http.AbortableInputStream;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.*;
 import software.amazon.awssdk.services.s3.presigner.S3Presigner;
@@ -30,6 +31,8 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URL;
+import java.time.Instant;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -99,6 +102,27 @@ class S3FileStorageServiceTest {
             }
         };
         service = new S3FileStorageService(source, fileProperties, imageProcessingService, factory);
+    }
+
+    private static HeadObjectResponse headOf(long length) {
+        return HeadObjectResponse.builder()
+            .contentLength(length)
+            .lastModified(Instant.parse("2026-01-02T03:04:05Z"))
+            .build();
+    }
+
+    private static ResponseInputStream<GetObjectResponse> bodyOf(byte[] content) {
+        return bodyOf(content, new AtomicBoolean());
+    }
+
+    private static ResponseInputStream<GetObjectResponse> bodyOf(byte[] content, AtomicBoolean closed) {
+        InputStream body = new ByteArrayInputStream(content) {
+            @Override
+            public void close() {
+                closed.set(true);
+            }
+        };
+        return new ResponseInputStream<>(GetObjectResponse.builder().build(), AbortableInputStream.create(body));
     }
 
     @Nested
@@ -294,38 +318,40 @@ class S3FileStorageServiceTest {
     @DisplayName("retrieve()")
     class Retrieve {
 
-        @SuppressWarnings("unchecked")
         @Test
         @DisplayName("Should retrieve file from S3 as Resource")
         void shouldRetrieveFileFromS3AsResource() throws IOException {
             byte[] content = "file content".getBytes();
 
-            ResponseBytes<GetObjectResponse> responseBytes = mock(ResponseBytes.class);
-            when(responseBytes.asByteArray()).thenReturn(content);
-            when(s3Client.getObjectAsBytes(any(GetObjectRequest.class))).thenReturn(responseBytes);
+            when(s3Client.headObject(any(HeadObjectRequest.class)))
+                .thenReturn(headOf(content.length));
+            when(s3Client.getObject(any(GetObjectRequest.class))).thenReturn(bodyOf(content));
 
             Resource resource = service.retrieve("path/to/file.txt");
 
             assertThat(resource).isNotNull();
             assertThat(resource.contentLength()).isEqualTo(content.length);
+            verify(s3Client, never()).getObject(any(GetObjectRequest.class));
+            assertThat(resource.getContentAsByteArray()).isEqualTo(content);
         }
 
         @Test
-        @DisplayName("Should throw StorageException when file not found")
+        @DisplayName("Should throw StorageException at once when file not found")
         void shouldThrowStorageExceptionWhenFileNotFound() {
-            when(s3Client.getObjectAsBytes(any(GetObjectRequest.class)))
+            when(s3Client.headObject(any(HeadObjectRequest.class)))
                 .thenThrow(NoSuchKeyException.builder().message("Not found").build());
 
             assertThatThrownBy(() -> service.retrieve("nonexistent.txt"))
                 .isInstanceOf(StorageException.class)
                 .satisfies(ex -> assertThat(((StorageException) ex).getErrorCode())
                     .isEqualTo(StorageException.StorageErrorCode.PATH_NOT_FOUND));
+            verify(s3Client, never()).getObject(any(GetObjectRequest.class));
         }
 
         @Test
         @DisplayName("Should throw StorageException on S3 read error")
         void shouldThrowStorageExceptionOnS3ReadError() {
-            when(s3Client.getObjectAsBytes(any(GetObjectRequest.class)))
+            when(s3Client.headObject(any(HeadObjectRequest.class)))
                 .thenThrow(S3Exception.builder()
                     .awsErrorDetails(software.amazon.awssdk.awscore.exception.AwsErrorDetails.builder()
                         .errorMessage("Internal Error")
@@ -342,6 +368,21 @@ class S3FileStorageServiceTest {
                 .isInstanceOf(StorageException.class)
                 .satisfies(ex -> assertThat(((StorageException) ex).getErrorCode())
                     .isEqualTo(StorageException.StorageErrorCode.READ_FAILED));
+        }
+
+        @Test
+        @DisplayName("Should never read the object into memory with getObjectAsBytes")
+        void shouldNeverReadObjectAsBytes() throws IOException {
+            byte[] content = "file content".getBytes();
+            when(s3Client.headObject(any(HeadObjectRequest.class)))
+                .thenReturn(headOf(content.length));
+            when(s3Client.getObject(any(GetObjectRequest.class))).thenReturn(bodyOf(content));
+
+            try (InputStream in = service.retrieve("path/to/file.txt").getInputStream()) {
+                in.readAllBytes();
+            }
+
+            verify(s3Client, never()).getObjectAsBytes(any(GetObjectRequest.class));
         }
     }
 
@@ -495,7 +536,6 @@ class S3FileStorageServiceTest {
     @DisplayName("getThumbnail()")
     class GetThumbnail {
 
-        @SuppressWarnings("unchecked")
         @Test
         @DisplayName("Should return cached thumbnail if it exists in S3")
         void shouldReturnCachedThumbnailIfItExistsInS3() throws IOException {
@@ -504,20 +544,18 @@ class S3FileStorageServiceTest {
 
             // Thumbnail exists
             when(s3Client.headObject(any(HeadObjectRequest.class)))
-                .thenReturn(HeadObjectResponse.builder().build());
+                .thenReturn(headOf(thumbnailData.length));
 
             // Return thumbnail data
-            ResponseBytes<GetObjectResponse> responseBytes = mock(ResponseBytes.class);
-            when(responseBytes.asByteArray()).thenReturn(thumbnailData);
-            when(s3Client.getObjectAsBytes(any(GetObjectRequest.class))).thenReturn(responseBytes);
+            when(s3Client.getObject(any(GetObjectRequest.class))).thenReturn(bodyOf(thumbnailData));
 
             Resource result = service.getThumbnail(storedPath, 64, 64);
 
             assertThat(result).isNotNull();
             assertThat(result.contentLength()).isEqualTo(thumbnailData.length);
+            assertThat(result.getContentAsByteArray()).isEqualTo(thumbnailData);
         }
 
-        @SuppressWarnings("unchecked")
         @Test
         @DisplayName("Should generate and store thumbnail if not cached")
         void shouldGenerateAndStoreThumbnailIfNotCached() throws IOException {
@@ -525,19 +563,27 @@ class S3FileStorageServiceTest {
             byte[] imageData = "image bytes".getBytes();
             byte[] thumbnailData = "thumbnail bytes".getBytes();
 
-            // Thumbnail does not exist
-            when(s3Client.headObject(any(HeadObjectRequest.class)))
-                .thenThrow(NoSuchKeyException.builder().message("Not found").build());
+            // Thumbnail does not exist, the original does
+            when(s3Client.headObject(any(HeadObjectRequest.class))).thenAnswer(invocation -> {
+                HeadObjectRequest head = invocation.getArgument(0);
+                if (head.key().startsWith("thumbnails/")) {
+                    throw NoSuchKeyException.builder().message("Not found").build();
+                }
+                return headOf(imageData.length);
+            });
 
             // Return original image
-            ResponseBytes<GetObjectResponse> responseBytes = mock(ResponseBytes.class);
-            when(responseBytes.asByteArray()).thenReturn(imageData);
-            when(s3Client.getObjectAsBytes(any(GetObjectRequest.class))).thenReturn(responseBytes);
+            AtomicBoolean originalClosed = new AtomicBoolean();
+            when(s3Client.getObject(any(GetObjectRequest.class))).thenReturn(bodyOf(imageData, originalClosed));
 
             // Mock thumbnail generation
             ProcessedImage thumbnail = new ProcessedImage(thumbnailData, "image/jpeg", 64, 64);
             when(imageProcessingService.generateThumbnail(any(InputStream.class), anyInt(), anyInt()))
-                .thenReturn(thumbnail);
+                .thenAnswer(invocation -> {
+                    InputStream original = invocation.getArgument(0);
+                    assertThat(original.readAllBytes()).isEqualTo(imageData);
+                    return thumbnail;
+                });
 
             // Mock storing thumbnail
             when(s3Client.putObject(any(PutObjectRequest.class), any(RequestBody.class)))
@@ -547,9 +593,11 @@ class S3FileStorageServiceTest {
 
             assertThat(result).isNotNull();
             verify(s3Client).putObject(any(PutObjectRequest.class), any(RequestBody.class));
+            assertThat(originalClosed)
+                .as("the stream of the original is closed once the thumbnail is made")
+                .isTrue();
         }
 
-        @SuppressWarnings("unchecked")
         @Test
         @DisplayName("Should verify correct thumbnail PutObjectRequest is created")
         void shouldVerifyCorrectThumbnailPutObjectRequest() throws IOException {
@@ -557,19 +605,27 @@ class S3FileStorageServiceTest {
             byte[] imageData = "image bytes".getBytes();
             byte[] thumbnailData = "thumbnail bytes".getBytes();
 
-            // Thumbnail does not exist
-            when(s3Client.headObject(any(HeadObjectRequest.class)))
-                .thenThrow(NoSuchKeyException.builder().message("Not found").build());
+            // Thumbnail does not exist, the original does
+            when(s3Client.headObject(any(HeadObjectRequest.class))).thenAnswer(invocation -> {
+                HeadObjectRequest head = invocation.getArgument(0);
+                if (head.key().startsWith("thumbnails/")) {
+                    throw NoSuchKeyException.builder().message("Not found").build();
+                }
+                return headOf(imageData.length);
+            });
 
             // Return original image
-            ResponseBytes<GetObjectResponse> responseBytes = mock(ResponseBytes.class);
-            when(responseBytes.asByteArray()).thenReturn(imageData);
-            when(s3Client.getObjectAsBytes(any(GetObjectRequest.class))).thenReturn(responseBytes);
+            AtomicBoolean originalClosed = new AtomicBoolean();
+            when(s3Client.getObject(any(GetObjectRequest.class))).thenReturn(bodyOf(imageData, originalClosed));
 
             // Mock thumbnail generation
             ProcessedImage thumbnail = new ProcessedImage(thumbnailData, "image/jpeg", 128, 128);
             when(imageProcessingService.generateThumbnail(any(InputStream.class), anyInt(), anyInt()))
-                .thenReturn(thumbnail);
+                .thenAnswer(invocation -> {
+                    InputStream original = invocation.getArgument(0);
+                    assertThat(original.readAllBytes()).isEqualTo(imageData);
+                    return thumbnail;
+                });
 
             // Mock storing thumbnail
             when(s3Client.putObject(any(PutObjectRequest.class), any(RequestBody.class)))
