@@ -21,6 +21,7 @@ class FilePropertiesTest {
         assertThat(properties.getMaxFilesPerRequest()).isEqualTo(10);
         assertThat(properties.getChecksumAlgorithm()).isEqualTo("SHA-256");
         assertThat(properties.isVirusScanEnabled()).isFalse();
+        assertThat(properties.getDirectories()).isEmpty();
     }
 
     @Test
