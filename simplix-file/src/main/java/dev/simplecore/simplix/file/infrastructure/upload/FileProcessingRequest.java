@@ -12,7 +12,9 @@ import java.util.Set;
  * This is a domain-agnostic request that does not include entity information.
  *
  * @param file                   the file to process
- * @param directory              target storage directory (e.g., "images", "files")
+ * @param directory              target storage directory; null leaves the choice to
+ *                               {@link FileDirectoryResolver}, which decides from the MIME type
+ *                               of the content that is stored
  * @param maxFileSize            optional max file size override
  * @param allowedMimeTypes       optional allowed MIME types override
  * @param maxWidth               optional max image width (for images)
@@ -33,7 +35,7 @@ public record FileProcessingRequest(
      * Create a simple request with just file and directory.
      *
      * @param file      the file to process
-     * @param directory target storage directory
+     * @param directory target storage directory; null to let the MIME type decide
      * @return new processing request
      */
     public static FileProcessingRequest of(MultipartFile file, String directory) {
@@ -42,6 +44,9 @@ public record FileProcessingRequest(
 
     /**
      * Create a request for image processing with custom dimensions.
+     * <p>
+     * The request names no directory, so the MIME type decides it ({@code images} under the
+     * built-in rules).
      *
      * @param file      the image file to process
      * @param maxWidth  maximum width
@@ -49,7 +54,7 @@ public record FileProcessingRequest(
      * @return new processing request configured for images
      */
     public static FileProcessingRequest forImage(MultipartFile file, Integer maxWidth, Integer maxHeight) {
-        return new FileProcessingRequest(file, "images", null, null, maxWidth, maxHeight, null);
+        return new FileProcessingRequest(file, null, null, null, maxWidth, maxHeight, null);
     }
 
     /**
@@ -77,7 +82,7 @@ public record FileProcessingRequest(
      */
     public static class Builder {
         private final MultipartFile file;
-        private String directory = "files";
+        private String directory;
         private DataSize maxFileSize;
         private Set<String> allowedMimeTypes;
         private Integer maxWidth;
@@ -88,6 +93,10 @@ public record FileProcessingRequest(
             this.file = file;
         }
 
+        /**
+         * Names the storage directory. Left unset, the MIME type of the stored content
+         * decides it.
+         */
         public Builder directory(String directory) {
             this.directory = directory;
             return this;

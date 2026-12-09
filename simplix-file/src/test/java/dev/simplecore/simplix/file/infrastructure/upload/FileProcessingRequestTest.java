@@ -39,7 +39,7 @@ class FileProcessingRequestTest {
         FileProcessingRequest request = FileProcessingRequest.forImage(mockFile, 1024, 768);
 
         assertThat(request.file()).isSameAs(mockFile);
-        assertThat(request.directory()).isEqualTo("images");
+        assertThat(request.directory()).isNull();
         assertThat(request.maxWidth()).isEqualTo(1024);
         assertThat(request.maxHeight()).isEqualTo(768);
     }
@@ -50,7 +50,7 @@ class FileProcessingRequestTest {
         FileProcessingRequest request = FileProcessingRequest.forImage(mockFile);
 
         assertThat(request.file()).isSameAs(mockFile);
-        assertThat(request.directory()).isEqualTo("images");
+        assertThat(request.directory()).isNull();
         assertThat(request.maxWidth()).isNull();
         assertThat(request.maxHeight()).isNull();
     }
@@ -80,11 +80,11 @@ class FileProcessingRequestTest {
     }
 
     @Test
-    @DisplayName("Should use default directory in builder when not specified")
-    void shouldUseDefaultDirectoryInBuilderWhenNotSpecified() {
+    @DisplayName("Should leave the directory unset in builder when not specified")
+    void shouldLeaveDirectoryUnsetInBuilderWhenNotSpecified() {
         FileProcessingRequest request = FileProcessingRequest.builder(mockFile).build();
 
-        assertThat(request.directory()).isEqualTo("files");
+        assertThat(request.directory()).isNull();
     }
 
     @Test

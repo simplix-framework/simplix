@@ -11,6 +11,7 @@ import dev.simplecore.simplix.file.infrastructure.image.ImageProcessingService;
 import dev.simplecore.simplix.file.infrastructure.image.ProcessedImage;
 import dev.simplecore.simplix.file.infrastructure.storage.FileStorageService;
 import dev.simplecore.simplix.file.infrastructure.storage.StoredFileInfo;
+import dev.simplecore.simplix.file.infrastructure.upload.FileDirectoryResolver;
 import dev.simplecore.simplix.file.infrastructure.upload.FileProcessingRequest;
 import dev.simplecore.simplix.file.infrastructure.upload.FileProcessingService;
 import dev.simplecore.simplix.file.infrastructure.upload.ProcessedFileResult;
@@ -42,6 +43,7 @@ public class DefaultFileProcessingService implements FileProcessingService {
     private final FileValidator fileValidator;
     private final FileProperties fileProperties;
     private final ImageProperties imageProperties;
+    private final FileDirectoryResolver directoryResolver;
 
     @Override
     public ProcessedFileResult processAndStore(FileProcessingRequest request) {
@@ -64,7 +66,6 @@ public class DefaultFileProcessingService implements FileProcessingService {
     @Override
     public ProcessedFileResult processAndStoreImage(MultipartFile file, Integer maxWidth, Integer maxHeight) {
         FileProcessingRequest request = FileProcessingRequest.builder(file)
-            .directory("images")
             .maxWidth(maxWidth)
             .maxHeight(maxHeight)
             .build();
@@ -159,7 +160,7 @@ public class DefaultFileProcessingService implements FileProcessingService {
                     new ByteArrayInputStream(optimized.data()),
                     webpFilename,
                     optimized.mimeType(),
-                    "images"
+                    directoryFor(request.directory(), optimized.mimeType())
                 );
                 finalWidth = optimized.width();
                 finalHeight = optimized.height();
@@ -182,7 +183,7 @@ public class DefaultFileProcessingService implements FileProcessingService {
                     new ByteArrayInputStream(resized.data()),
                     file.getOriginalFilename(),
                     resized.mimeType(),
-                    "images"
+                    directoryFor(request.directory(), resized.mimeType())
                 );
                 finalWidth = resized.width();
                 finalHeight = resized.height();
@@ -192,7 +193,7 @@ public class DefaultFileProcessingService implements FileProcessingService {
                     file.getOriginalFilename(), metadata.width(), metadata.height(), finalWidth, finalHeight);
             } else {
                 // Store as-is
-                storedInfo = storeMultipartFile(file, "images");
+                storedInfo = storeMultipartFile(file, request.directory());
                 log.info("Stored image: {} ({}x{})", file.getOriginalFilename(), finalWidth, finalHeight);
             }
 
@@ -230,13 +231,20 @@ public class DefaultFileProcessingService implements FileProcessingService {
         );
     }
 
+    /**
+     * The directory the caller named, or the one the MIME type of the stored content decides.
+     */
+    private String directoryFor(String requested, String storedMimeType) {
+        return requested != null ? requested : directoryResolver.resolve(storedMimeType);
+    }
+
     private StoredFileInfo storeMultipartFile(MultipartFile file, String directory) {
         try {
             return storageService.store(
                 file.getInputStream(),
                 file.getOriginalFilename(),
                 file.getContentType(),
-                directory
+                directoryFor(directory, file.getContentType())
             );
         } catch (IOException e) {
             throw new FileUploadException(
