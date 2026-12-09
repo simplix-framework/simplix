@@ -6,17 +6,20 @@
 
 | 메서드 | 검증 | 저장 위치 |
 |---|---|---|
-| `processAndStore(request)` | 빈 파일, 크기, 허용 타입 | 요청에 지정한 디렉터리. 이미지는 `images`에 저장하고 이미지 처리를 적용합니다 |
-| `processAndStoreImage(file, maxWidth, maxHeight)` | 내용이 이미지인지 여부 | `images`. 크기를 조정하고 변환합니다 |
-| `processAndStoreGenericFile(file, directory)` | 없음 | 지정한 디렉터리. 파일을 그대로 저장합니다 |
+| `processAndStore(request)` | 빈 파일, 크기, 허용 타입 | 요청에 지정한 디렉터리. 지정하지 않으면 MIME 타입으로 판정한 디렉터리. 이미지는 먼저 이미지 처리를 적용합니다 |
+| `processAndStoreImage(file, maxWidth, maxHeight)` | 내용이 이미지인지 여부 | MIME 타입으로 판정한 디렉터리. 크기를 조정하고 변환합니다 |
+| `processAndStoreGenericFile(file, directory)` | 없음 | 지정한 디렉터리. `null`이면 MIME 타입으로 판정한 디렉터리. 파일을 그대로 저장합니다 |
 
 사용자가 보낸 파일에는 `processAndStore`를 사용하세요. 나머지 메서드는 검증을 건너뜁니다. `processAndStoreGenericFile`에 빈 파일을 전달하면 0바이트 파일로 저장됩니다.
 
 ## 업로드별 제한 지정
 
 ```java
-// Defaults of the configuration
+// A directory you name
 FileProcessingRequest.of(file, "documents");
+
+// No directory: the MIME type decides
+FileProcessingRequest.builder(file).build();
 
 // An image, with the largest side it may keep
 FileProcessingRequest.forImage(file, 1200, 1200);
@@ -34,11 +37,62 @@ ProcessedFileResult result = fileProcessingService.processAndStore(request);
 | `FileProcessingRequest`의 필드 | 기본값 | 의미 |
 |---|---|---|
 | `file` | 필수 | 업로드한 파일 |
-| `directory` | 빌더 사용 시 `files` | 저장 경로의 첫 부분 |
+| `directory` | 지정하지 않음. MIME 타입으로 판정합니다 | 저장 경로의 첫 부분 |
 | `maxFileSize` | `simplix.file.default-max-size`(10MB) | 허용하는 최대 크기 |
 | `allowedMimeTypes` | `simplix.file.allowed-mime-types` | 허용하는 콘텐츠 타입 |
 | `maxWidth`, `maxHeight` | `simplix.file.image.default-max-width`, `-height`(2048) | 이미지를 축소하는 기준 크기 |
 | `enableWebpOptimization` | 설정을 따름 | `false`이면 이 이미지를 WebP로 변환하지 않습니다 |
+
+## 저장 디렉터리 결정
+
+저장 경로의 첫 부분은 아래 순서로 정합니다.
+
+1. 요청에 지정한 디렉터리. 처리한 이미지를 포함해 모든 파일에 적용합니다.
+2. 정확한 MIME 타입이 등록된 규칙의 디렉터리.
+3. MIME 타입의 범위(예: `image/*`)가 등록된 규칙의 디렉터리.
+4. `files`. MIME 타입이 없는 업로드도 여기에 저장합니다.
+
+판정에는 저장할 내용의 MIME 타입을 사용합니다. WebP로 변환한 이미지는 `image/webp`로 판정합니다. 대소문자와 `; charset=utf-8` 같은 매개변수는 비교하지 않습니다.
+
+| 기본 규칙 | 디렉터리 |
+|---|---|
+| `image/*` | `images` |
+| `video/*` | `videos` |
+
+규칙은 `simplix.file.directories`에 추가합니다. 키는 디렉터리이고, 값은 정확한 타입이나 `type/*` 형태의 범위를 적은 목록입니다.
+
+```yaml
+simplix:
+  file:
+    directories:
+      documents:
+        - application/pdf
+        - image/svg+xml
+      sounds:
+        - audio/*
+```
+
+| 업로드 | 저장 디렉터리 | 이유 |
+|---|---|---|
+| `application/pdf` | `documents` | 정확한 타입이 등록되어 있습니다 |
+| `image/svg+xml` | `documents` | 정확한 타입이 범위 `image/*`보다 우선합니다 |
+| `image/png` | `images` | 기본 규칙의 범위에 해당합니다 |
+| `audio/mpeg` | `sounds` | 추가한 범위에 해당합니다 |
+| `text/plain` | `files` | 해당하는 규칙이 없습니다 |
+
+- 이름이 `images`나 `videos`인 규칙은 같은 이름의 기본 규칙을 대체합니다. `images: [image/png]`로 설정하면 GIF는 `files`에 저장됩니다.
+- 디렉터리 이름의 앞뒤 슬래시는 제거합니다. 빈 이름과 `..`가 포함된 이름은 거부합니다.
+- 같은 MIME 값이 두 디렉터리에 등록되어 있으면 애플리케이션이 시작하지 않습니다. 정확한 타입은 정확한 타입끼리, 범위는 범위끼리 비교합니다. 정확한 타입도 `image/*` 같은 범위도 아닌 값이 있을 때도 시작하지 않습니다. 메시지에는 겹친 값과 두 디렉터리 이름이 포함됩니다: `simplix.file.directories: 'application/pdf' is listed under both 'a' and 'b'`. `photos: [image/*]`처럼 기본 규칙에 이미 있는 범위를 다른 이름으로 등록해도 중복입니다. 이때는 기본 규칙과 같은 이름으로 규칙을 등록해 기본 규칙을 대체하세요.
+
+규칙은 `FileDirectoryResolver` 타입의 빈 `fileDirectoryResolver`로 등록됩니다. `resolve(mimeType)`이 디렉터리를 반환하고, `FileDirectoryResolver.FALLBACK_DIRECTORY`의 값은 `files`입니다. 직접 업로드처럼 `FileProcessingService`를 거치지 않는 파일도 같은 디렉터리에 저장하려면 이 빈을 호출하세요.
+
+```java
+PresignedUpload upload = fileStorageService.createDirectUpload(
+    fileDirectoryResolver.resolve(request.contentType()),
+    request.fileName(), request.contentType(), request.size(), Duration.ofMinutes(10));
+```
+
+애플리케이션이 `FileDirectoryResolver` 빈을 직접 선언하면 모듈의 빈 대신 그 빈을 사용합니다.
 
 ## 검증 항목
 

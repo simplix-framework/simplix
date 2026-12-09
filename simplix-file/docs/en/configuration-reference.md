@@ -9,6 +9,7 @@ Every property of the module, under `simplix.file`.
 | `enabled` | `true` | switches the module on |
 | `default-max-size` | `10MB` | the largest upload accepted when a request sets no limit |
 | `allowed-mime-types` | JPEG, PNG, GIF, WebP and SVG images, PDF, Word, Excel and PowerPoint formats, plain text, CSV | the content types accepted when a request sets none |
+| `directories` | none | storage directory rules on top of the built-in ones: the key is a directory name, the value a list of MIME values, each an exact type (`application/pdf`) or a range (`image/*`); see [Uploading files](./uploading-files.md) |
 | `max-files-per-request` | `10` | no effect: no code reads it |
 | `checksum-algorithm` | `SHA-256` | no effect: no code reads it; the checksum is always SHA-256 |
 | `virus-scan-enabled` | `false` | no effect: no code reads it |
@@ -29,6 +30,17 @@ Every property of the module, under `simplix.file`.
 | `storage.s3.public-url-prefix` | none | a public base URL; with it, URLs are not signed |
 | `storage.s3.presigned-url-expiration` | `60` | minutes a signed link is valid when the call names no lifetime |
 | `storage.s3.multipart-part-size` | `8MB` | the part and buffer size of an upload, between 5 MB and 512 MB |
+
+## CloudFront signed cookies
+
+`CloudFrontCookieSigner` is registered only when `domain`, `key-pair-id` and `private-key` all have a value; see [Working with stored files](./working-with-stored-files.md).
+
+| Property | Default | Meaning |
+|---|---|---|
+| `cloudfront.domain` | none | the host name viewers request the files from, without scheme or path: the alternate domain name of the distribution, or its `*.cloudfront.net` name |
+| `cloudfront.key-pair-id` | none | the ID of the CloudFront public key whose private key signs the cookies |
+| `cloudfront.private-key` | none | the RSA private key as PEM, in PKCS#8 (`BEGIN PRIVATE KEY`) or PKCS#1 (`BEGIN RSA PRIVATE KEY`); a value that cannot be read stops the start |
+| `cloudfront.signed-prefixes` | none | the stored path prefixes CloudFront serves only with signed cookies, such as `videos`; `supports` answers true for a path under one of them |
 
 ## Images
 

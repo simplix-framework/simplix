@@ -6,17 +6,20 @@ How `FileProcessingService` checks an uploaded file and stores it, how to set li
 
 | Method | Checks | Stores under |
 |---|---|---|
-| `processAndStore(request)` | empty file, size, allowed type | the directory of the request; an image goes to `images` and is processed |
-| `processAndStoreImage(file, maxWidth, maxHeight)` | that the content is an image | `images`, resized and converted |
-| `processAndStoreGenericFile(file, directory)` | nothing | the directory, as the file is |
+| `processAndStore(request)` | empty file, size, allowed type | the directory of the request, or the one its MIME type decides; an image is processed first |
+| `processAndStoreImage(file, maxWidth, maxHeight)` | that the content is an image | the directory its MIME type decides, resized and converted |
+| `processAndStoreGenericFile(file, directory)` | nothing | the directory, or with `null` the one its MIME type decides, as the file is |
 
 Use `processAndStore` for what users send. The other two skip the checks: an empty file passed to `processAndStoreGenericFile` is stored as a file of 0 bytes.
 
 ## Set limits for one upload
 
 ```java
-// Defaults of the configuration
+// A directory you name
 FileProcessingRequest.of(file, "documents");
+
+// No directory: the MIME type decides
+FileProcessingRequest.builder(file).build();
 
 // An image, with the largest side it may keep
 FileProcessingRequest.forImage(file, 1200, 1200);
@@ -34,11 +37,62 @@ ProcessedFileResult result = fileProcessingService.processAndStore(request);
 | Field of `FileProcessingRequest` | Default | Meaning |
 |---|---|---|
 | `file` | required | the upload |
-| `directory` | `files` with the builder | the first part of the stored path |
+| `directory` | not set: the MIME type decides | the first part of the stored path |
 | `maxFileSize` | `simplix.file.default-max-size`, 10 MB | the largest size accepted |
 | `allowedMimeTypes` | `simplix.file.allowed-mime-types` | the content types accepted |
 | `maxWidth`, `maxHeight` | `simplix.file.image.default-max-width` and `-height`, 2048 | the size an image is reduced to |
 | `enableWebpOptimization` | follows the configuration | `false` keeps this image out of the WebP conversion |
+
+## Where a file is stored
+
+The first part of the stored path is decided in this order.
+
+1. The directory the request names, for every kind of file, a processed image included.
+2. The directory of a rule that lists the exact MIME type.
+3. The directory of a rule that lists the range of the MIME type, such as `image/*`.
+4. `files`, also for an upload without a MIME type.
+
+The MIME type is that of the content that is stored: an image converted to WebP is placed as `image/webp`. The comparison ignores case and parameters such as `; charset=utf-8`.
+
+| Built-in rule | Directory |
+|---|---|
+| `image/*` | `images` |
+| `video/*` | `videos` |
+
+Add rules under `simplix.file.directories`. The key is the directory, the value a list of exact types or ranges of the form `type/*`.
+
+```yaml
+simplix:
+  file:
+    directories:
+      documents:
+        - application/pdf
+        - image/svg+xml
+      sounds:
+        - audio/*
+```
+
+| Upload | Stored under | Why |
+|---|---|---|
+| `application/pdf` | `documents` | an exact type is listed |
+| `image/svg+xml` | `documents` | an exact type wins over the range `image/*` |
+| `image/png` | `images` | the built-in range |
+| `audio/mpeg` | `sounds` | the range that was added |
+| `text/plain` | `files` | no rule lists it |
+
+- A rule named `images` or `videos` replaces the built-in rule of that name. With `images: [image/png]`, a GIF goes to `files`.
+- A directory name loses the slashes around it. An empty name and a name that contains `..` are refused.
+- The application does not start when a MIME value is listed under two directories, exact types among themselves and ranges among themselves, or when a value is neither an exact type nor a range such as `image/*`. The message names the value and the directories: `simplix.file.directories: 'application/pdf' is listed under both 'a' and 'b'`. A range that a built-in rule already lists, such as `photos: [image/*]`, counts: replace the built-in rule by its own name instead.
+
+The rules are a bean, `fileDirectoryResolver`, of the type `FileDirectoryResolver`. Its `resolve(mimeType)` returns the directory, and `FileDirectoryResolver.FALLBACK_DIRECTORY` is `files`. Call it where a file does not pass through `FileProcessingService`, so that a direct upload lands in the same directory:
+
+```java
+PresignedUpload upload = fileStorageService.createDirectUpload(
+    fileDirectoryResolver.resolve(request.contentType()),
+    request.fileName(), request.contentType(), request.size(), Duration.ofMinutes(10));
+```
+
+An application that declares its own `FileDirectoryResolver` bean replaces the one of the module.
 
 ## What is checked
 
