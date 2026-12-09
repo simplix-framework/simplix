@@ -20,7 +20,29 @@ SimpliX의 주요 변경 내용을 기록합니다. 항목에 연결된 GitHub �
   - `chain`에서는 버킷만 필수이고, 키를 함께 지정하면 저장소를 설정되지 않은 상태로 처리
   - `StorageConfigurationSource`가 `credentials` 값 없이 설정을 반환하면 오류로 중단하지 않고 설정되지 않은 상태로 처리
 
+- **MIME 타입으로 저장 디렉터리 결정 (simplix-file)**
+  - `FileDirectoryResolver`(빈 이름 `fileDirectoryResolver`)가 MIME 타입에 해당하는 디렉터리를 반환. `image/*`는 `images`, `video/*`는 `videos`, 그 밖의 타입과 타입이 없는 업로드는 `files`
+  - `simplix.file.directories`로 규칙(디렉터리 이름과 MIME 값 목록)을 추가. 이름이 `images`나 `videos`인 규칙은 기본 규칙을 대체하고, 정확한 타입이 `image/*` 같은 범위보다 우선
+  - 같은 MIME 값을 두 디렉터리에 등록하면 애플리케이션이 시작하지 않으며, 메시지에 겹친 값과 두 디렉터리 이름을 포함
+  - 디렉터리를 지정하지 않은 요청은 판정한 디렉터리에 저장. `FileProcessingRequest.builder(file)`와 `FileProcessingRequest.forImage(...)`는 디렉터리를 지정하지 않음
+  - 업그레이드 시 조치: 디렉터리를 지정하지 않은 영상의 저장 디렉터리가 `files`에서 `videos`로 바뀌므로, S3 인증 정보나 버킷 정책이 나열한 접두어만 허용한다면 업그레이드 전에 `videos/*`의 쓰기, 읽기, 삭제를 허용해야 함
+
+- **저장된 파일 하나에 대한 CloudFront 서명된 쿠키 (simplix-file)**
+  - `CloudFrontCookieSigner.sign(storedPath, expiresAt)`가 `https://<domain>/<storedPath>`에 대한 미리 준비된 정책(canned policy)의 쿠키 `CloudFront-Expires`, `CloudFront-Signature`, `CloudFront-Key-Pair-Id`와 URL 경로, 만료 시각을 `SignedCookies`로 반환. `supports(storedPath)`는 경로가 서명 대상 접두어 아래에 있는지 반환
+  - `simplix.file.cloudfront` 아래의 설정: `domain`, `key-pair-id`, `private-key`(PKCS#8 또는 PKCS#1 PEM), `signed-prefixes`. 앞의 세 값이 모두 있을 때만 빈을 등록하고, 비공개 키를 읽을 수 없으면 시작하지 않으며 메시지에 키를 포함하지 않음
+  - JDK로 서명하며 AWS SDK의 CloudFront 라이브러리를 추가하지 않음
+
 #### 수정 사항
+- **요청에 지정한 디렉터리에 이미지를 저장 (simplix-file)**
+  - `DefaultFileProcessingService`가 요청에 지정한 디렉터리와 관계없이 처리한 이미지를 모두 `images`에 저장하던 문제를 수정. 변환한 이미지, 크기를 조정한 이미지, 변경하지 않은 이미지 모두 다른 파일처럼 요청의 디렉터리에 저장
+  - 업그레이드 시 조치: `FileProcessingRequest.of(file, "documents")`로 업로드한 이미지의 저장 디렉터리가 `images`에서 `documents`로 바뀌며, 이전에 업로드한 파일의 저장 경로는 그대로 유효함. 이미지를 계속 `images`에 저장하려면 디렉터리를 지정하지 않아야 함
+
+- **S3 파일을 메모리에 읽지 않고 스트림으로 전송 (simplix-file)**
+  - `S3FileStorageService.retrieve`가 객체 전체를 바이트 배열로 읽던 문제를 수정. 메타데이터 요청을 한 번 보내고 `S3ObjectResource`를 반환하며, 이 리소스의 스트림은 처음 읽을 때 바이트를 요청
+  - 처음 읽기 전의 `skip`은 버킷에 보내는 범위 요청의 시작 위치가 되므로, `Resource`로 응답하는 HTTP `Range` 요청은 해당 범위만 읽음. 끝까지 읽기 전에 닫은 스트림은 요청을 중단
+  - 없는 객체는 기존처럼 `retrieve`에서 `PATH_NOT_FOUND`로 실패
+  - 업그레이드 시 조치: `retrieve`가 반환한 `Resource`에서 스트림을 여는 코드는 스트림을 닫아야 함(열려 있는 스트림은 버킷 연결을 하나 사용)
+
 - **HTTPS를 강제하는 애플리케이션이 시작되지 않던 문제 수정 (simplix-auth)**
   - `simplix.auth.security.require-https: true`에서 `NoClassDefFoundError`로 시작이 중단되던 문제를 수정. 웹 체인이 `requiresChannel` 대신 `redirectToHttps`로 리다이렉트. `requiresChannel`이 쓰는 클래스는 Spring Security 7에서 제거됨
   - 리다이렉트 동작은 그대로: HTTPS로 들어오지 않은 웹 체인의 요청을 HTTPS 주소로 리다이렉트

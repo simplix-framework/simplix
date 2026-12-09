@@ -83,7 +83,7 @@ Uploads, thumbnails and the calls of [Working with stored files](./working-with-
 | `getPublicUrl` | `public-url-prefix` and the stored path | with `s3.public-url-prefix`: the prefix and the path; without it: a signed link valid for `presigned-url-expiration` minutes, 60 by default |
 | `getDownloadUrl` | the public URL | a signed link with the lifetime and the download file name you pass |
 | `store` | writes a file | streams to the bucket; a stream longer than `multipart-part-size` goes as a multipart upload |
-| `retrieve` | opens the file | loads the whole object into memory |
+| `retrieve` | opens the file | reads the metadata of the object and streams its bytes as they are read; see [Working with stored files](./working-with-stored-files.md) |
 | thumbnails | in the cache folder | in the bucket, under `thumbnail.s3-prefix` |
 | direct upload | not supported | supported |
 
@@ -97,7 +97,7 @@ String url = fileStorageService.getDownloadUrl(
 );
 ```
 
-The browser downloads from the bucket, under the original name, without the bytes passing the application. Prefer it to `retrieve` for large files. A link cannot live longer than 7 days. With `s3.public-url-prefix` set, the bucket is taken to be public or behind a CDN, and both URL methods return the prefixed path without a signature.
+The browser downloads from the bucket, under the original name, without the bytes passing the application. `retrieve` streams a file of any size without holding it in memory, but its bytes pass the application; prefer the link where the browser may read from the bucket. A link cannot live longer than 7 days. With `s3.public-url-prefix` set, the bucket is taken to be public or behind a CDN, and both URL methods return the prefixed path without a signature.
 
 ## Let the browser upload to the bucket
 
@@ -156,6 +156,10 @@ public class DatabaseStorageSettings implements StorageConfigurationSource {
 | `simplix.file.storage.s3.multipart-part-size` | 8 MB | the size of one part and of the buffer `store` uses; kept between 5 MB and 512 MB |
 
 An upload takes at most 10,000 parts, so the largest file `store` accepts is the part size times 10,000: about 80 GB with the default. Raise the part size for larger files.
+
+## Permissions on the bucket
+
+The credentials need the right to write, read and delete objects under every directory the application stores in. A file whose request names no directory is stored by its MIME type, a video under `videos/`: a policy that lists prefixes, such as `images/*` and `files/*`, also has to list `videos/*` and every directory of `simplix.file.directories`. See [Uploading files](./uploading-files.md) for how the directory is decided.
 
 ## Related documents
 

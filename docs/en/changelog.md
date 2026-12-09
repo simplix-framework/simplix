@@ -20,7 +20,29 @@ The notable changes of SimpliX. An entry that links a GitHub commit shows the ch
   - Under `chain` only the bucket is required, and a key set as well leaves the store not configured
   - A `StorageConfigurationSource` that returns no `credentials` value leaves the store not configured instead of failing
 
+- **Storage directory decided by the MIME type (simplix-file)**
+  - `FileDirectoryResolver` (bean `fileDirectoryResolver`) returns the directory of a MIME type: `image/*` goes to `images`, `video/*` to `videos`, anything else and an upload without a type to `files`
+  - `simplix.file.directories` adds rules (directory name to MIME values). A rule named `images` or `videos` replaces the built-in one, and an exact type wins over a range such as `image/*`
+  - The application does not start when a MIME value is listed under two directories; the message names the value and both directories
+  - A request that names no directory is stored in the resolved directory. `FileProcessingRequest.builder(file)` and `FileProcessingRequest.forImage(...)` no longer name one
+  - Upgrading: a video stored without a directory now goes to `videos` instead of `files`. Where the S3 credentials or the bucket policy allow listed prefixes only, allow `videos/*` for writing, reading and deleting before the upgrade
+
+- **CloudFront signed cookies for one stored file (simplix-file)**
+  - `CloudFrontCookieSigner.sign(storedPath, expiresAt)` returns the `CloudFront-Expires`, `CloudFront-Signature` and `CloudFront-Key-Pair-Id` cookies of a canned policy for `https://<domain>/<storedPath>`, with the URL path and the expiry, as a `SignedCookies`; `supports(storedPath)` tells whether the path lies under a signed prefix
+  - Settings under `simplix.file.cloudfront`: `domain`, `key-pair-id`, `private-key` (PKCS#8 or PKCS#1 PEM) and `signed-prefixes`. The bean is registered only when the first three have a value, and a private key that cannot be read stops the start without the key appearing in the message
+  - Signed with the JDK; no CloudFront library of the AWS SDK is added
+
 #### Fixes
+- **An image is stored in the directory the request names (simplix-file)**
+  - `DefaultFileProcessingService` stored every processed image under `images`, whatever directory the request named. The directory of the request is now used for images as for other files, for the converted, the resized and the unchanged image alike
+  - Upgrading: an image uploaded with `FileProcessingRequest.of(file, "documents")` is now stored under `documents`, not `images`. Stored paths of earlier uploads stay valid. Leave the directory out to keep images under `images`
+
+- **An S3 file is streamed, not read into memory (simplix-file)**
+  - `S3FileStorageService.retrieve` read the whole object into a byte array. It now sends one metadata request and returns an `S3ObjectResource`, whose stream requests the bytes on the first read
+  - A `skip` before the first read becomes a range request to the bucket, so an HTTP `Range` request answered from the `Resource` reads only that range. A stream closed before the end ends its request
+  - A missing object still fails in `retrieve` with `PATH_NOT_FOUND`
+  - Upgrading: code that takes a stream from the `Resource` of `retrieve` has to close it; an open stream holds a connection to the bucket
+
 - **An application that requires HTTPS starts (simplix-auth)**
   - `simplix.auth.security.require-https: true` no longer stops the start with `NoClassDefFoundError`: the web chain redirects with `redirectToHttps` in place of `requiresChannel`, whose classes Spring Security 7 removed
   - The redirect is unchanged: a request of the web chain that did not arrive over HTTPS is sent to the HTTPS address

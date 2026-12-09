@@ -9,6 +9,7 @@
 | `enabled` | `true` | 모듈 사용 여부 |
 | `default-max-size` | `10MB` | 요청에 한도를 지정하지 않았을 때 허용하는 최대 업로드 크기 |
 | `allowed-mime-types` | JPEG, PNG, GIF, WebP, SVG 이미지, PDF, Word, Excel, PowerPoint 형식, 일반 텍스트, CSV | 요청에 타입을 지정하지 않았을 때 허용하는 콘텐츠 타입 |
+| `directories` | 없음 | 기본 규칙에 추가하는 저장 디렉터리 규칙. 키는 디렉터리 이름이고 값은 MIME 값 목록입니다. MIME 값은 정확한 타입(`application/pdf`)이나 범위(`image/*`)로 적습니다. [파일 업로드](./uploading-files.md) 참고 |
 | `max-files-per-request` | `10` | 효과가 없습니다. 이 값을 읽는 코드가 없습니다 |
 | `checksum-algorithm` | `SHA-256` | 효과가 없습니다. 이 값을 읽는 코드가 없습니다 체크섬은 항상 SHA-256입니다 |
 | `virus-scan-enabled` | `false` | 효과가 없습니다. 이 값을 읽는 코드가 없습니다 |
@@ -29,6 +30,17 @@
 | `storage.s3.public-url-prefix` | 없음 | 공개 기본 URL. 지정하면 URL에 서명하지 않습니다 |
 | `storage.s3.presigned-url-expiration` | `60` | 호출에서 유효 시간을 지정하지 않았을 때 서명된 링크의 유효 시간(분) |
 | `storage.s3.multipart-part-size` | `8MB` | 업로드의 파트 크기이자 버퍼 크기. 5MB에서 512MB 사이로 유지됩니다 |
+
+## CloudFront 서명된 쿠키
+
+`CloudFrontCookieSigner`는 `domain`, `key-pair-id`, `private-key`에 모두 값이 있을 때만 등록됩니다. [저장된 파일 다루기](./working-with-stored-files.md)를 참고하세요.
+
+| 속성 | 기본값 | 의미 |
+|---|---|---|
+| `cloudfront.domain` | 없음 | 브라우저가 파일을 요청하는 호스트 이름. 스킴과 경로 없이 배포의 대체 도메인 이름이나 `*.cloudfront.net` 이름을 적습니다 |
+| `cloudfront.key-pair-id` | 없음 | 쿠키에 서명하는 비공개 키와 쌍을 이루는 CloudFront 공개 키의 ID |
+| `cloudfront.private-key` | 없음 | PEM 형식의 RSA 비공개 키. PKCS#8(`BEGIN PRIVATE KEY`)과 PKCS#1(`BEGIN RSA PRIVATE KEY`)을 읽습니다. 읽을 수 없는 값이면 애플리케이션이 시작하지 않습니다 |
+| `cloudfront.signed-prefixes` | 없음 | CloudFront가 서명된 쿠키가 있어야 제공하는 저장 경로의 접두어(예: `videos`). 저장 경로가 이 접두어 아래에 있으면 `supports`가 true를 반환합니다 |
 
 ## 이미지
 
