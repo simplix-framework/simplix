@@ -4,6 +4,7 @@ import dev.simplecore.simplix.file.infrastructure.storage.FileStorageService;
 import dev.simplecore.simplix.file.infrastructure.storage.StorageConfigurationSource;
 import dev.simplecore.simplix.file.infrastructure.storage.impl.S3FileStorageService;
 import dev.simplecore.simplix.file.infrastructure.upload.FileDirectoryResolver;
+import dev.simplecore.simplix.file.infrastructure.upload.FileProcessingService;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -148,6 +149,15 @@ class FileAutoConfigurationTest {
                 assertThat(resolver.resolve("image/png")).isEqualTo("images");
                 assertThat(resolver.resolve("video/mp4")).isEqualTo("videos");
                 assertThat(resolver.resolve("application/pdf")).isEqualTo("files");
+            });
+        }
+
+        @Test
+        @DisplayName("Should hand the resolver to the file processing service")
+        void shouldHandResolverToProcessingService() {
+            runner.run(context -> {
+                assertThat(context).hasNotFailed();
+                assertThat(context).hasSingleBean(FileProcessingService.class);
             });
         }
 

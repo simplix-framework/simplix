@@ -11,6 +11,7 @@ import dev.simplecore.simplix.file.infrastructure.image.ImageProcessingService;
 import dev.simplecore.simplix.file.infrastructure.image.ProcessedImage;
 import dev.simplecore.simplix.file.infrastructure.storage.FileStorageService;
 import dev.simplecore.simplix.file.infrastructure.storage.StoredFileInfo;
+import dev.simplecore.simplix.file.infrastructure.upload.FileDirectoryResolver;
 import dev.simplecore.simplix.file.infrastructure.upload.FileProcessingRequest;
 import dev.simplecore.simplix.file.infrastructure.upload.ProcessedFileResult;
 import org.junit.jupiter.api.BeforeEach;
@@ -24,12 +25,15 @@ import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -57,6 +61,9 @@ class DefaultFileProcessingServiceTest {
 
     @Mock
     private ImageProperties.OptimizationConfig optimizationConfig;
+
+    @Spy
+    private FileDirectoryResolver directoryResolver = new FileDirectoryResolver(Map.of());
 
     @Mock
     private MultipartFile mockFile;
@@ -125,7 +132,7 @@ class DefaultFileProcessingServiceTest {
             when(storageService.store(any(InputStream.class), eq("photo.jpg"), eq("image/jpeg"), eq("images")))
                 .thenReturn(storedInfo);
 
-            FileProcessingRequest request = FileProcessingRequest.of(mockFile, "files");
+            FileProcessingRequest request = FileProcessingRequest.builder(mockFile).build();
             ProcessedFileResult result = service.processAndStore(request);
 
             assertThat(result.category()).isEqualTo(FileCategory.IMAGE);
@@ -163,7 +170,7 @@ class DefaultFileProcessingServiceTest {
             when(storageService.store(any(InputStream.class), eq("large.jpg"), eq("image/jpeg"), eq("images")))
                 .thenReturn(storedInfo);
 
-            FileProcessingRequest request = FileProcessingRequest.of(mockFile, "files");
+            FileProcessingRequest request = FileProcessingRequest.builder(mockFile).build();
             ProcessedFileResult result = service.processAndStore(request);
 
             assertThat(result.width()).isEqualTo(1024);
@@ -202,7 +209,7 @@ class DefaultFileProcessingServiceTest {
             when(storageService.store(any(InputStream.class), eq("photo.webp"), eq("image/webp"), eq("images")))
                 .thenReturn(storedInfo);
 
-            FileProcessingRequest request = FileProcessingRequest.of(mockFile, "files");
+            FileProcessingRequest request = FileProcessingRequest.builder(mockFile).build();
             ProcessedFileResult result = service.processAndStore(request);
 
             assertThat(result.mimeType()).isEqualTo("image/webp");
@@ -266,6 +273,181 @@ class DefaultFileProcessingServiceTest {
                 .isInstanceOf(FileUploadException.class)
                 .satisfies(ex -> assertThat(((FileUploadException) ex).getErrorCode())
                     .isEqualTo(FileErrorCode.IMAGE_PROCESSING_FAILED));
+        }
+    }
+
+    @Nested
+    @DisplayName("Storage directory")
+    class StorageDirectory {
+
+        private void givenFile(String filename, String mimeType, FileCategory category) throws IOException {
+            String extension = filename.substring(filename.lastIndexOf('.') + 1);
+            when(mockFile.getContentType()).thenReturn(mimeType);
+            when(mockFile.getOriginalFilename()).thenReturn(filename);
+            when(mockFile.getInputStream()).thenReturn(new ByteArrayInputStream("data".getBytes()));
+            lenient().when(mockFile.getSize()).thenReturn(50000L);
+            lenient().when(fileValidator.determineFileCategory(mimeType, extension)).thenReturn(category);
+        }
+
+        private void givenImagePipeline(String mimeType, int width, int height) throws IOException {
+            lenient().when(imageProcessingService.isSupported(mimeType)).thenReturn(true);
+            when(imageProperties.getDefaultMaxWidth()).thenReturn(1024);
+            when(imageProperties.getDefaultMaxHeight()).thenReturn(1024);
+            when(imageProperties.getOptimization()).thenReturn(optimizationConfig);
+            when(imageProcessingService.extractMetadata(any(InputStream.class)))
+                .thenReturn(new ImageMetadata(width, height, "PNG"));
+        }
+
+        private void givenWebpConversion(String mimeType) {
+            when(optimizationConfig.isEnableWebpConversion()).thenReturn(true);
+            when(imageProcessingService.isWebpSupported()).thenReturn(true);
+            when(optimizationConfig.canConvertToWebp(mimeType)).thenReturn(true);
+            when(optimizationConfig.getMinSizeForOptimization()).thenReturn(10240L);
+            when(optimizationConfig.getWebpQuality()).thenReturn(80);
+        }
+
+        private void givenStoreReturnsPath() {
+            when(storageService.store(any(InputStream.class), anyString(), anyString(), anyString()))
+                .thenAnswer(invocation -> new StoredFileInfo(
+                    invocation.getArgument(1), "uuid",
+                    invocation.getArgument(3) + "/uuid",
+                    invocation.getArgument(2), 4L, "", "checksum"));
+        }
+
+        @Test
+        @DisplayName("Should store a PNG in images when the request names no directory")
+        void shouldStorePngInImagesWithoutDirectory() throws IOException {
+            givenFile("icon.png", "image/png", FileCategory.IMAGE);
+            givenImagePipeline("image/png", 100, 100);
+            when(optimizationConfig.isEnableWebpConversion()).thenReturn(false);
+            givenStoreReturnsPath();
+
+            ProcessedFileResult result = service.processAndStore(FileProcessingRequest.builder(mockFile).build());
+
+            assertThat(result.storedInfo().storedPath()).startsWith("images/");
+        }
+
+        @Test
+        @DisplayName("Should store an MP4 in videos when the request names no directory")
+        void shouldStoreMp4InVideosWithoutDirectory() throws IOException {
+            givenFile("clip.mp4", "video/mp4", FileCategory.VIDEO);
+            givenStoreReturnsPath();
+
+            ProcessedFileResult result = service.processAndStore(FileProcessingRequest.builder(mockFile).build());
+
+            assertThat(result.storedInfo().storedPath()).startsWith("videos/");
+        }
+
+        @Test
+        @DisplayName("Should store a PDF in files when the request names no directory")
+        void shouldStorePdfInFilesWithoutDirectory() throws IOException {
+            givenFile("doc.pdf", "application/pdf", FileCategory.DOCUMENT);
+            givenStoreReturnsPath();
+
+            ProcessedFileResult result = service.processAndStore(FileProcessingRequest.builder(mockFile).build());
+
+            assertThat(result.storedInfo().storedPath()).startsWith("files/");
+        }
+
+        @Test
+        @DisplayName("Should store a file without a MIME type in files")
+        void shouldStoreFileWithoutMimeTypeInFiles() throws IOException {
+            when(mockFile.getContentType()).thenReturn(null);
+            when(mockFile.getOriginalFilename()).thenReturn("data.bin");
+            when(mockFile.getInputStream()).thenReturn(new ByteArrayInputStream("data".getBytes()));
+            when(fileValidator.determineFileCategory(null, "bin")).thenReturn(FileCategory.OTHER);
+            when(storageService.store(any(InputStream.class), eq("data.bin"), isNull(), eq("files")))
+                .thenReturn(createStoredFileInfo("data.bin", "bin", null));
+
+            ProcessedFileResult result = service.processAndStore(FileProcessingRequest.builder(mockFile).build());
+
+            assertThat(result).isNotNull();
+        }
+
+        @Test
+        @DisplayName("Should store an unchanged PNG in the directory the request names")
+        void shouldStoreUnchangedPngInNamedDirectory() throws IOException {
+            givenFile("icon.png", "image/png", FileCategory.IMAGE);
+            givenImagePipeline("image/png", 100, 100);
+            when(optimizationConfig.isEnableWebpConversion()).thenReturn(false);
+            givenStoreReturnsPath();
+
+            ProcessedFileResult result = service.processAndStore(FileProcessingRequest.of(mockFile, "temp"));
+
+            assertThat(result.storedInfo().storedPath()).startsWith("temp/");
+        }
+
+        @Test
+        @DisplayName("Should store a PNG converted to WebP in the directory the request names")
+        void shouldStoreConvertedPngInNamedDirectory() throws IOException {
+            givenFile("icon.png", "image/png", FileCategory.IMAGE);
+            givenImagePipeline("image/png", 100, 100);
+            givenWebpConversion("image/png");
+            when(imageProcessingService.optimizeAndConvertToWebp(any(InputStream.class), eq(1024), eq(1024), eq(80)))
+                .thenReturn(new ProcessedImage("webp".getBytes(), "image/webp", 100, 100));
+            givenStoreReturnsPath();
+
+            ProcessedFileResult result = service.processAndStore(FileProcessingRequest.of(mockFile, "temp"));
+
+            assertThat(result.wasOptimized()).isTrue();
+            assertThat(result.storedInfo().storedPath()).startsWith("temp/");
+        }
+
+        @Test
+        @DisplayName("Should store a resized PNG in the directory the request names")
+        void shouldStoreResizedPngInNamedDirectory() throws IOException {
+            givenFile("large.png", "image/png", FileCategory.IMAGE);
+            givenImagePipeline("image/png", 2000, 1500);
+            when(optimizationConfig.isEnableWebpConversion()).thenReturn(false);
+            when(imageProperties.isResizeOnUpload()).thenReturn(true);
+            when(imageProcessingService.resizeIfExceeds(any(InputStream.class), eq(1024), eq(1024)))
+                .thenReturn(new ProcessedImage("resized".getBytes(), "image/png", 1024, 768));
+            givenStoreReturnsPath();
+
+            ProcessedFileResult result = service.processAndStore(FileProcessingRequest.of(mockFile, "temp"));
+
+            assertThat(result.width()).isEqualTo(1024);
+            assertThat(result.storedInfo().storedPath()).startsWith("temp/");
+        }
+
+        @Test
+        @DisplayName("Should store an MP4 in the directory the request names")
+        void shouldStoreMp4InNamedDirectory() throws IOException {
+            givenFile("clip.mp4", "video/mp4", FileCategory.VIDEO);
+            givenStoreReturnsPath();
+
+            ProcessedFileResult result = service.processAndStore(FileProcessingRequest.of(mockFile, "temp"));
+
+            assertThat(result.storedInfo().storedPath()).startsWith("temp/");
+        }
+
+        @Test
+        @DisplayName("Should resolve the directory of a generic file stored with a null directory")
+        void shouldResolveDirectoryOfGenericFileWithNullDirectory() throws IOException {
+            givenFile("clip.mp4", "video/mp4", FileCategory.VIDEO);
+            givenStoreReturnsPath();
+
+            ProcessedFileResult result = service.processAndStoreGenericFile(mockFile, null);
+
+            assertThat(result.storedInfo().storedPath()).startsWith("videos/");
+        }
+
+        @Test
+        @DisplayName("Should resolve the directory of a converted image from the MIME type that is stored")
+        void shouldResolveDirectoryFromStoredMimeType() throws IOException {
+            DefaultFileProcessingService custom = new DefaultFileProcessingService(
+                storageService, imageProcessingService, fileValidator, fileProperties, imageProperties,
+                new FileDirectoryResolver(Map.of("optimized", List.of("image/webp"))));
+            givenFile("icon.png", "image/png", FileCategory.IMAGE);
+            givenImagePipeline("image/png", 100, 100);
+            givenWebpConversion("image/png");
+            when(imageProcessingService.optimizeAndConvertToWebp(any(InputStream.class), eq(1024), eq(1024), eq(80)))
+                .thenReturn(new ProcessedImage("webp".getBytes(), "image/webp", 100, 100));
+            givenStoreReturnsPath();
+
+            ProcessedFileResult result = custom.processAndStore(FileProcessingRequest.builder(mockFile).build());
+
+            assertThat(result.storedInfo().storedPath()).startsWith("optimized/");
         }
     }
 
