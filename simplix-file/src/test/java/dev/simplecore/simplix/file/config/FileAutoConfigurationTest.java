@@ -1,5 +1,7 @@
 package dev.simplecore.simplix.file.config;
 
+import dev.simplecore.simplix.file.infrastructure.delivery.CloudFrontCookieSigner;
+import dev.simplecore.simplix.file.infrastructure.delivery.CloudFrontCookieSignerTest;
 import dev.simplecore.simplix.file.infrastructure.storage.FileStorageService;
 import dev.simplecore.simplix.file.infrastructure.storage.StorageConfigurationSource;
 import dev.simplecore.simplix.file.infrastructure.storage.impl.S3FileStorageService;
@@ -15,6 +17,8 @@ import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.ComponentScan;
+
+import java.time.Instant;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -50,7 +54,8 @@ class FileAutoConfigurationTest {
         assertThat(annotation.value()).containsExactlyInAnyOrder(
             StorageProperties.class,
             FileProperties.class,
-            ImageProperties.class
+            ImageProperties.class,
+            CloudFrontProperties.class
         );
     }
 
@@ -187,6 +192,87 @@ class FileAutoConfigurationTest {
                 assertThat(context.getStartupFailure())
                     .hasRootCauseInstanceOf(IllegalStateException.class)
                     .rootCause().hasMessageContaining("application/pdf");
+            });
+        }
+    }
+
+    @Nested
+    @DisplayName("CloudFrontCookieSigner bean")
+    class CookieSignerBean {
+
+        private final ApplicationContextRunner runner = new ApplicationContextRunner()
+            .withConfiguration(AutoConfigurations.of(FileAutoConfiguration.class));
+
+        @Test
+        @DisplayName("Should register no signer without CloudFront settings")
+        void shouldRegisterNoSignerWithoutSettings() {
+            runner.run(context -> {
+                assertThat(context).hasNotFailed();
+                assertThat(context).doesNotHaveBean(CloudFrontCookieSigner.class);
+            });
+        }
+
+        @Test
+        @DisplayName("Should register the signer when domain, key pair id and private key are all set")
+        void shouldRegisterSignerWithAllSettings() throws Exception {
+            runner.withPropertyValues(
+                "simplix.file.cloudfront.domain=media.example.com",
+                "simplix.file.cloudfront.key-pair-id=K2JCJMDEHXQW5F",
+                "simplix.file.cloudfront.private-key=" + CloudFrontCookieSignerTest.generatedPkcs8Pem(),
+                "simplix.file.cloudfront.signed-prefixes[0]=videos"
+            ).run(context -> {
+                assertThat(context).hasNotFailed();
+                CloudFrontCookieSigner signer =
+                    context.getBean("cloudFrontCookieSigner", CloudFrontCookieSigner.class);
+
+                assertThat(signer.supports("videos/a.mp4")).isTrue();
+                assertThat(signer.supports("files/a.pdf")).isFalse();
+                assertThat(signer.sign("videos/a.mp4", Instant.parse("2026-12-10T00:00:00Z")).cookies())
+                    .containsEntry("CloudFront-Key-Pair-Id", "K2JCJMDEHXQW5F");
+            });
+        }
+
+        @Test
+        @DisplayName("Should register no signer when one of the three settings is missing or blank")
+        void shouldRegisterNoSignerWhenOneSettingIsMissing() throws Exception {
+            String pem = CloudFrontCookieSignerTest.generatedPkcs8Pem();
+
+            runner.withPropertyValues(
+                "simplix.file.cloudfront.domain=media.example.com",
+                "simplix.file.cloudfront.private-key=" + pem
+            ).run(context -> assertThat(context).doesNotHaveBean(CloudFrontCookieSigner.class));
+            runner.withPropertyValues(
+                "simplix.file.cloudfront.key-pair-id=K2JCJMDEHXQW5F",
+                "simplix.file.cloudfront.private-key=" + pem
+            ).run(context -> assertThat(context).doesNotHaveBean(CloudFrontCookieSigner.class));
+            runner.withPropertyValues(
+                "simplix.file.cloudfront.domain=media.example.com",
+                "simplix.file.cloudfront.key-pair-id=K2JCJMDEHXQW5F",
+                "simplix.file.cloudfront.private-key="
+            ).run(context -> {
+                assertThat(context).hasNotFailed();
+                assertThat(context).doesNotHaveBean(CloudFrontCookieSigner.class);
+            });
+        }
+
+        @Test
+        @DisplayName("Should fail to start on a private key that cannot be read, without showing the key")
+        void shouldFailToStartOnBrokenPrivateKey() {
+            String body = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo0NTY3ODkw";
+
+            runner.withPropertyValues(
+                "simplix.file.cloudfront.domain=media.example.com",
+                "simplix.file.cloudfront.key-pair-id=K2JCJMDEHXQW5F",
+                "simplix.file.cloudfront.private-key=-----BEGIN PRIVATE KEY-----\n" + body
+                    + "\n-----END PRIVATE KEY-----"
+            ).run(context -> {
+                assertThat(context).hasFailed();
+                java.io.StringWriter trace = new java.io.StringWriter();
+                context.getStartupFailure().printStackTrace(new java.io.PrintWriter(trace));
+
+                assertThat(trace.toString())
+                    .contains("simplix.file.cloudfront.private-key")
+                    .doesNotContain(body);
             });
         }
     }

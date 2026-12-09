@@ -1,6 +1,7 @@
 package dev.simplecore.simplix.file.config;
 
 import org.springframework.boot.autoconfigure.AutoConfiguration;
+import dev.simplecore.simplix.file.infrastructure.delivery.CloudFrontCookieSigner;
 import dev.simplecore.simplix.file.infrastructure.storage.StorageConfigurationSource;
 import dev.simplecore.simplix.file.infrastructure.upload.FileDirectoryResolver;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
@@ -8,6 +9,11 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.ComponentScan;
+import org.springframework.context.annotation.Condition;
+import org.springframework.context.annotation.ConditionContext;
+import org.springframework.context.annotation.Conditional;
+import org.springframework.core.type.AnnotatedTypeMetadata;
+import org.springframework.util.StringUtils;
 
 /**
  * Auto-configuration for the SimpliX file module.
@@ -54,9 +60,28 @@ import org.springframework.context.annotation.ComponentScan;
 @EnableConfigurationProperties({
     StorageProperties.class,
     FileProperties.class,
-    ImageProperties.class
+    ImageProperties.class,
+    CloudFrontProperties.class
 })
 public class FileAutoConfiguration {
+
+    /**
+     * Matches when the three CloudFront settings the signer cannot work without all have a
+     * value. An empty value counts as missing, so {@code private-key: ${CLOUDFRONT_PRIVATE_KEY:}}
+     * leaves the signer out in an environment without CloudFront.
+     */
+    static class CloudFrontConfiguredCondition implements Condition {
+
+        @Override
+        public boolean matches(ConditionContext context, AnnotatedTypeMetadata metadata) {
+            for (String name : new String[]{"domain", "key-pair-id", "private-key"}) {
+                if (!StringUtils.hasText(context.getEnvironment().getProperty("simplix.file.cloudfront." + name))) {
+                    return false;
+                }
+            }
+            return true;
+        }
+    }
 
     /**
      * Default settings source: the bound properties, with a revision that never changes.
@@ -78,5 +103,22 @@ public class FileAutoConfiguration {
     @ConditionalOnMissingBean(FileDirectoryResolver.class)
     public FileDirectoryResolver fileDirectoryResolver(FileProperties fileProperties) {
         return new FileDirectoryResolver(fileProperties.getDirectories());
+    }
+
+    /**
+     * Signs CloudFront cookies for one stored object. Registered only when the domain, the key
+     * pair ID and the private key are all set; a private key that cannot be read fails here, so
+     * the application does not start.
+     */
+    @Bean
+    @ConditionalOnMissingBean(CloudFrontCookieSigner.class)
+    @Conditional(CloudFrontConfiguredCondition.class)
+    public CloudFrontCookieSigner cloudFrontCookieSigner(CloudFrontProperties properties) {
+        return new CloudFrontCookieSigner(
+            properties.getDomain(),
+            properties.getKeyPairId(),
+            properties.getPrivateKey(),
+            properties.getSignedPrefixes()
+        );
     }
 }
