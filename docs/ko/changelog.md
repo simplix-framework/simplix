@@ -32,6 +32,10 @@ SimpliX의 주요 변경 내용을 기록합니다. 항목에 연결된 GitHub �
   - `simplix.file.cloudfront` 아래의 설정: `domain`, `key-pair-id`, `private-key`(PKCS#8 또는 PKCS#1 PEM), `signed-prefixes`. 앞의 세 값이 모두 있을 때만 빈을 등록하고, 비공개 키를 읽을 수 없으면 시작하지 않으며 메시지에 키를 포함하지 않음
   - JDK로 서명하며 AWS SDK의 CloudFront 라이브러리를 추가하지 않음
 
+- **직접 업로드한 객체의 Cache-Control 지정 (simplix-file)**
+  - `FileStorageService.createDirectUpload(directory, originalName, mimeType, contentLength, validFor, cacheControl)`가 `Cache-Control`을 티켓의 서명에 포함. 클라이언트는 `PresignedUpload.headers()`의 `cache-control`을 그대로 전송하고, 버킷은 이 값을 객체와 함께 저장해 읽기 요청마다 반환
+  - 헤더를 빼거나 다른 값을 보낸 업로드는 저장소가 거부. `null`이나 빈 값은 헤더에 서명하지 않으며, 이 인자가 없는 호출은 기존과 같이 동작
+
 #### 수정 사항
 - **요청에 지정한 디렉터리에 이미지를 저장 (simplix-file)**
   - `DefaultFileProcessingService`가 요청에 지정한 디렉터리와 관계없이 처리한 이미지를 모두 `images`에 저장하던 문제를 수정. 변환한 이미지, 크기를 조정한 이미지, 변경하지 않은 이미지 모두 다른 파일처럼 요청의 디렉터리에 저장

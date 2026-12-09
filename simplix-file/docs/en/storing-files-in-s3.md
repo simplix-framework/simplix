@@ -124,6 +124,21 @@ public SimpliXApiResponse<Void> confirm(@RequestBody @Valid UploadConfirmRequest
 
 One request carries at most 5 GB. A direct upload skips `FileProcessingService`, so nothing is validated, resized or converted: check the type and the size when the ticket is requested, and again from `describe`. Call `supportsDirectUpload()` first in code that also runs on the local store.
 
+### Fix the Cache-Control of the object
+
+A sixth argument of `createDirectUpload` sets the `Cache-Control` the bucket stores with the object.
+
+```java
+PresignedUpload upload = fileStorageService.createDirectUpload(
+    "videos", request.fileName(), request.contentType(), request.size(), Duration.ofMinutes(10),
+    "private, no-store");
+```
+
+- The value is signed like the size and the type. `headers` of the ticket then holds `cache-control`, and the client has to send it unchanged: the store refuses an upload that leaves the header out or sends another value, with status 403.
+- The bucket answers every later read of the object with that `Cache-Control`, through a signed link as well, and a CDN in front of the bucket passes it on. Use it where the header has to come from the object because the CDN cannot add one.
+- `null` or a blank value signs no such header, as the call without the argument does. A value with a control character throws `IllegalArgumentException`.
+- `store` sets no `Cache-Control`.
+
 ## Change the settings while the application runs
 
 The store reads its settings from a `StorageConfigurationSource`. The default one returns the properties. Declare a bean of your own to keep them elsewhere, for example in a table an administrator edits.

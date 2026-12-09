@@ -385,7 +385,8 @@ public class S3FileStorageService implements FileStorageService {
 
     @Override
     public PresignedUpload createDirectUpload(
-        String directory, String originalName, String mimeType, long contentLength, Duration validFor
+        String directory, String originalName, String mimeType, long contentLength, Duration validFor,
+        String cacheControl
     ) {
         if (contentLength < 0 || contentLength > MAX_SINGLE_PUT_BYTES) {
             throw new IllegalArgumentException(
@@ -399,6 +400,10 @@ public class S3FileStorageService implements FileStorageService {
         if (containsControlCharacter(contentType)) {
             throw new IllegalArgumentException("mimeType must not contain control characters");
         }
+        String objectCacheControl = cacheControl == null || cacheControl.isBlank() ? null : cacheControl.strip();
+        if (objectCacheControl != null && containsControlCharacter(objectCacheControl)) {
+            throw new IllegalArgumentException("cacheControl must not contain control characters");
+        }
 
         StoredKey key = StoredKey.create(directory, originalName);
 
@@ -408,6 +413,7 @@ public class S3FileStorageService implements FileStorageService {
                 .key(key.storedPath())
                 .contentType(contentType)
                 .contentLength(contentLength)
+                .cacheControl(objectCacheControl)
                 .build();
 
             PutObjectPresignRequest presignRequest = PutObjectPresignRequest.builder()

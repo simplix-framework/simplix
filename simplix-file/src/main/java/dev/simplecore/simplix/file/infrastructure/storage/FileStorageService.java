@@ -124,6 +124,32 @@ public interface FileStorageService {
     default PresignedUpload createDirectUpload(
         String directory, String originalName, String mimeType, long contentLength, Duration validFor
     ) {
+        return createDirectUpload(directory, originalName, mimeType, contentLength, validFor, null);
+    }
+
+    /**
+     * Create a direct upload ticket that also fixes the {@code Cache-Control} of the object.
+     * <p>
+     * The value becomes a header the ticket signs: the client has to send it as given in
+     * {@link PresignedUpload#headers()}, and the backend stores it with the object and returns it
+     * on every later read of the object. Use it where the header has to come from the object
+     * itself, such as {@code private, no-store} for a file a CDN must not keep.
+     *
+     * @param directory     target directory path (e.g., "releases"), or null for the date path alone
+     * @param originalName  original filename for extension extraction
+     * @param mimeType      content type the client must send, {@code application/octet-stream} when null
+     * @param contentLength exact number of bytes the client will send
+     * @param validFor      how long the ticket works, at most seven days
+     * @param cacheControl  {@code Cache-Control} value stored with the object; null or blank signs no
+     *                      such header, as the method without this parameter does
+     * @return the ticket
+     * @throws StorageException with {@code UNSUPPORTED_OPERATION} when the implementation does not
+     *                          support direct upload, with {@code NOT_CONFIGURED} when the settings are incomplete
+     */
+    default PresignedUpload createDirectUpload(
+        String directory, String originalName, String mimeType, long contentLength, Duration validFor,
+        String cacheControl
+    ) {
         throw new StorageException(
             StorageException.StorageErrorCode.UNSUPPORTED_OPERATION,
             "Direct upload is not supported by " + getClass().getSimpleName()

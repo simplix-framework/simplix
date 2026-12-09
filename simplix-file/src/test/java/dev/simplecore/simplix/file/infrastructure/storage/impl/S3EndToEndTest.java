@@ -18,6 +18,7 @@ import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.AbortMultipartUploadRequest;
 import software.amazon.awssdk.services.s3.model.DeleteBucketRequest;
 import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
+import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
 import software.amazon.awssdk.services.s3.model.ListMultipartUploadsRequest;
 import software.amazon.awssdk.services.s3.model.ListObjectsV2Request;
 import software.amazon.awssdk.services.s3.model.NoSuchBucketException;
@@ -251,6 +252,56 @@ class S3EndToEndTest {
             assertThat(service.exists(stored.storedPath())).isTrue();
         }
 
+        @Test
+        @DisplayName("Should store the Cache-Control of the ticket on the object and refuse a PUT without that header")
+        void shouldFixCacheControlOfDirectUpload() throws Exception {
+            byte[] body = new byte[64 * 1024];
+            for (int i = 0; i < body.length; i++) {
+                body[i] = GeneratedBytes.byteAt(i);
+            }
+            PresignedUpload ticket = service.createDirectUpload(
+                "e2e", "clip.mp4", "video/mp4", body.length, Duration.ofMinutes(5), "private, no-store");
+
+            HttpResponse<String> ok = put(ticket, body);
+
+            assertThat(ok.statusCode()).as("PUT with the signed headers: %s", ok.body()).isEqualTo(200);
+            String url = service.getDownloadUrl(ticket.storedPath(), Duration.ofMinutes(2), null);
+            HttpResponse<Void> get = http.send(
+                HttpRequest.newBuilder(URI.create(url)).GET().build(), HttpResponse.BodyHandlers.discarding());
+            assertThat(get.statusCode()).isEqualTo(200);
+            assertThat(get.headers().firstValue("cache-control")).hasValue("private, no-store");
+            assertThat(headCacheControl(ticket.storedPath())).isEqualTo("private, no-store");
+
+            PresignedUpload second = service.createDirectUpload(
+                "e2e", "clip.mp4", "video/mp4", body.length, Duration.ofMinutes(5), "private, no-store");
+            HttpResponse<String> omitted = putWithHeader(second, body, "cache-control", null);
+            assertThat(omitted.statusCode()).as("a PUT without the signed cache-control").isGreaterThanOrEqualTo(400);
+            assertThat(service.exists(second.storedPath())).isFalse();
+
+            PresignedUpload third = service.createDirectUpload(
+                "e2e", "clip.mp4", "video/mp4", body.length, Duration.ofMinutes(5), "private, no-store");
+            HttpResponse<String> other = putWithHeader(third, body, "cache-control", "public, max-age=31536000");
+            assertThat(other.statusCode()).as("a PUT with another cache-control").isGreaterThanOrEqualTo(400);
+            assertThat(service.exists(third.storedPath())).isFalse();
+
+            PresignedUpload plain = service.createDirectUpload(
+                "e2e", "clip.mp4", "video/mp4", body.length, Duration.ofMinutes(5));
+            assertThat(put(plain, body).statusCode()).isEqualTo(200);
+            assertThat(headCacheControl(plain.storedPath())).isNull();
+        }
+
+        private String headCacheControl(String storedPath) {
+            StorageProperties.S3StorageConfig admin = s3.copy();
+            admin.setCredentials(StorageProperties.S3Credentials.STATIC);
+            admin.setAccessKey(System.getenv("SIMPLIX_S3_E2E_ACCESS_KEY"));
+            admin.setSecretKey(System.getenv("SIMPLIX_S3_E2E_SECRET_KEY"));
+            DefaultS3ClientFactory factory = new DefaultS3ClientFactory();
+            try (S3Client client = factory.createClient(admin, factory.createCredentials(admin))) {
+                return client.headObject(HeadObjectRequest.builder()
+                    .bucket(admin.getBucket()).key(storedPath).build()).cacheControl();
+            }
+        }
+
         private HttpResponse<String> put(PresignedUpload ticket, byte[] body) throws Exception {
             return putWithHeader(ticket, body, null, null);
         }
@@ -265,7 +316,8 @@ class S3EndToEndTest {
                     request.header(name, value);
                 }
             });
-            if (overrideName != null) {
+            // A null value leaves the header out.
+            if (overrideName != null && overrideValue != null) {
                 request.header(overrideName, overrideValue);
             }
             return http.send(request.build(), HttpResponse.BodyHandlers.ofString());

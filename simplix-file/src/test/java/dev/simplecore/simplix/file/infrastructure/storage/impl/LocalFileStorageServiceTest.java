@@ -695,6 +695,10 @@ class LocalFileStorageServiceTest {
                 .isInstanceOf(StorageException.class)
                 .satisfies(e -> assertThat(((StorageException) e).getErrorCode())
                     .isEqualTo(StorageException.StorageErrorCode.UNSUPPORTED_OPERATION));
+            assertThatThrownBy(() -> service.createDirectUpload("d", "a.bin", "x/y", 1, Duration.ofMinutes(1), "no-store"))
+                .isInstanceOf(StorageException.class)
+                .satisfies(e -> assertThat(((StorageException) e).getErrorCode())
+                    .isEqualTo(StorageException.StorageErrorCode.UNSUPPORTED_OPERATION));
         }
 
         @Test

@@ -32,6 +32,10 @@ The notable changes of SimpliX. An entry that links a GitHub commit shows the ch
   - Settings under `simplix.file.cloudfront`: `domain`, `key-pair-id`, `private-key` (PKCS#8 or PKCS#1 PEM) and `signed-prefixes`. The bean is registered only when the first three have a value, and a private key that cannot be read stops the start without the key appearing in the message
   - Signed with the JDK; no CloudFront library of the AWS SDK is added
 
+- **Cache-Control of a directly uploaded object (simplix-file)**
+  - `FileStorageService.createDirectUpload(directory, originalName, mimeType, contentLength, validFor, cacheControl)` signs the `Cache-Control` into the ticket; the client sends it as `cache-control` from `PresignedUpload.headers()`, and the bucket stores it with the object and returns it on every read
+  - An upload without the header, or with another value, is refused by the store. `null` or a blank value signs no such header, and the call without the argument behaves as before
+
 #### Fixes
 - **An image is stored in the directory the request names (simplix-file)**
   - `DefaultFileProcessingService` stored every processed image under `images`, whatever directory the request named. The directory of the request is now used for images as for other files, for the converted, the resized and the unchanged image alike
