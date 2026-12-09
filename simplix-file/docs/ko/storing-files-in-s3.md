@@ -124,6 +124,21 @@ public SimpliXApiResponse<Void> confirm(@RequestBody @Valid UploadConfirmRequest
 
 요청 한 건으로 전송할 수 있는 크기는 최대 5GB입니다. 직접 업로드는 `FileProcessingService`를 거치지 않으므로 검증, 크기 조정, 변환이 적용되지 않습니다. 타입과 크기는 티켓을 요청할 때 확인하고 `describe` 결과로 다시 확인하세요. 로컬 저장소에서도 실행되는 코드에서는 먼저 `supportsDirectUpload()`를 호출하세요.
 
+### 객체의 Cache-Control 지정
+
+`createDirectUpload`의 여섯 번째 인자로 버킷이 객체와 함께 저장하는 `Cache-Control`을 지정합니다.
+
+```java
+PresignedUpload upload = fileStorageService.createDirectUpload(
+    "videos", request.fileName(), request.contentType(), request.size(), Duration.ofMinutes(10),
+    "private, no-store");
+```
+
+- 이 값은 크기, 타입과 마찬가지로 서명에 포함됩니다. 티켓의 `headers`에 `cache-control`이 들어가며, 클라이언트는 이 값을 그대로 전송해야 합니다. 헤더를 빼거나 다른 값을 보낸 업로드는 저장소가 상태 403으로 거부합니다.
+- 버킷은 이후 객체를 읽는 모든 요청에 이 `Cache-Control`로 응답합니다. 서명된 링크로 읽을 때도 같고, 버킷 앞의 CDN도 이 헤더를 그대로 전달합니다. CDN에서 헤더를 추가할 수 없어 객체에 헤더를 지정해야 할 때 사용하세요.
+- `null`이나 빈 값을 전달하면 이 인자가 없는 호출과 같이 헤더에 서명하지 않습니다. 제어 문자가 포함된 값은 `IllegalArgumentException`을 발생시킵니다.
+- `store`는 `Cache-Control`을 지정하지 않습니다.
+
 ## 실행 중 설정 변경
 
 저장소는 `StorageConfigurationSource`에서 설정을 읽습니다. 기본 구현은 속성 값을 반환합니다. 관리자가 수정하는 테이블처럼 다른 위치에 설정을 보관하려면 빈을 직접 선언하세요.

@@ -242,6 +242,7 @@ class S3ConfigurationRebuildTest {
                 () -> service.getPublicUrl("a"),
                 () -> service.getDownloadUrl("a", Duration.ofMinutes(5), "a.txt"),
                 () -> service.createDirectUpload("d", "a.bin", "application/zip", 10, Duration.ofMinutes(5)),
+                () -> service.createDirectUpload("d", "a.bin", "application/zip", 10, Duration.ofMinutes(5), "no-store"),
                 () -> service.describe("a"),
                 () -> service.describe("a", false),
                 () -> service.getThumbnail("a", 10, 10),
