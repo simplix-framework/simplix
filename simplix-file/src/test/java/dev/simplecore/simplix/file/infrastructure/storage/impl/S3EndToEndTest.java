@@ -12,6 +12,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.core.io.Resource;
 import org.springframework.util.unit.DataSize;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.AbortMultipartUploadRequest;
@@ -22,11 +23,14 @@ import software.amazon.awssdk.services.s3.model.ListObjectsV2Request;
 import software.amazon.awssdk.services.s3.model.NoSuchBucketException;
 
 import java.io.ByteArrayInputStream;
+import java.io.InputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.security.MessageDigest;
 import java.time.Duration;
+import java.util.HexFormat;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -206,6 +210,45 @@ class S3EndToEndTest {
             assertThat(response.headers().firstValue("content-disposition")).hasValueSatisfying(value ->
                 assertThat(value).startsWith("attachment;")
                     .contains("filename*=UTF-8''%EC%8A%A4%ED%85%8C%EC%9D%B4%EC%A7%80%20%22v1%22.txt"));
+        }
+
+        @Test
+        @DisplayName("Should retrieve an object as a stream and read a range from where a skip ended")
+        void shouldRetrieveAsStreamAndReadRange() throws Exception {
+            long size = 6L * MB + 11;
+            StoredFileInfo stored = service.store(new GeneratedBytes(size), "clip.mp4", "video/mp4", "e2e");
+
+            Resource resource = service.retrieve(stored.storedPath());
+
+            assertThat(resource.contentLength()).isEqualTo(size);
+            assertThat(resource.lastModified()).isPositive();
+            try (InputStream whole = resource.getInputStream()) {
+                MessageDigest digest = MessageDigest.getInstance("SHA-256");
+                byte[] buffer = new byte[64 * 1024];
+                int read;
+                while ((read = whole.read(buffer)) != -1) {
+                    digest.update(buffer, 0, read);
+                }
+                assertThat(HexFormat.of().formatHex(digest.digest())).isEqualTo(stored.checksum());
+            }
+
+            long start = 5L * MB + 3;
+            try (InputStream ranged = resource.getInputStream()) {
+                assertThat(ranged.skip(start)).isEqualTo(start);
+                byte[] head = ranged.readNBytes(1024);
+                for (int i = 0; i < head.length; i++) {
+                    assertThat(head[i]).as("byte %d", start + i).isEqualTo(GeneratedBytes.byteAt(start + i));
+                }
+            }
+            try (InputStream tail = resource.getInputStream()) {
+                tail.skip(size - 5);
+                byte[] last = tail.readAllBytes();
+                assertThat(last).hasSize(5);
+                assertThat(last[4]).isEqualTo(GeneratedBytes.byteAt(size - 1));
+            }
+
+            // The service still works after a response was aborted before its end.
+            assertThat(service.exists(stored.storedPath())).isTrue();
         }
 
         private HttpResponse<String> put(PresignedUpload ticket, byte[] body) throws Exception {
