@@ -82,7 +82,7 @@ Uploads, thumbnails and the calls of [Working with stored files](./working-with-
 |---|---|---|
 | `getPublicUrl` | `public-url-prefix` and the stored path | with `s3.public-url-prefix`: the prefix and the path; without it: a signed link valid for `presigned-url-expiration` minutes, 60 by default |
 | `getDownloadUrl` | the public URL | a signed link with the lifetime and the download file name you pass |
-| `store` | writes a file | streams to the bucket; a stream longer than `multipart-part-size` goes as a multipart upload |
+| `store` | writes a file; a `Cache-Control` is ignored | streams to the bucket; a stream longer than `multipart-part-size` goes as a multipart upload. A `Cache-Control` is stored with the object |
 | `retrieve` | opens the file | reads the metadata of the object and streams its bytes as they are read; see [Working with stored files](./working-with-stored-files.md) |
 | thumbnails | in the cache folder | in the bucket, under `thumbnail.s3-prefix` |
 | direct upload | not supported | supported |
@@ -119,10 +119,19 @@ public SimpliXApiResponse<Void> confirm(@RequestBody @Valid UploadConfirmRequest
 
 1. The client asks the application for a ticket with the name, the type and the size of the file.
 2. The application answers with a `PresignedUpload`: the `storedPath` the file will have, the `url`, the HTTP `method`, the `headers` to send and `expiresAt`.
-3. The client sends the file to the `url` with that method and those headers. The size and the type are part of the signature, so another file is refused by the store.
+3. The client sends the file to the `url` with that method and those headers. The size and the type are part of the signature, so another file is refused by the store. `headers` also holds `if-none-match: *`, which makes the ticket create the object only once.
 4. The client reports back, and the application reads the object with `describe` before it creates the record: only then is it certain that the upload happened.
 
 One request carries at most 5 GB. A direct upload skips `FileProcessingService`, so nothing is validated, resized or converted: check the type and the size when the ticket is requested, and again from `describe`. Call `supportsDirectUpload()` first in code that also runs on the local store.
+
+### One upload per ticket
+
+Every ticket signs the header `If-None-Match: *` and lists it in `headers` as `if-none-match`.
+
+- The store creates the object only while none exists at the `storedPath`. A second request to the same `url` is answered with status 412 and the stored object stays as it is, so a ticket cannot replace a file the application has already read with `describe`.
+- A request without the header fails the signature and is answered with status 403.
+- The store checks only whether the object exists, not whether the ticket was used. After the application deletes the object, the same ticket creates it again until `expiresAt`. Keep the lifetime of a ticket short.
+- A browser sends the header only when the CORS rule of the bucket allows it. Where the rule lists the allowed request headers, add `if-none-match` beside `content-type` and `cache-control`.
 
 ### Fix the Cache-Control of the object
 
@@ -137,7 +146,7 @@ PresignedUpload upload = fileStorageService.createDirectUpload(
 - The value is signed like the size and the type. `headers` of the ticket then holds `cache-control`, and the client has to send it unchanged: the store refuses an upload that leaves the header out or sends another value, with status 403.
 - The bucket answers every later read of the object with that `Cache-Control`, through a signed link as well, and a CDN in front of the bucket passes it on. Use it where the header has to come from the object because the CDN cannot add one.
 - `null` or a blank value signs no such header, as the call without the argument does. A value with a control character throws `IllegalArgumentException`.
-- `store` sets no `Cache-Control`.
+- `store` takes the same value as its fifth argument, and `FileProcessingRequest.builder(file).cacheControl(...)` passes it on for an upload that goes through the application. See [Uploading files](./uploading-files.md).
 
 ## Change the settings while the application runs
 

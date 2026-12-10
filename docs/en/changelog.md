@@ -35,8 +35,28 @@ The notable changes of SimpliX. An entry that links a GitHub commit shows the ch
 - **Cache-Control of a directly uploaded object (simplix-file)**
   - `FileStorageService.createDirectUpload(directory, originalName, mimeType, contentLength, validFor, cacheControl)` signs the `Cache-Control` into the ticket; the client sends it as `cache-control` from `PresignedUpload.headers()`, and the bucket stores it with the object and returns it on every read
   - An upload without the header, or with another value, is refused by the store. `null` or a blank value signs no such header, and the call without the argument behaves as before
+  - The default of the six-argument method issues the ticket of the five-argument method for a `null` or blank value, so a `FileStorageService` of your own that overrides the five-argument method answers both; any other value throws `UNSUPPORTED_OPERATION`
+
+- **Cache-Control of a file stored through the application (simplix-file)**
+  - `FileProcessingRequest.builder(file).cacheControl("private, no-store")` names the `Cache-Control` of an upload, and `FileStorageService.store(inputStream, originalName, mimeType, directory, cacheControl)` takes it for a stream
+  - The S3 store keeps the value with the object, for a single request and a multipart upload alike, and the bucket returns it on every read. A value with a control character throws `IllegalArgumentException`; `null` or a blank value stores none
+  - The local store ignores the value. The record `FileProcessingRequest` has an eighth component, and its seven-argument constructor still builds a request without a `Cache-Control`
 
 #### Fixes
+- **A file name cannot change the stored path (simplix-file)**
+  - The stored name took everything after the last dot of the original name as its extension, so a name such as `a.mp4/../../../../x` put `/` and `..` into the stored path: the local store wrote outside the dated folder, and the S3 key held `..` segments
+  - The extension is kept only when it is 1 to 16 ASCII letters and digits. A name with any other extension is stored under the random identifier alone, and `StoredFileInfo.extension()` is empty for it. `StoredFileInfo.extractExtension` returns what it did
+  - The local store refuses every path that leads outside its base folder with `INVALID_PATH`, now also in `store` and for a thumbnail path, and no longer deletes a thumbnail outside the cache folder
+
+- **CloudFront cookies are not signed for a path with dot segments (simplix-file)**
+  - `CloudFrontCookieSigner.supports` compared only the start of the path, and `sign` accepted `.` and `..`, so `videos/../static/a` counted as a signed path and received cookies
+  - `supports` returns `false` and `sign` throws `IllegalArgumentException` for a path with an empty, `.` or `..` segment
+
+- **A direct upload ticket creates its object only once (simplix-file)**
+  - A presigned PUT could be sent again until it expired and replaced the object the application had already checked. `createDirectUpload` now signs `If-None-Match: *` and returns it in `PresignedUpload.headers()` as `if-none-match`; the store answers a second PUT with status 412, and a PUT without the header with status 403
+  - After the object is deleted, the same ticket creates it again until it expires
+  - Upgrading: a client that sends the headers of the ticket as they are needs no change. Where the CORS rule of the bucket lists the allowed request headers, add `if-none-match`
+
 - **An image is stored in the directory the request names (simplix-file)**
   - `DefaultFileProcessingService` stored every processed image under `images`, whatever directory the request named. The directory of the request is now used for images as for other files, for the converted, the resized and the unchanged image alike
   - Upgrading: an image uploaded with `FileProcessingRequest.of(file, "documents")` is now stored under `documents`, not `images`. Stored paths of earlier uploads stay valid. Leave the directory out to keep images under `images`

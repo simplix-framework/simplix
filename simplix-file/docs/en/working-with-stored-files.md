@@ -12,13 +12,13 @@ uploads
     └── 2026/03/01/8d2e7b10-....webp
 ```
 
-A file is stored under its directory, the date and a random name that keeps the extension: `documents/2026/03/01/<uuid>.pdf`. That path is the handle of the file. Keep it in your own table; every other call takes it as its argument. The name the user gave is not part of the path, so two uploads of `report.pdf` never collide and a file name cannot reach the file system.
+A file is stored under its directory, the date and a random name that keeps the extension: `documents/2026/03/01/<uuid>.pdf`. That path is the handle of the file. Keep it in your own table; every other call takes it as its argument. The name the user gave is not part of the path, so two uploads of `report.pdf` never collide and a file name cannot reach the file system. The extension is kept when it is 1 to 16 ASCII letters and digits; a name with any other extension, such as `a.mp4/../x`, is stored under the random name alone.
 
 ## Operations
 
 | Call | Does | Result on the local store |
 |---|---|---|
-| `store(inputStream, originalName, directory)`, `store(..., mimeType, directory)` | stores a stream that did not come from an upload | a `StoredFileInfo` |
+| `store(inputStream, originalName, directory)`, `store(..., mimeType, directory)`, `store(..., mimeType, directory, cacheControl)` | stores a stream that did not come from an upload; the last form names the `Cache-Control` the store returns when the file is read | a `StoredFileInfo`; the `Cache-Control` is ignored |
 | `retrieve(storedPath)` | returns the file as a `Resource` that is read as a stream | the file; a path that does not exist throws `StorageException` with `PATH_NOT_FOUND` at once |
 | `exists(storedPath)` | tells whether the file is there | `true` or `false` |
 | `describe(storedPath)`, `describe(storedPath, false)` | returns a `StoredObjectInfo`: `storedPath`, `size`, `contentType`, `lastModified` and, unless the second argument is false, the `checksum` | size 15, type `application/pdf`, a SHA-256 checksum |
@@ -107,7 +107,7 @@ public SimpliXApiResponse<String> videoAccess(@PathVariable String id, HttpServl
 
 | Member | Holds |
 |---|---|
-| `supports(storedPath)` | whether the path lies under one of `signed-prefixes`; `videos` matches `videos/2026/a.mp4` and not `videosx/a.mp4` |
+| `supports(storedPath)` | whether the path lies under one of `signed-prefixes`; `videos` matches `videos/2026/a.mp4` and not `videosx/a.mp4`. A path with an empty, `.` or `..` segment, such as `videos/../static/a`, is never supported |
 | `sign(storedPath, expiresAt)` | a `SignedCookies` for `https://<domain>/<storedPath>` |
 | `SignedCookies.url()` | the path of the file on the distribution, `/<storedPath>` |
 | `SignedCookies.cookies()` | the cookie names and values in the order to send them: `CloudFront-Expires`, `CloudFront-Signature`, `CloudFront-Key-Pair-Id` |
@@ -115,7 +115,7 @@ public SimpliXApiResponse<String> videoAccess(@PathVariable String id, HttpServl
 
 - The cookies carry a canned policy, which names one URL. CloudFront builds the policy again from the URL of each request, so the cookies of one file do not open another.
 - The signer returns names and values only. Set `Path`, `Secure`, `HttpOnly`, `SameSite` and `Domain` where you write the response. A cookie reaches CloudFront only when the page and the distribution share the domain the cookie is set for.
-- The stored path is written into the URL as it is. `sign` throws `IllegalArgumentException` for a path that is empty, starts with a slash or holds a character a URL path does not carry unchanged, such as a space, `?`, `%` or a character outside ASCII. Stored paths the module generates always pass.
+- The stored path is written into the URL as it is. `sign` throws `IllegalArgumentException` for a path that is empty, starts with a slash or holds a character a URL path does not carry unchanged, such as a space, `?`, `%` or a character outside ASCII, or has an empty, `.` or `..` segment. Stored paths the module generates always pass.
 - The private key is read when the application starts and is never written to a log. A value that is not an RSA private key in PKCS#8 or PKCS#1 PEM stops the start with a message that names `simplix.file.cloudfront.private-key` and not the key.
 - The signature is RSA with SHA-1, the default CloudFront verifies. The module needs no CloudFront library of the AWS SDK.
 
@@ -134,7 +134,7 @@ The module does not know which records refer to a file and never deletes on its 
 
 ## Paths that leave the store
 
-A stored path that points outside the base folder is refused: `retrieve("../../etc/passwd")` throws `StorageException` with the code `INVALID_PATH`.
+The local store resolves every path against the base folder and refuses one that points outside it. `retrieve("../../etc/passwd")`, `describe` and `getThumbnail` throw `StorageException` with the code `INVALID_PATH`, and so does `store` for a directory that leads outside. `exists` and `delete` answer `false` and touch nothing.
 
 | Code of `StorageException` | Meaning |
 |---|---|
