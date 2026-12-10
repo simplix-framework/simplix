@@ -42,6 +42,29 @@ public interface FileStorageService {
     StoredFileInfo store(InputStream inputStream, String originalName, String mimeType, String directory);
 
     /**
+     * Store a file together with the {@code Cache-Control} the storage returns on every read of it.
+     * <p>
+     * S3 compatible storage stores the value with the object, so the bucket, a signed link and a
+     * CDN in front of the bucket all answer with it. Local storage keeps no such value and stores
+     * the file as the method without this parameter does.
+     *
+     * @param inputStream  file content stream
+     * @param originalName original filename
+     * @param mimeType     MIME type of the file
+     * @param directory    target directory path
+     * @param cacheControl {@code Cache-Control} value stored with the file; null or blank stores none
+     * @return stored file information
+     * @throws IllegalArgumentException when the storage keeps the value and it holds a control character
+     * @implSpec The default implementation ignores {@code cacheControl} and calls
+     * {@link #store(InputStream, String, String, String)}.
+     */
+    default StoredFileInfo store(
+        InputStream inputStream, String originalName, String mimeType, String directory, String cacheControl
+    ) {
+        return store(inputStream, originalName, mimeType, directory);
+    }
+
+    /**
      * Retrieve a file from storage.
      *
      * @param storedPath full stored path (relative to base)
@@ -127,6 +150,43 @@ public interface FileStorageService {
         throw new StorageException(
             StorageException.StorageErrorCode.UNSUPPORTED_OPERATION,
             "Direct upload is not supported by " + getClass().getSimpleName()
+        );
+    }
+
+    /**
+     * Create a direct upload ticket that also fixes the {@code Cache-Control} of the object.
+     * <p>
+     * The value becomes a header the ticket signs: the client has to send it as given in
+     * {@link PresignedUpload#headers()}, and the backend stores it with the object and returns it
+     * on every later read of the object. Use it where the header has to come from the object
+     * itself, such as {@code private, no-store} for a file a CDN must not keep.
+     *
+     * @param directory     target directory path (e.g., "releases"), or null for the date path alone
+     * @param originalName  original filename for extension extraction
+     * @param mimeType      content type the client must send, {@code application/octet-stream} when null
+     * @param contentLength exact number of bytes the client will send
+     * @param validFor      how long the ticket works, at most seven days
+     * @param cacheControl  {@code Cache-Control} value stored with the object; null or blank signs no
+     *                      such header, as the method without this parameter does
+     * @return the ticket
+     * @throws StorageException with {@code UNSUPPORTED_OPERATION} when the implementation does not
+     *                          support direct upload or cannot fix a {@code Cache-Control}, with
+     *                          {@code NOT_CONFIGURED} when the settings are incomplete
+     * @implSpec The default implementation calls the method without {@code cacheControl} when the
+     * value is null or blank, and throws {@code UNSUPPORTED_OPERATION} for any other value. An
+     * implementation that issues tickets without a {@code Cache-Control} overrides that method
+     * alone; one that can fix the header overrides both.
+     */
+    default PresignedUpload createDirectUpload(
+        String directory, String originalName, String mimeType, long contentLength, Duration validFor,
+        String cacheControl
+    ) {
+        if (cacheControl == null || cacheControl.isBlank()) {
+            return createDirectUpload(directory, originalName, mimeType, contentLength, validFor);
+        }
+        throw new StorageException(
+            StorageException.StorageErrorCode.UNSUPPORTED_OPERATION,
+            "A Cache-Control on a direct upload is not supported by " + getClass().getSimpleName()
         );
     }
 

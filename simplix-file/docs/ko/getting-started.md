@@ -37,7 +37,7 @@ public class LibraryFileController {
 
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public SimpliXApiResponse<Map<String, Object>> upload(@RequestParam("file") MultipartFile file) {
-        ProcessedFileResult result = fileProcessingService.processAndStore(FileProcessingRequest.of(file, "documents"));
+        ProcessedFileResult result = fileProcessingService.processAndStore(FileProcessingRequest.builder(file).build());
         return SimpliXApiResponse.success(Map.of(
             "path", result.getStoredPath(),
             "url", fileStorageService.getPublicUrl(result.getStoredPath()),
@@ -64,7 +64,7 @@ public class LibraryFileController {
 }
 ```
 
-[CRUD API 만들기](../../../docs/ko/building-a-crud-api.md)의 애플리케이션은 컨트롤러를 `/api` 아래에서 제공하므로 이 엔드포인트의 경로는 `/api/files`입니다. `processAndStore`는 파일을 검증하고 저장합니다. 이미지는 요청에 지정한 디렉터리와 관계없이 `images` 아래에 저장됩니다.
+[CRUD API 만들기](../../../docs/ko/building-a-crud-api.md)의 애플리케이션은 컨트롤러를 `/api` 아래에서 제공하므로 이 엔드포인트의 경로는 `/api/files`입니다. `processAndStore`는 파일을 검증하고 저장합니다. 이 요청은 디렉터리를 지정하지 않으므로 MIME 타입으로 디렉터리를 정하며, 이미지는 `images` 아래에 저장됩니다.
 
 ## 3단계. 실행 확인
 

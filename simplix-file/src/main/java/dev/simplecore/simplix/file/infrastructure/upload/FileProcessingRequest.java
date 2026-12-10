@@ -12,12 +12,17 @@ import java.util.Set;
  * This is a domain-agnostic request that does not include entity information.
  *
  * @param file                   the file to process
- * @param directory              target storage directory (e.g., "images", "files")
+ * @param directory              target storage directory; null leaves the choice to
+ *                               {@link FileDirectoryResolver}, which decides from the MIME type
+ *                               of the content that is stored
  * @param maxFileSize            optional max file size override
  * @param allowedMimeTypes       optional allowed MIME types override
  * @param maxWidth               optional max image width (for images)
  * @param maxHeight              optional max image height (for images)
  * @param enableWebpOptimization override WebP optimization setting (null = use default)
+ * @param cacheControl           {@code Cache-Control} stored with the file; null stores none.
+ *                               S3 compatible storage keeps it with the object and returns it on
+ *                               every read; local storage ignores it
  */
 public record FileProcessingRequest(
     MultipartFile file,
@@ -26,14 +31,30 @@ public record FileProcessingRequest(
     Set<String> allowedMimeTypes,
     Integer maxWidth,
     Integer maxHeight,
-    Boolean enableWebpOptimization
+    Boolean enableWebpOptimization,
+    String cacheControl
 ) {
+
+    /**
+     * Create a request that names no {@code Cache-Control}.
+     */
+    public FileProcessingRequest(
+        MultipartFile file,
+        String directory,
+        DataSize maxFileSize,
+        Set<String> allowedMimeTypes,
+        Integer maxWidth,
+        Integer maxHeight,
+        Boolean enableWebpOptimization
+    ) {
+        this(file, directory, maxFileSize, allowedMimeTypes, maxWidth, maxHeight, enableWebpOptimization, null);
+    }
 
     /**
      * Create a simple request with just file and directory.
      *
      * @param file      the file to process
-     * @param directory target storage directory
+     * @param directory target storage directory; null to let the MIME type decide
      * @return new processing request
      */
     public static FileProcessingRequest of(MultipartFile file, String directory) {
@@ -42,6 +63,9 @@ public record FileProcessingRequest(
 
     /**
      * Create a request for image processing with custom dimensions.
+     * <p>
+     * The request names no directory, so the MIME type decides it ({@code images} under the
+     * built-in rules).
      *
      * @param file      the image file to process
      * @param maxWidth  maximum width
@@ -49,7 +73,7 @@ public record FileProcessingRequest(
      * @return new processing request configured for images
      */
     public static FileProcessingRequest forImage(MultipartFile file, Integer maxWidth, Integer maxHeight) {
-        return new FileProcessingRequest(file, "images", null, null, maxWidth, maxHeight, null);
+        return new FileProcessingRequest(file, null, null, null, maxWidth, maxHeight, null);
     }
 
     /**
@@ -77,17 +101,22 @@ public record FileProcessingRequest(
      */
     public static class Builder {
         private final MultipartFile file;
-        private String directory = "files";
+        private String directory;
         private DataSize maxFileSize;
         private Set<String> allowedMimeTypes;
         private Integer maxWidth;
         private Integer maxHeight;
         private Boolean enableWebpOptimization;
+        private String cacheControl;
 
         private Builder(MultipartFile file) {
             this.file = file;
         }
 
+        /**
+         * Names the storage directory. Left unset, the MIME type of the stored content
+         * decides it.
+         */
         public Builder directory(String directory) {
             this.directory = directory;
             return this;
@@ -118,10 +147,19 @@ public record FileProcessingRequest(
             return this;
         }
 
+        /**
+         * Names the {@code Cache-Control} stored with the file. Left unset, none is stored.
+         * Local storage ignores it.
+         */
+        public Builder cacheControl(String cacheControl) {
+            this.cacheControl = cacheControl;
+            return this;
+        }
+
         public FileProcessingRequest build() {
             return new FileProcessingRequest(
                 file, directory, maxFileSize, allowedMimeTypes,
-                maxWidth, maxHeight, enableWebpOptimization
+                maxWidth, maxHeight, enableWebpOptimization, cacheControl
             );
         }
     }

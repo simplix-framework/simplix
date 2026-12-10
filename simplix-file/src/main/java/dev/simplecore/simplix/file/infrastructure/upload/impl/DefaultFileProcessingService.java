@@ -11,6 +11,7 @@ import dev.simplecore.simplix.file.infrastructure.image.ImageProcessingService;
 import dev.simplecore.simplix.file.infrastructure.image.ProcessedImage;
 import dev.simplecore.simplix.file.infrastructure.storage.FileStorageService;
 import dev.simplecore.simplix.file.infrastructure.storage.StoredFileInfo;
+import dev.simplecore.simplix.file.infrastructure.upload.FileDirectoryResolver;
 import dev.simplecore.simplix.file.infrastructure.upload.FileProcessingRequest;
 import dev.simplecore.simplix.file.infrastructure.upload.FileProcessingService;
 import dev.simplecore.simplix.file.infrastructure.upload.ProcessedFileResult;
@@ -21,6 +22,7 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 
 /**
  * Default implementation of FileProcessingService.
@@ -42,6 +44,7 @@ public class DefaultFileProcessingService implements FileProcessingService {
     private final FileValidator fileValidator;
     private final FileProperties fileProperties;
     private final ImageProperties imageProperties;
+    private final FileDirectoryResolver directoryResolver;
 
     @Override
     public ProcessedFileResult processAndStore(FileProcessingRequest request) {
@@ -57,14 +60,13 @@ public class DefaultFileProcessingService implements FileProcessingService {
         if (category == FileCategory.IMAGE && imageProcessingService.isSupported(file.getContentType())) {
             return processImage(request);
         } else {
-            return processGenericFile(file, request.directory(), category);
+            return processGenericFile(file, request.directory(), request.cacheControl(), category);
         }
     }
 
     @Override
     public ProcessedFileResult processAndStoreImage(MultipartFile file, Integer maxWidth, Integer maxHeight) {
         FileProcessingRequest request = FileProcessingRequest.builder(file)
-            .directory("images")
             .maxWidth(maxWidth)
             .maxHeight(maxHeight)
             .build();
@@ -74,7 +76,7 @@ public class DefaultFileProcessingService implements FileProcessingService {
     @Override
     public ProcessedFileResult processAndStoreGenericFile(MultipartFile file, String directory) {
         FileCategory category = determineCategory(file);
-        return processGenericFile(file, directory, category);
+        return processGenericFile(file, directory, null, category);
     }
 
     @Override
@@ -155,11 +157,12 @@ public class DefaultFileProcessingService implements FileProcessingService {
                 );
 
                 String webpFilename = changeExtensionToWebp(file.getOriginalFilename());
-                storedInfo = storageService.store(
+                storedInfo = store(
                     new ByteArrayInputStream(optimized.data()),
                     webpFilename,
                     optimized.mimeType(),
-                    "images"
+                    directoryFor(request.directory(), optimized.mimeType()),
+                    request.cacheControl()
                 );
                 finalWidth = optimized.width();
                 finalHeight = optimized.height();
@@ -178,11 +181,12 @@ public class DefaultFileProcessingService implements FileProcessingService {
                     file.getInputStream(), maxWidth, maxHeight
                 );
 
-                storedInfo = storageService.store(
+                storedInfo = store(
                     new ByteArrayInputStream(resized.data()),
                     file.getOriginalFilename(),
                     resized.mimeType(),
-                    "images"
+                    directoryFor(request.directory(), resized.mimeType()),
+                    request.cacheControl()
                 );
                 finalWidth = resized.width();
                 finalHeight = resized.height();
@@ -192,7 +196,7 @@ public class DefaultFileProcessingService implements FileProcessingService {
                     file.getOriginalFilename(), metadata.width(), metadata.height(), finalWidth, finalHeight);
             } else {
                 // Store as-is
-                storedInfo = storeMultipartFile(file, "images");
+                storedInfo = storeMultipartFile(file, request.directory(), request.cacheControl());
                 log.info("Stored image: {} ({}x{})", file.getOriginalFilename(), finalWidth, finalHeight);
             }
 
@@ -215,8 +219,9 @@ public class DefaultFileProcessingService implements FileProcessingService {
         }
     }
 
-    private ProcessedFileResult processGenericFile(MultipartFile file, String directory, FileCategory category) {
-        StoredFileInfo storedInfo = storeMultipartFile(file, directory);
+    private ProcessedFileResult processGenericFile(MultipartFile file, String directory, String cacheControl,
+                                                   FileCategory category) {
+        StoredFileInfo storedInfo = storeMultipartFile(file, directory, cacheControl);
         log.info("Stored file: {} -> {} ({})", storedInfo.originalName(), storedInfo.storedPath(), category);
 
         return new ProcessedFileResult(
@@ -230,13 +235,32 @@ public class DefaultFileProcessingService implements FileProcessingService {
         );
     }
 
-    private StoredFileInfo storeMultipartFile(MultipartFile file, String directory) {
+    /**
+     * The directory the caller named, or the one the MIME type of the stored content decides.
+     */
+    private String directoryFor(String requested, String storedMimeType) {
+        return requested != null ? requested : directoryResolver.resolve(storedMimeType);
+    }
+
+    /**
+     * Store the content, with the {@code Cache-Control} when the request names one. A request
+     * without one makes the storage call it made before the value existed.
+     */
+    private StoredFileInfo store(InputStream content, String originalName, String mimeType, String directory,
+                                 String cacheControl) {
+        return cacheControl == null
+            ? storageService.store(content, originalName, mimeType, directory)
+            : storageService.store(content, originalName, mimeType, directory, cacheControl);
+    }
+
+    private StoredFileInfo storeMultipartFile(MultipartFile file, String directory, String cacheControl) {
         try {
-            return storageService.store(
+            return store(
                 file.getInputStream(),
                 file.getOriginalFilename(),
                 file.getContentType(),
-                directory
+                directoryFor(directory, file.getContentType()),
+                cacheControl
             );
         } catch (IOException e) {
             throw new FileUploadException(

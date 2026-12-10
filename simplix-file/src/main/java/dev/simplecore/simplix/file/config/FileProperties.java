@@ -7,6 +7,9 @@ import org.springframework.util.unit.DataSize;
 import org.springframework.validation.annotation.Validated;
 
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -23,6 +26,9 @@ import java.util.Set;
  *       - application/pdf
  *     max-files-per-request: 10
  *     checksum-algorithm: SHA-256
+ *     directories:
+ *       documents:
+ *         - application/pdf
  *     thumbnail:
  *       cache-path: ./uploads/.thumbnails
  *       cache-enabled: true
@@ -85,6 +91,15 @@ public class FileProperties {
      * Enable virus scanning (requires external service)
      */
     private boolean virusScanEnabled = false;
+
+    /**
+     * Storage directory rules: directory name to the MIME values stored in it. A value is an
+     * exact type ({@code application/pdf}) or a range ({@code image/*}). The built-in rules are
+     * {@code images: [image/*]} and {@code videos: [video/*]}; an entry of the same name
+     * replaces the built-in one. Read by
+     * {@link dev.simplecore.simplix.file.infrastructure.upload.FileDirectoryResolver}.
+     */
+    private Map<String, List<String>> directories = new LinkedHashMap<>();
 
     /**
      * Thumbnail configuration

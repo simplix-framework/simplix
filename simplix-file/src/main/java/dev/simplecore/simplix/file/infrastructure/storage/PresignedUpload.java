@@ -9,7 +9,9 @@ import java.util.Map;
  * The client issues one HTTP request with {@link #method()} to {@link #url()} and sends exactly the
  * headers in {@link #headers()} together with the file as the body. The backend refuses a body whose
  * length or content type differs from the ones the ticket was created for, so the ticket cannot be
- * used to store a different file than the one the server approved.
+ * used to store a different file than the one the server approved. S3 compatible storage also
+ * refuses the request while an object exists at {@link #storedPath()}, so the ticket cannot replace
+ * a file that was uploaded with it.
  *
  * @param storedPath path the object will have once the upload finishes, in the same form
  *                   {@link StoredFileInfo#storedPath()} has after {@code store}

@@ -35,6 +35,13 @@ import java.util.HexFormat;
  * Local filesystem implementation of FileStorageService.
  * <p>
  * Stores files in a configurable base directory with date-based subdirectories.
+ * <p>
+ * Every path is resolved against the base directory (a thumbnail against the thumbnail cache
+ * directory) and refused when it leads outside, whether it was built for a new file or handed in
+ * as a stored path.
+ * <p>
+ * A file on disk carries no response headers, so the {@code Cache-Control} given to
+ * {@code store} is ignored.
  */
 @Service
 @ConditionalOnProperty(name = "simplix.file.storage.provider", havingValue = "local", matchIfMissing = true)
@@ -93,7 +100,7 @@ public class LocalFileStorageService implements FileStorageService {
             String storedName = key.storedName();
             String storedPath = key.storedPath();
 
-            Path targetPath = basePath.resolve(storedPath);
+            Path targetPath = resolveInside(basePath, storedPath, storedPath);
             Files.createDirectories(targetPath.getParent());
 
             // Stream the upload to disk and hash it on the way, so memory holds one copy buffer
@@ -131,15 +138,7 @@ public class LocalFileStorageService implements FileStorageService {
     @Override
     public Resource retrieve(String storedPath) {
         try {
-            Path filePath = basePath.resolve(storedPath).normalize();
-
-            // Security check: ensure path is within base directory
-            if (!filePath.startsWith(basePath)) {
-                throw new StorageException(
-                    StorageException.StorageErrorCode.INVALID_PATH,
-                    "Invalid storage path: " + storedPath
-                );
-            }
+            Path filePath = resolveInside(basePath, storedPath, storedPath);
 
             Resource resource = new UrlResource(filePath.toUri());
             if (resource.exists() && resource.isReadable()) {
@@ -208,7 +207,11 @@ public class LocalFileStorageService implements FileStorageService {
                     .filter(Files::isDirectory)
                     .filter(dir -> dir.getFileName().toString().matches("\\d+x\\d+"))
                     .forEach(sizeDir -> {
-                        Path thumbFile = sizeDir.resolve(storedPath);
+                        Path thumbFile = sizeDir.resolve(storedPath).normalize();
+                        if (!thumbFile.startsWith(sizeDir)) {
+                            log.warn("Attempted to delete thumbnail outside its cache directory: {}", storedPath);
+                            return;
+                        }
                         try {
                             if (Files.deleteIfExists(thumbFile)) {
                                 log.debug("Deleted thumbnail: {}", thumbFile);
@@ -231,13 +234,7 @@ public class LocalFileStorageService implements FileStorageService {
 
     @Override
     public StoredObjectInfo describe(String storedPath, boolean withChecksum) {
-        Path filePath = basePath.resolve(storedPath).normalize();
-        if (!filePath.startsWith(basePath)) {
-            throw new StorageException(
-                StorageException.StorageErrorCode.INVALID_PATH,
-                "Invalid storage path: " + storedPath
-            );
-        }
+        Path filePath = resolveInside(basePath, storedPath, storedPath);
 
         try {
             BasicFileAttributes attributes = Files.readAttributes(filePath, BasicFileAttributes.class);
@@ -299,7 +296,7 @@ public class LocalFileStorageService implements FileStorageService {
     public Resource getThumbnail(String storedPath, int width, int height) {
         // Check cache first
         String thumbnailKey = buildThumbnailKey(storedPath, width, height);
-        Path cachedPath = thumbnailPath.resolve(thumbnailKey);
+        Path cachedPath = resolveInside(thumbnailPath, thumbnailKey, storedPath);
 
         if (fileProperties.getThumbnail().isCacheEnabled() && Files.exists(cachedPath)) {
             try {
@@ -346,6 +343,23 @@ public class LocalFileStorageService implements FileStorageService {
 
     private String buildThumbnailKey(String storedPath, int width, int height) {
         return width + "x" + height + "/" + storedPath;
+    }
+
+    /**
+     * Resolve a relative path against a root directory and refuse one that leads outside it.
+     *
+     * @param storedPath the stored path the caller works on, named in the refusal
+     * @throws StorageException with {@code INVALID_PATH} when the resolved path is outside the root
+     */
+    private static Path resolveInside(Path root, String relativePath, String storedPath) {
+        Path resolved = root.resolve(relativePath).normalize();
+        if (!resolved.startsWith(root)) {
+            throw new StorageException(
+                StorageException.StorageErrorCode.INVALID_PATH,
+                "Invalid storage path: " + storedPath
+            );
+        }
+        return resolved;
     }
 
     /**

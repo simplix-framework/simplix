@@ -82,8 +82,8 @@ simplix:
 |---|---|---|
 | `getPublicUrl` | `public-url-prefix`와 저장 경로 | `s3.public-url-prefix`가 있으면 접두어와 경로. 없으면 `presigned-url-expiration`분(기본 60분) 동안 유효한 서명된 링크 |
 | `getDownloadUrl` | 공개 URL | 전달한 유효 시간과 내려받기 파일 이름이 적용된 서명된 링크 |
-| `store` | 파일을 기록합니다 | 버킷으로 스트리밍합니다. `multipart-part-size`보다 긴 스트림은 멀티파트 업로드로 전송합니다 |
-| `retrieve` | 파일을 엽니다 | 객체 전체를 메모리로 읽습니다 |
+| `store` | 파일을 기록합니다. `Cache-Control`은 무시합니다 | 버킷으로 스트리밍합니다. `multipart-part-size`보다 긴 스트림은 멀티파트 업로드로 전송합니다. `Cache-Control`은 객체와 함께 저장합니다 |
+| `retrieve` | 파일을 엽니다 | 객체의 메타데이터를 읽고, 바이트는 스트림을 읽는 만큼 전송합니다. [저장된 파일 다루기](./working-with-stored-files.md) 참고 |
 | 썸네일 | 캐시 폴더 | 버킷의 `thumbnail.s3-prefix` 아래 |
 | 직접 업로드 | 지원하지 않음 | 지원 |
 
@@ -97,7 +97,7 @@ String url = fileStorageService.getDownloadUrl(
 );
 ```
 
-브라우저가 버킷에서 원본 이름으로 직접 내려받으며, 바이트가 애플리케이션을 거치지 않습니다. 큰 파일에는 `retrieve` 대신 이 방식을 사용하세요. 링크의 유효 시간은 7일을 넘을 수 없습니다. `s3.public-url-prefix`를 지정하면 버킷이 공개 상태이거나 CDN 뒤에 있는 것으로 간주해, URL 메서드가 서명 없이 접두어를 추가한 경로를 반환합니다.
+브라우저가 버킷에서 원본 이름으로 직접 내려받으며, 바이트가 애플리케이션을 거치지 않습니다. `retrieve`는 파일 크기와 관계없이 전체를 메모리에 읽지 않고 전송하지만, 바이트가 애플리케이션을 거칩니다. 브라우저가 버킷에서 직접 읽어도 되는 파일에는 링크를 사용하세요. 링크의 유효 시간은 7일을 넘을 수 없습니다. `s3.public-url-prefix`를 지정하면 버킷이 공개 상태이거나 CDN 뒤에 있는 것으로 간주해, URL 메서드가 서명 없이 접두어를 추가한 경로를 반환합니다.
 
 ## 브라우저에서 버킷으로 직접 업로드
 
@@ -119,10 +119,34 @@ public SimpliXApiResponse<Void> confirm(@RequestBody @Valid UploadConfirmRequest
 
 1. 클라이언트가 파일의 이름, 타입, 크기를 전달해 애플리케이션에 업로드 티켓을 요청합니다.
 2. 애플리케이션이 `PresignedUpload`를 반환합니다. 파일이 저장될 `storedPath`, `url`, HTTP `method`, 전송할 `headers`, `expiresAt`으로 구성됩니다.
-3. 클라이언트가 해당 메서드와 헤더로 `url`에 파일을 전송합니다. 크기와 타입이 서명에 포함되므로 다른 파일을 보내면 저장소가 거부합니다.
+3. 클라이언트가 해당 메서드와 헤더로 `url`에 파일을 전송합니다. 크기와 타입이 서명에 포함되므로 다른 파일을 보내면 저장소가 거부합니다. `headers`에는 `if-none-match: *`도 들어 있어, 티켓 하나로 객체를 한 번만 생성할 수 있습니다.
 4. 클라이언트가 완료를 알리면, 애플리케이션은 레코드를 생성하기 전에 `describe`로 객체를 조회합니다. 이 조회로 업로드가 실제로 완료되었는지 확인합니다.
 
 요청 한 건으로 전송할 수 있는 크기는 최대 5GB입니다. 직접 업로드는 `FileProcessingService`를 거치지 않으므로 검증, 크기 조정, 변환이 적용되지 않습니다. 타입과 크기는 티켓을 요청할 때 확인하고 `describe` 결과로 다시 확인하세요. 로컬 저장소에서도 실행되는 코드에서는 먼저 `supportsDirectUpload()`를 호출하세요.
+
+### 티켓 하나에 업로드 한 번
+
+모든 티켓은 `If-None-Match: *` 헤더를 서명에 포함하고, `headers`에 `if-none-match`로 반환합니다.
+
+- 저장소는 `storedPath`에 객체가 없을 때만 객체를 생성합니다. 같은 `url`로 보낸 두 번째 요청에는 상태 412로 응답하고 저장된 객체를 변경하지 않습니다. 따라서 애플리케이션이 `describe`로 이미 확인한 파일을 같은 티켓으로 교체할 수 없습니다.
+- 이 헤더를 뺀 요청은 서명 검증에 실패하며, 저장소가 상태 403으로 응답합니다.
+- 저장소는 객체가 있는지만 검사하고 티켓을 사용했는지는 검사하지 않습니다. 애플리케이션이 객체를 삭제하면 같은 티켓으로 `expiresAt`까지 객체를 다시 생성할 수 있습니다. 티켓의 유효 시간을 짧게 지정하세요.
+- 브라우저는 버킷의 CORS 규칙이 허용하는 헤더만 전송합니다. 규칙에 허용할 요청 헤더를 나열했다면 `content-type`, `cache-control`과 함께 `if-none-match`를 추가하세요.
+
+### 객체의 Cache-Control 지정
+
+`createDirectUpload`의 여섯 번째 인자로 버킷이 객체와 함께 저장하는 `Cache-Control`을 지정합니다.
+
+```java
+PresignedUpload upload = fileStorageService.createDirectUpload(
+    "videos", request.fileName(), request.contentType(), request.size(), Duration.ofMinutes(10),
+    "private, no-store");
+```
+
+- 이 값은 크기, 타입과 마찬가지로 서명에 포함됩니다. 티켓의 `headers`에 `cache-control`이 들어가며, 클라이언트는 이 값을 그대로 전송해야 합니다. 헤더를 빼거나 다른 값을 보낸 업로드는 저장소가 상태 403으로 거부합니다.
+- 버킷은 이후 객체를 읽는 모든 요청에 이 `Cache-Control`로 응답합니다. 서명된 링크로 읽을 때도 같고, 버킷 앞의 CDN도 이 헤더를 그대로 전달합니다. CDN에서 헤더를 추가할 수 없어 객체에 헤더를 지정해야 할 때 사용하세요.
+- `null`이나 빈 값을 전달하면 이 인자가 없는 호출과 같이 헤더에 서명하지 않습니다. 제어 문자가 포함된 값은 `IllegalArgumentException`을 발생시킵니다.
+- `store`는 다섯 번째 인자로 같은 값을 받습니다. 애플리케이션을 거치는 업로드에서는 `FileProcessingRequest.builder(file).cacheControl(...)`로 지정한 값을 `store`에 전달합니다. [파일 업로드](./uploading-files.md)를 참고하세요.
 
 ## 실행 중 설정 변경
 
@@ -156,6 +180,10 @@ public class DatabaseStorageSettings implements StorageConfigurationSource {
 | `simplix.file.storage.s3.multipart-part-size` | 8MB | 각 파트의 크기이자 `store`가 사용하는 버퍼 크기. 5MB에서 512MB 사이로 유지됩니다 |
 
 업로드 한 건에 사용할 수 있는 파트는 최대 10,000개이므로, `store`가 처리할 수 있는 최대 파일 크기는 파트 크기의 10,000배입니다. 기본값에서는 약 80GB입니다. 더 큰 파일에는 파트 크기를 늘리세요.
+
+## 버킷 권한
+
+인증 정보에는 애플리케이션이 저장하는 모든 디렉터리의 객체를 쓰고 읽고 삭제할 권한이 있어야 합니다. 요청에 디렉터리를 지정하지 않은 파일은 MIME 타입에 따라 저장되며, 영상은 `videos/`에 저장됩니다. 정책에 `images/*`, `files/*`처럼 접두어를 나열했다면 `videos/*`와 `simplix.file.directories`의 모든 디렉터리도 추가하세요. 디렉터리를 정하는 순서는 [파일 업로드](./uploading-files.md)를 참고하세요.
 
 ## 관련 문서
 

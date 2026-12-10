@@ -23,8 +23,11 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 import software.amazon.awssdk.auth.credentials.AwsCredentialsProvider;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
+import software.amazon.awssdk.core.ResponseInputStream;
 import software.amazon.awssdk.core.exception.SdkException;
 import software.amazon.awssdk.core.sync.RequestBody;
+import software.amazon.awssdk.http.Abortable;
+import software.amazon.awssdk.http.AbortableInputStream;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.*;
 import software.amazon.awssdk.services.s3.presigner.S3Presigner;
@@ -33,6 +36,7 @@ import software.amazon.awssdk.services.s3.presigner.model.PresignedPutObjectRequ
 import software.amazon.awssdk.services.s3.presigner.model.PutObjectPresignRequest;
 
 import java.io.ByteArrayInputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.PushbackInputStream;
@@ -46,6 +50,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
@@ -64,7 +69,8 @@ import java.util.function.Function;
  * <b>Memory.</b> {@code store} reads the stream through one buffer of at most the configured
  * multipart part size, however large the file is. A stream shorter than one part is sent in a single
  * request, a longer one as a multipart upload that is aborted when anything fails.
- * {@code retrieve} still returns the whole object as a byte array.
+ * {@code retrieve} reads the object's metadata and returns a {@link S3ObjectResource}; the bytes are
+ * transferred while a stream of that resource is read, never held as a whole.
  */
 @Service
 @ConditionalOnProperty(name = "simplix.file.storage.provider", havingValue = "s3")
@@ -158,12 +164,26 @@ public class S3FileStorageService implements FileStorageService {
 
     @Override
     public StoredFileInfo store(InputStream inputStream, String originalName, String mimeType, String directory) {
+        return store(inputStream, originalName, mimeType, directory, null);
+    }
+
+    /**
+     * {@inheritDoc}
+     * <p>
+     * The value is set on the single request of a short stream and on the start of a multipart
+     * upload, so the object carries it whichever way it is sent.
+     */
+    @Override
+    public StoredFileInfo store(
+        InputStream inputStream, String originalName, String mimeType, String directory, String cacheControl
+    ) {
+        String objectCacheControl = objectCacheControl(cacheControl);
         StoredKey key = StoredKey.create(directory, originalName);
         MessageDigest digest = Digests.sha256();
 
         return withHolder(holder -> {
             try {
-                long size = upload(holder, key.storedPath(), mimeType, inputStream, digest);
+                long size = upload(holder, key.storedPath(), mimeType, objectCacheControl, inputStream, digest);
                 log.debug("Stored file to S3: {} -> {}", originalName, key.storedPath());
                 return new StoredFileInfo(
                     originalName,
@@ -190,30 +210,110 @@ public class S3FileStorageService implements FileStorageService {
         });
     }
 
+    /**
+     * {@inheritDoc}
+     * <p>
+     * Sends one HEAD request, so a missing object fails here with {@code PATH_NOT_FOUND}. The
+     * returned resource knows the length and the modification time and transfers nothing until
+     * one of its streams is read. Close every stream taken from it: an open stream holds an S3
+     * connection.
+     */
     @Override
     public Resource retrieve(String storedPath) {
         return withHolder(holder -> {
             try {
-                GetObjectRequest getRequest = GetObjectRequest.builder()
+                HeadObjectResponse head = holder.client().headObject(HeadObjectRequest.builder()
                     .bucket(holder.config().getBucket())
                     .key(storedPath)
-                    .build();
-
-                byte[] data = holder.client().getObjectAsBytes(getRequest).asByteArray();
-                return new ByteArrayResource(data);
-            } catch (NoSuchKeyException e) {
-                throw new StorageException(
-                    StorageException.StorageErrorCode.PATH_NOT_FOUND,
-                    "File not found in S3: " + storedPath
+                    .build());
+                return new S3ObjectResource(
+                    storedPath,
+                    head.contentLength() == null ? 0L : head.contentLength(),
+                    head.lastModified(),
+                    offset -> openBody(storedPath, offset)
                 );
             } catch (S3Exception e) {
-                throw new StorageException(
-                    StorageException.StorageErrorCode.READ_FAILED,
-                    "S3 error reading file: " + storedPath + " - " + detail(e),
-                    e
-                );
+                throw readFailure(storedPath, e);
             }
         });
+    }
+
+    /**
+     * Start one GET of an object from a byte offset. The lease on the clients is held until the
+     * returned stream is closed or aborted, so a configuration change in the meantime does not
+     * close the connection the stream reads from.
+     */
+    private AbortableInputStream openBody(String storedPath, long offset) {
+        S3ClientHolder holder = acquire();
+        try {
+            ResponseInputStream<GetObjectResponse> body = holder.client().getObject(GetObjectRequest.builder()
+                .bucket(holder.config().getBucket())
+                .key(storedPath)
+                .range(offset > 0 ? "bytes=" + offset + "-" : null)
+                .build());
+            return AbortableInputStream.create(new LeasedBody(body, holder));
+        } catch (S3Exception e) {
+            holder.release();
+            throw readFailure(storedPath, e);
+        } catch (RuntimeException e) {
+            holder.release();
+            throw e;
+        }
+    }
+
+    private static StorageException readFailure(String storedPath, S3Exception e) {
+        if (isNotFound(e)) {
+            return new StorageException(
+                StorageException.StorageErrorCode.PATH_NOT_FOUND,
+                "File not found in S3: " + storedPath
+            );
+        }
+        return new StorageException(
+            StorageException.StorageErrorCode.READ_FAILED,
+            "S3 error reading file: " + storedPath + " - " + detail(e),
+            e
+        );
+    }
+
+    /**
+     * The body of one GET together with the lease on the clients it is read through. Closing or
+     * aborting it ends the request and gives the lease back, once.
+     */
+    private static final class LeasedBody extends FilterInputStream implements Abortable {
+
+        private final ResponseInputStream<GetObjectResponse> body;
+        private final S3ClientHolder holder;
+        private final AtomicBoolean released = new AtomicBoolean();
+
+        LeasedBody(ResponseInputStream<GetObjectResponse> body, S3ClientHolder holder) {
+            super(body);
+            this.body = body;
+            this.holder = holder;
+        }
+
+        @Override
+        public void close() throws IOException {
+            try {
+                body.close();
+            } finally {
+                release();
+            }
+        }
+
+        @Override
+        public void abort() {
+            try {
+                body.abort();
+            } finally {
+                release();
+            }
+        }
+
+        private void release() {
+            if (released.compareAndSet(false, true)) {
+                holder.release();
+            }
+        }
     }
 
     @Override
@@ -301,6 +401,25 @@ public class S3FileStorageService implements FileStorageService {
     public PresignedUpload createDirectUpload(
         String directory, String originalName, String mimeType, long contentLength, Duration validFor
     ) {
+        return createDirectUpload(directory, originalName, mimeType, contentLength, validFor, null);
+    }
+
+    /**
+     * {@inheritDoc}
+     * <p>
+     * The ticket signs {@code If-None-Match: *} beside the length, the type and the
+     * {@code Cache-Control}, and lists it in {@link PresignedUpload#headers()}. The bucket then
+     * creates the object only while none exists under the key: a second PUT to the same URL is
+     * answered with status 412 and leaves the stored object as it is, and a PUT without the header
+     * fails the signature with status 403. The condition is on the object, not on the ticket: after
+     * the object was deleted, the ticket creates it again until it expires. A bucket policy that
+     * lists the headers a browser may send (CORS) has to allow {@code if-none-match}.
+     */
+    @Override
+    public PresignedUpload createDirectUpload(
+        String directory, String originalName, String mimeType, long contentLength, Duration validFor,
+        String cacheControl
+    ) {
         if (contentLength < 0 || contentLength > MAX_SINGLE_PUT_BYTES) {
             throw new IllegalArgumentException(
                 "contentLength must be between 0 and " + MAX_SINGLE_PUT_BYTES + " bytes, the largest a single upload request can carry");
@@ -313,6 +432,7 @@ public class S3FileStorageService implements FileStorageService {
         if (containsControlCharacter(contentType)) {
             throw new IllegalArgumentException("mimeType must not contain control characters");
         }
+        String objectCacheControl = objectCacheControl(cacheControl);
 
         StoredKey key = StoredKey.create(directory, originalName);
 
@@ -322,6 +442,8 @@ public class S3FileStorageService implements FileStorageService {
                 .key(key.storedPath())
                 .contentType(contentType)
                 .contentLength(contentLength)
+                .cacheControl(objectCacheControl)
+                .ifNoneMatch("*")
                 .build();
 
             PutObjectPresignRequest presignRequest = PutObjectPresignRequest.builder()
@@ -390,10 +512,10 @@ public class S3FileStorageService implements FileStorageService {
         }
 
         try {
-            Resource original = retrieve(storedPath);
-            ProcessedImage thumbnail = imageProcessingService.generateThumbnail(
-                original.getInputStream(), width, height
-            );
+            ProcessedImage thumbnail;
+            try (InputStream original = retrieve(storedPath).getInputStream()) {
+                thumbnail = imageProcessingService.generateThumbnail(original, width, height);
+            }
 
             withHolder(holder -> {
                 PutObjectRequest putRequest = PutObjectRequest.builder()
@@ -428,8 +550,8 @@ public class S3FileStorageService implements FileStorageService {
      * Send the stream to the bucket and return the number of bytes sent. The digest sees every byte
      * once while it streams.
      */
-    private long upload(S3ClientHolder holder, String key, String mimeType, InputStream inputStream,
-                        MessageDigest digest) throws IOException {
+    private long upload(S3ClientHolder holder, String key, String mimeType, String cacheControl,
+                        InputStream inputStream, MessageDigest digest) throws IOException {
         String bucket = holder.config().getBucket();
         int partSize = holder.config().effectivePartSizeBytes();
 
@@ -438,7 +560,7 @@ public class S3FileStorageService implements FileStorageService {
 
         byte[] first = source.readNBytes(Math.min(partSize, FIRST_READ_BYTES));
         if (first.length < Math.min(partSize, FIRST_READ_BYTES)) {
-            putSingle(holder, bucket, key, mimeType, first, first.length);
+            putSingle(holder, bucket, key, mimeType, cacheControl, first, first.length);
             return first.length;
         }
 
@@ -446,20 +568,21 @@ public class S3FileStorageService implements FileStorageService {
         System.arraycopy(first, 0, buffer, 0, first.length);
         int filled = first.length + source.readNBytes(buffer, first.length, partSize - first.length);
         if (filled < partSize || !hasMore(source)) {
-            putSingle(holder, bucket, key, mimeType, buffer, filled);
+            putSingle(holder, bucket, key, mimeType, cacheControl, buffer, filled);
             return filled;
         }
 
-        return uploadMultipart(holder, bucket, key, mimeType, source, buffer, partSize);
+        return uploadMultipart(holder, bucket, key, mimeType, cacheControl, source, buffer, partSize);
     }
 
-    private void putSingle(S3ClientHolder holder, String bucket, String key, String mimeType,
+    private void putSingle(S3ClientHolder holder, String bucket, String key, String mimeType, String cacheControl,
                            byte[] data, int length) {
         PutObjectRequest putRequest = PutObjectRequest.builder()
             .bucket(bucket)
             .key(key)
             .contentType(mimeType)
             .contentLength((long) length)
+            .cacheControl(cacheControl)
             .build();
 
         holder.client().putObject(putRequest,
@@ -472,12 +595,14 @@ public class S3FileStorageService implements FileStorageService {
      * attached to the original exception as suppressed and never replaces it.
      */
     private long uploadMultipart(S3ClientHolder holder, String bucket, String key, String mimeType,
-                                 PushbackInputStream source, byte[] buffer, int partSize) throws IOException {
+                                 String cacheControl, PushbackInputStream source, byte[] buffer,
+                                 int partSize) throws IOException {
         S3Client client = holder.client();
         String uploadId = client.createMultipartUpload(CreateMultipartUploadRequest.builder()
             .bucket(bucket)
             .key(key)
             .contentType(mimeType)
+            .cacheControl(cacheControl)
             .build()).uploadId();
 
         try {
@@ -600,6 +725,18 @@ public class S3FileStorageService implements FileStorageService {
      * call, so a rebuild in the meantime cannot close the clients under it.
      */
     private <T> T withHolder(Function<S3ClientHolder, T> operation) {
+        S3ClientHolder holder = acquire();
+        try {
+            return operation.apply(holder);
+        } finally {
+            holder.release();
+        }
+    }
+
+    /**
+     * Take a lease on the clients of the current revision. The caller releases it.
+     */
+    private S3ClientHolder acquire() {
         while (true) {
             S3ClientHolder holder = resolve();
             if (!holder.isConfigured()) {
@@ -609,11 +746,7 @@ public class S3FileStorageService implements FileStorageService {
                 );
             }
             if (holder.tryAcquire()) {
-                try {
-                    return operation.apply(holder);
-                } finally {
-                    holder.release();
-                }
+                return holder;
             }
         }
     }
@@ -736,6 +869,23 @@ public class S3FileStorageService implements FileStorageService {
         if (validFor.isZero() || validFor.isNegative() || validFor.compareTo(MAX_SIGNED_LIFETIME) > 0) {
             throw new IllegalArgumentException("A signed URL lives from one second to seven days, got " + validFor);
         }
+    }
+
+    /**
+     * The {@code Cache-Control} an object is stored with: the value without the whitespace around
+     * it, or null for a null or blank value.
+     *
+     * @throws IllegalArgumentException when the value holds a control character
+     */
+    private static String objectCacheControl(String cacheControl) {
+        if (cacheControl == null || cacheControl.isBlank()) {
+            return null;
+        }
+        String value = cacheControl.strip();
+        if (containsControlCharacter(value)) {
+            throw new IllegalArgumentException("cacheControl must not contain control characters");
+        }
+        return value;
     }
 
     private static boolean containsControlCharacter(String value) {
