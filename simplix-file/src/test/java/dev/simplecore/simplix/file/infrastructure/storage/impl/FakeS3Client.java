@@ -34,6 +34,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -55,15 +56,22 @@ final class FakeS3Client implements S3Client {
     record StoredObject(byte[] data, String contentType) {
     }
 
-    private record Upload(String key, String contentType, Map<Integer, byte[]> parts) {
+    private record Upload(String key, String contentType, String cacheControl, Map<Integer, byte[]> parts) {
     }
 
     final Map<String, StoredObject> objects = new ConcurrentHashMap<>();
+    /** The Cache-Control of every object stored with one, by key. */
+    final Map<String, String> cacheControls = new ConcurrentHashMap<>();
     final List<String> calls = Collections.synchronizedList(new ArrayList<>());
     final List<Integer> partLengths = Collections.synchronizedList(new ArrayList<>());
     final List<Long> outstandingAtPart = Collections.synchronizedList(new ArrayList<>());
     final AtomicInteger useAfterClose = new AtomicInteger();
     final AtomicInteger aborted = new AtomicInteger();
+    /** The Range header of every getObject, null where the request had none. */
+    final List<String> ranges = Collections.synchronizedList(new ArrayList<>());
+    /** How many getObject bodies were aborted, and how many were closed (an abort also closes). */
+    final AtomicInteger bodyAborts = new AtomicInteger();
+    final AtomicInteger bodyCloses = new AtomicInteger();
 
     private final Map<String, Upload> uploads = new ConcurrentHashMap<>();
     private final AtomicInteger uploadCounter = new AtomicInteger();
@@ -131,6 +139,9 @@ final class FakeS3Client implements S3Client {
             throw SdkClientException.create("content length " + request.contentLength() + " but body " + data.length);
         }
         objects.put(request.key(), new StoredObject(data, request.contentType()));
+        if (request.cacheControl() != null) {
+            cacheControls.put(request.key(), request.cacheControl());
+        }
         return PutObjectResponse.builder().eTag("\"single\"").build();
     }
 
@@ -138,7 +149,7 @@ final class FakeS3Client implements S3Client {
     public CreateMultipartUploadResponse createMultipartUpload(CreateMultipartUploadRequest request) {
         touch("createMultipartUpload");
         String id = "upload-" + uploadCounter.incrementAndGet();
-        uploads.put(id, new Upload(request.key(), request.contentType(), new TreeMap<>()));
+        uploads.put(id, new Upload(request.key(), request.contentType(), request.cacheControl(), new TreeMap<>()));
         return CreateMultipartUploadResponse.builder().uploadId(id).build();
     }
 
@@ -180,6 +191,9 @@ final class FakeS3Client implements S3Client {
             assembled.writeBytes(data);
         }
         objects.put(upload.key(), new StoredObject(assembled.toByteArray(), upload.contentType()));
+        if (upload.cacheControl() != null) {
+            cacheControls.put(upload.key(), upload.cacheControl());
+        }
         return CompleteMultipartUploadResponse.builder().build();
     }
 
@@ -215,18 +229,30 @@ final class FakeS3Client implements S3Client {
     public <ReturnT> ReturnT getObject(GetObjectRequest request,
                                        ResponseTransformer<GetObjectResponse, ReturnT> transformer) {
         touch("getObject");
+        ranges.add(request.range());
         StoredObject object = objects.get(request.key());
         if (object == null) {
             throw NoSuchKeyException.builder().message("missing").statusCode(404).build();
         }
+        byte[] data = object.data();
+        if (request.range() != null) {
+            // Only the open-ended form "bytes=<start>-" is asked for.
+            int start = Integer.parseInt(request.range().substring("bytes=".length(), request.range().length() - 1));
+            data = Arrays.copyOfRange(data, start, data.length);
+        }
         GetObjectResponse response = GetObjectResponse.builder()
-            .contentLength((long) object.data().length)
+            .contentLength((long) data.length)
             .contentType(object.contentType())
             .lastModified(Instant.parse("2026-01-02T03:04:05Z"))
             .build();
+        ByteArrayInputStream body = new ByteArrayInputStream(data) {
+            @Override
+            public void close() {
+                bodyCloses.incrementAndGet();
+            }
+        };
         try {
-            return transformer.transform(response,
-                AbortableInputStream.create(new ByteArrayInputStream(object.data())));
+            return transformer.transform(response, AbortableInputStream.create(body, bodyAborts::incrementAndGet));
         } catch (Exception e) {
             throw SdkClientException.create("transform failed", e);
         }

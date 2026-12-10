@@ -56,7 +56,9 @@ public interface FileProcessingService {
      *   <li>Validate file (size, MIME type)</li>
      *   <li>Detect file category (IMAGE, DOCUMENT, etc.)</li>
      *   <li>For images: extract metadata, apply WebP optimization if eligible, resize if needed</li>
-     *   <li>Store file in the configured storage</li>
+     *   <li>Store file in the configured storage, in the directory the request names or, when
+     *       it names none, in the one {@link FileDirectoryResolver} decides from the MIME type
+     *       of the stored content</li>
      * </ol>
      *
      * @param request processing request with file and options
@@ -85,7 +87,7 @@ public interface FileProcessingService {
      * Validates and stores the file without image-specific processing.
      *
      * @param file      the file to process
-     * @param directory target storage directory
+     * @param directory target storage directory; null to let the MIME type decide
      * @return processed file result
      */
     ProcessedFileResult processAndStoreGenericFile(MultipartFile file, String directory);

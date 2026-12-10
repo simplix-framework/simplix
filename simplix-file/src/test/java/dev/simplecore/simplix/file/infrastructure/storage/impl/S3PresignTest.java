@@ -109,6 +109,21 @@ class S3PresignTest {
         }
 
         @Test
+        @DisplayName("Should sign exactly content-length, content-type, host and if-none-match, and list all but host for the client")
+        void shouldSignExactHeaderSet() {
+            PresignedUpload upload = service.createDirectUpload(
+                "releases", "model.bin", "application/octet-stream", 4096, Duration.ofMinutes(10));
+
+            // The exact set: a browser's CORS preflight allows only the headers the bucket lists.
+            assertThat(signedHeaders(upload.url()))
+                .containsExactly("content-length", "content-type", "host", "if-none-match");
+            assertThat(upload.headers()).containsOnly(
+                Map.entry("content-length", "4096"),
+                Map.entry("content-type", "application/octet-stream"),
+                Map.entry("if-none-match", "*"));
+        }
+
+        @Test
         @DisplayName("Should never put the secret key or the signing key material in the URL")
         void shouldNotLeakSecret() {
             PresignedUpload upload = service.createDirectUpload(
@@ -152,6 +167,91 @@ class S3PresignTest {
             assertThatThrownBy(() -> service.createDirectUpload("r", "a", "x/y", 1, null))
                 .isInstanceOf(IllegalArgumentException.class);
             assertThatThrownBy(() -> service.createDirectUpload("r", "a", "text/plain\r\nX-Evil: 1", 1, Duration.ofMinutes(5)))
+                .isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    @Nested
+    @DisplayName("createDirectUpload() with a Cache-Control")
+    class CreateDirectUploadWithCacheControl {
+
+        @Test
+        @DisplayName("Should sign cache-control and list it among the headers the client sends")
+        void shouldSignCacheControl() {
+            PresignedUpload upload = service.createDirectUpload(
+                "videos", "clip.mp4", "video/mp4", 4096, Duration.ofMinutes(10), "private, no-store");
+
+            assertThat(signedHeaders(upload.url())).contains("host", "content-length", "content-type", "cache-control");
+            assertThat(upload.headers())
+                .containsEntry("cache-control", "private, no-store")
+                .containsEntry("content-type", "video/mp4")
+                .containsEntry("content-length", "4096")
+                .doesNotContainKey("host");
+            assertThat(upload.headers().keySet()).allMatch(name -> name.equals(name.toLowerCase()));
+            assertThat(upload.method()).isEqualTo("PUT");
+            assertThat(upload.storedPath()).matches("videos/\\d{4}/\\d{2}/\\d{2}/[0-9a-f-]{36}\\.mp4");
+        }
+
+        @Test
+        @DisplayName("Should sign exactly cache-control, content-length, content-type, host and if-none-match, and list all but host for the client")
+        void shouldSignExactHeaderSet() {
+            PresignedUpload upload = service.createDirectUpload(
+                "videos", "clip.mp4", "video/mp4", 4096, Duration.ofMinutes(10), "private, no-store");
+
+            // The exact set: a browser's CORS preflight allows only the headers the bucket lists.
+            assertThat(signedHeaders(upload.url()))
+                .containsExactly("cache-control", "content-length", "content-type", "host", "if-none-match");
+            assertThat(upload.headers()).containsOnly(
+                Map.entry("cache-control", "private, no-store"),
+                Map.entry("content-length", "4096"),
+                Map.entry("content-type", "video/mp4"),
+                Map.entry("if-none-match", "*"));
+        }
+
+        @Test
+        @DisplayName("Should strip the whitespace around the value")
+        void shouldStripValue() {
+            PresignedUpload upload = service.createDirectUpload(
+                "videos", "clip.mp4", "video/mp4", 4096, Duration.ofMinutes(10), "  no-store  ");
+
+            assertThat(upload.headers()).containsEntry("cache-control", "no-store");
+        }
+
+        @Test
+        @DisplayName("Should sign no cache-control for a null or blank value, as the call without one")
+        void shouldSignNothingForNullOrBlank() {
+            PresignedUpload plain = service.createDirectUpload(
+                "videos", "clip.mp4", "video/mp4", 4096, Duration.ofMinutes(10));
+
+            for (String cacheControl : new String[]{null, "", "   "}) {
+                PresignedUpload upload = service.createDirectUpload(
+                    "videos", "clip.mp4", "video/mp4", 4096, Duration.ofMinutes(10), cacheControl);
+
+                assertThat(upload.headers()).doesNotContainKey("cache-control").isEqualTo(plain.headers());
+                assertThat(signedHeaders(upload.url())).isEqualTo(signedHeaders(plain.url()));
+                assertThat(query(upload.url()).keySet()).isEqualTo(query(plain.url()).keySet());
+                assertThat(upload.method()).isEqualTo(plain.method());
+            }
+        }
+
+        @Test
+        @DisplayName("Should refuse a value with a control character")
+        void shouldRefuseControlCharacter() {
+            assertThatThrownBy(() -> service.createDirectUpload(
+                "videos", "clip.mp4", "video/mp4", 1, Duration.ofMinutes(5), "no-store\r\nX-Evil: 1"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("cacheControl");
+            assertThatThrownBy(() -> service.createDirectUpload(
+                "videos", "clip.mp4", "video/mp4", 1, Duration.ofMinutes(5), "no\u0000store"))
+                .isInstanceOf(IllegalArgumentException.class);
+        }
+
+        @Test
+        @DisplayName("Should check the other arguments as the call without a Cache-Control does")
+        void shouldRefuseBadArguments() {
+            assertThatThrownBy(() -> service.createDirectUpload("r", "a", "x/y", -1, Duration.ofMinutes(5), "no-store"))
+                .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> service.createDirectUpload("r", "a", "x/y", 1, null, "no-store"))
                 .isInstanceOf(IllegalArgumentException.class);
         }
     }

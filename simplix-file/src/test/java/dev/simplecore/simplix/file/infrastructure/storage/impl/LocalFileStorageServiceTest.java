@@ -178,6 +178,19 @@ class LocalFileStorageServiceTest {
         }
 
         @Test
+        @DisplayName("Should store the file and ignore a Cache-Control")
+        void shouldIgnoreCacheControl() throws IOException {
+            byte[] content = "cache control".getBytes(StandardCharsets.UTF_8);
+
+            StoredFileInfo info = service.store(
+                new ByteArrayInputStream(content), "clip.mp4", "video/mp4", "videos", "private, no-store");
+
+            assertThat(info.storedPath()).matches("videos/\\d{4}/\\d{2}/\\d{2}/[0-9a-f-]{36}\\.mp4");
+            assertThat(Files.readAllBytes(tempDir.resolve(info.storedPath()))).isEqualTo(content);
+            assertThat(storedFiles()).containsExactly(tempDir.resolve(info.storedPath()));
+        }
+
+        @Test
         @DisplayName("Should calculate SHA-256 checksum")
         void shouldCalculateSha256Checksum() {
             byte[] content = "known content".getBytes();
@@ -684,6 +697,116 @@ class LocalFileStorageServiceTest {
     }
 
     @Nested
+    @DisplayName("paths that lead outside the storage directory")
+    class PathContainment {
+
+        private static final String TRAVERSAL_NAME = "a.mp4/../../../../x";
+
+        @Test
+        @DisplayName("Should store a file whose name carries a traversal in its extension under a UUID inside the storage directory")
+        void shouldStoreTraversalNameInside() {
+            byte[] content = "traversal".getBytes(StandardCharsets.UTF_8);
+
+            StoredFileInfo info = service.store(new ByteArrayInputStream(content), TRAVERSAL_NAME, "video/mp4", "videos");
+
+            assertThat(info.originalName()).isEqualTo(TRAVERSAL_NAME);
+            assertThat(info.extension()).isEmpty();
+            assertThat(info.storedPath()).matches("videos/\\d{4}/\\d{2}/\\d{2}/[0-9a-f-]{36}");
+            assertThat(storedFiles()).containsExactly(tempDir.resolve(info.storedPath()));
+        }
+
+        @Test
+        @DisplayName("Should retrieve, describe and delete the file a traversal name was stored as")
+        void shouldRetrieveAndDeleteWhatTraversalNameStored() throws IOException {
+            byte[] content = "traversal".getBytes(StandardCharsets.UTF_8);
+            StoredFileInfo info = service.store(new ByteArrayInputStream(content), TRAVERSAL_NAME, "video/mp4", "videos");
+
+            assertThat(service.retrieve(info.storedPath()).getContentAsByteArray()).isEqualTo(content);
+            assertThat(service.describe(info.storedPath()).size()).isEqualTo(content.length);
+            assertThat(service.delete(info.storedPath())).isTrue();
+            assertThat(storedFiles()).isEmpty();
+        }
+
+        @Test
+        @DisplayName("Should refuse to store into a directory that leads outside and write nothing")
+        void shouldRefuseToStoreOutside() {
+            Path outside = tempDir.resolveSibling("outside-" + tempDir.getFileName());
+
+            assertThatThrownBy(() -> service.store(
+                new ByteArrayInputStream(new byte[]{1}), "a.txt", "text/plain", "../" + outside.getFileName()))
+                .isInstanceOf(StorageException.class)
+                .satisfies(e -> assertThat(((StorageException) e).getErrorCode())
+                    .isEqualTo(StorageException.StorageErrorCode.INVALID_PATH));
+
+            assertThat(outside).doesNotExist();
+            assertThat(storedFiles()).isEmpty();
+        }
+
+        @Test
+        @DisplayName("Should refuse to retrieve or describe a file outside, and report it as not existing")
+        void shouldRefuseToReadOutside(@TempDir Path outsideDir) throws IOException {
+            Path secret = Files.write(outsideDir.resolve("secret.txt"), "secret".getBytes(StandardCharsets.UTF_8));
+            String relative = tempDir.relativize(secret).toString();
+            String absolute = secret.toString();
+
+            for (String path : List.of(relative, absolute)) {
+                assertThatThrownBy(() -> service.retrieve(path))
+                    .isInstanceOf(StorageException.class)
+                    .satisfies(e -> assertThat(((StorageException) e).getErrorCode())
+                        .isEqualTo(StorageException.StorageErrorCode.INVALID_PATH));
+                assertThatThrownBy(() -> service.describe(path))
+                    .isInstanceOf(StorageException.class)
+                    .satisfies(e -> assertThat(((StorageException) e).getErrorCode())
+                        .isEqualTo(StorageException.StorageErrorCode.INVALID_PATH));
+                assertThat(service.exists(path)).isFalse();
+            }
+        }
+
+        @Test
+        @DisplayName("Should not delete a file outside")
+        void shouldNotDeleteOutside(@TempDir Path outsideDir) throws IOException {
+            Path secret = Files.write(outsideDir.resolve("secret.txt"), "secret".getBytes(StandardCharsets.UTF_8));
+
+            assertThat(service.delete(tempDir.relativize(secret).toString())).isFalse();
+            assertThat(service.delete(secret.toString())).isFalse();
+
+            assertThat(secret).exists();
+        }
+
+        @Test
+        @DisplayName("Should not delete a file outside the thumbnail cache through a path that returns into the storage directory")
+        void shouldNotDeleteOutsideThumbnailCache() throws IOException {
+            // Inside the storage directory, so delete accepts it; under a size directory of the
+            // thumbnail cache the same path leads two levels up, out of the cache.
+            String reentering = "../" + tempDir.getFileName() + "/docs/a.txt";
+            Path stored = tempDir.resolve("docs/a.txt");
+            Files.createDirectories(stored.getParent());
+            Files.write(stored, new byte[]{1});
+            Path sizeDir = Files.createDirectories(tempDir.resolve(".thumbnails/64x64"));
+            Path outsideCache = sizeDir.resolve(reentering).normalize();
+            Files.createDirectories(outsideCache.getParent());
+            Files.write(outsideCache, new byte[]{2});
+
+            assertThat(service.delete(reentering)).isTrue();
+
+            assertThat(stored).doesNotExist();
+            assertThat(outsideCache).exists();
+        }
+
+        @Test
+        @DisplayName("Should refuse a thumbnail of a path that leads outside the thumbnail cache")
+        void shouldRefuseThumbnailOutsideCache(@TempDir Path outsideDir) throws IOException {
+            Path secret = Files.write(outsideDir.resolve("secret.txt"), "secret".getBytes(StandardCharsets.UTF_8));
+            Path sizeDir = Files.createDirectories(tempDir.resolve(".thumbnails/64x64"));
+
+            assertThatThrownBy(() -> service.getThumbnail(sizeDir.relativize(secret).toString(), 64, 64))
+                .isInstanceOf(StorageException.class)
+                .satisfies(e -> assertThat(((StorageException) e).getErrorCode())
+                    .isEqualTo(StorageException.StorageErrorCode.INVALID_PATH));
+        }
+    }
+
+    @Nested
     @DisplayName("direct upload and download URLs")
     class DirectUploadAndDownload {
 
@@ -692,6 +815,10 @@ class LocalFileStorageServiceTest {
         void shouldNotSupportDirectUpload() {
             assertThat(service.supportsDirectUpload()).isFalse();
             assertThatThrownBy(() -> service.createDirectUpload("d", "a.bin", "x/y", 1, Duration.ofMinutes(1)))
+                .isInstanceOf(StorageException.class)
+                .satisfies(e -> assertThat(((StorageException) e).getErrorCode())
+                    .isEqualTo(StorageException.StorageErrorCode.UNSUPPORTED_OPERATION));
+            assertThatThrownBy(() -> service.createDirectUpload("d", "a.bin", "x/y", 1, Duration.ofMinutes(1), "no-store"))
                 .isInstanceOf(StorageException.class)
                 .satisfies(e -> assertThat(((StorageException) e).getErrorCode())
                     .isEqualTo(StorageException.StorageErrorCode.UNSUPPORTED_OPERATION));
