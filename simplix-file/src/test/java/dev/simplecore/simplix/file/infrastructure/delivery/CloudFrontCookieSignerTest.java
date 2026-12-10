@@ -143,7 +143,9 @@ public class CloudFrontCookieSignerTest {
         @NullAndEmptySource
         @ValueSource(strings = {
             "/videos/a.mp4", "videos/a b.mp4", "videos/a\".mp4", "videos/a\\b.mp4", "videos/a.mp4?x=1",
-            "videos/a.mp4#t", "videos/영상.mp4", "videos/a%20b.mp4", "videos/a\nb.mp4"
+            "videos/a.mp4#t", "videos/영상.mp4", "videos/a%20b.mp4", "videos/a\nb.mp4",
+            "videos/../static/a", "videos/..", "../videos/a.mp4", "..", "videos/./a.mp4", "./videos/a.mp4", ".",
+            "videos/a/.", "videos//a.mp4", "videos/a.mp4/", "videos/"
         })
         @DisplayName("Should refuse a path that is not a plain URL path")
         void shouldRefuseUnsafePath(String storedPath) {
@@ -167,6 +169,26 @@ public class CloudFrontCookieSignerTest {
             assertThat(signer.supports("videosx/a.mp4")).isFalse();
             assertThat(signer.supports("videos")).isFalse();
             assertThat(signer.supports(null)).isFalse();
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {
+            "videos/../static/a", "videos/..", "videos/../videos/a.mp4", "videos/2026/../../static/a",
+            "videos/./a.mp4", "videos/a/.", "videos//a.mp4", "videos/a.mp4/", "videos/"
+        })
+        @DisplayName("Should not support a path with an empty, . or .. segment, even under a signed prefix")
+        void shouldNotSupportUnsafeSegment(String storedPath) {
+            assertThat(signer(pkcs8Pem).supports(storedPath)).isFalse();
+        }
+
+        @Test
+        @DisplayName("Should support a segment that only starts with dots")
+        void shouldSupportSegmentStartingWithDots() {
+            CloudFrontCookieSigner signer = signer(pkcs8Pem);
+
+            assertThat(signer.supports("videos/..a.mp4")).isTrue();
+            assertThat(signer.supports("videos/.hidden/a.mp4")).isTrue();
+            assertThat(signer.sign("videos/..a.mp4", EXPIRES_AT).url()).isEqualTo("/videos/..a.mp4");
         }
 
         @Test
