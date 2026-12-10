@@ -178,6 +178,19 @@ class LocalFileStorageServiceTest {
         }
 
         @Test
+        @DisplayName("Should store the file and ignore a Cache-Control")
+        void shouldIgnoreCacheControl() throws IOException {
+            byte[] content = "cache control".getBytes(StandardCharsets.UTF_8);
+
+            StoredFileInfo info = service.store(
+                new ByteArrayInputStream(content), "clip.mp4", "video/mp4", "videos", "private, no-store");
+
+            assertThat(info.storedPath()).matches("videos/\\d{4}/\\d{2}/\\d{2}/[0-9a-f-]{36}\\.mp4");
+            assertThat(Files.readAllBytes(tempDir.resolve(info.storedPath()))).isEqualTo(content);
+            assertThat(storedFiles()).containsExactly(tempDir.resolve(info.storedPath()));
+        }
+
+        @Test
         @DisplayName("Should calculate SHA-256 checksum")
         void shouldCalculateSha256Checksum() {
             byte[] content = "known content".getBytes();

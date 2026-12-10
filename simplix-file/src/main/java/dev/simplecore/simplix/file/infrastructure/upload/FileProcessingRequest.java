@@ -20,6 +20,9 @@ import java.util.Set;
  * @param maxWidth               optional max image width (for images)
  * @param maxHeight              optional max image height (for images)
  * @param enableWebpOptimization override WebP optimization setting (null = use default)
+ * @param cacheControl           {@code Cache-Control} stored with the file; null stores none.
+ *                               S3 compatible storage keeps it with the object and returns it on
+ *                               every read; local storage ignores it
  */
 public record FileProcessingRequest(
     MultipartFile file,
@@ -28,8 +31,24 @@ public record FileProcessingRequest(
     Set<String> allowedMimeTypes,
     Integer maxWidth,
     Integer maxHeight,
-    Boolean enableWebpOptimization
+    Boolean enableWebpOptimization,
+    String cacheControl
 ) {
+
+    /**
+     * Create a request that names no {@code Cache-Control}.
+     */
+    public FileProcessingRequest(
+        MultipartFile file,
+        String directory,
+        DataSize maxFileSize,
+        Set<String> allowedMimeTypes,
+        Integer maxWidth,
+        Integer maxHeight,
+        Boolean enableWebpOptimization
+    ) {
+        this(file, directory, maxFileSize, allowedMimeTypes, maxWidth, maxHeight, enableWebpOptimization, null);
+    }
 
     /**
      * Create a simple request with just file and directory.
@@ -88,6 +107,7 @@ public record FileProcessingRequest(
         private Integer maxWidth;
         private Integer maxHeight;
         private Boolean enableWebpOptimization;
+        private String cacheControl;
 
         private Builder(MultipartFile file) {
             this.file = file;
@@ -127,10 +147,19 @@ public record FileProcessingRequest(
             return this;
         }
 
+        /**
+         * Names the {@code Cache-Control} stored with the file. Left unset, none is stored.
+         * Local storage ignores it.
+         */
+        public Builder cacheControl(String cacheControl) {
+            this.cacheControl = cacheControl;
+            return this;
+        }
+
         public FileProcessingRequest build() {
             return new FileProcessingRequest(
                 file, directory, maxFileSize, allowedMimeTypes,
-                maxWidth, maxHeight, enableWebpOptimization
+                maxWidth, maxHeight, enableWebpOptimization, cacheControl
             );
         }
     }

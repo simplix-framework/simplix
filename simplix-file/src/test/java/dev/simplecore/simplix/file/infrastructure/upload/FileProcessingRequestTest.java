@@ -31,6 +31,7 @@ class FileProcessingRequestTest {
         assertThat(request.maxWidth()).isNull();
         assertThat(request.maxHeight()).isNull();
         assertThat(request.enableWebpOptimization()).isNull();
+        assertThat(request.cacheControl()).isNull();
     }
 
     @Test
@@ -68,6 +69,7 @@ class FileProcessingRequestTest {
             .maxWidth(2048)
             .maxHeight(2048)
             .enableWebpOptimization(true)
+            .cacheControl("private, no-store")
             .build();
 
         assertThat(request.file()).isSameAs(mockFile);
@@ -77,6 +79,7 @@ class FileProcessingRequestTest {
         assertThat(request.maxWidth()).isEqualTo(2048);
         assertThat(request.maxHeight()).isEqualTo(2048);
         assertThat(request.enableWebpOptimization()).isTrue();
+        assertThat(request.cacheControl()).isEqualTo("private, no-store");
     }
 
     @Test
@@ -85,6 +88,26 @@ class FileProcessingRequestTest {
         FileProcessingRequest request = FileProcessingRequest.builder(mockFile).build();
 
         assertThat(request.directory()).isNull();
+    }
+
+    @Test
+    @DisplayName("Should leave the Cache-Control unset in builder and factories when not specified")
+    void shouldLeaveCacheControlUnsetWhenNotSpecified() {
+        assertThat(FileProcessingRequest.builder(mockFile).build().cacheControl()).isNull();
+        assertThat(FileProcessingRequest.of(mockFile, "uploads").cacheControl()).isNull();
+        assertThat(FileProcessingRequest.forImage(mockFile, 1024, 768).cacheControl()).isNull();
+        assertThat(FileProcessingRequest.forImage(mockFile).cacheControl()).isNull();
+    }
+
+    @Test
+    @DisplayName("Should create full record with a Cache-Control")
+    void shouldCreateFullRecordWithCacheControl() {
+        FileProcessingRequest request = new FileProcessingRequest(
+            mockFile, "dir", null, null, 800, 600, false, "no-store"
+        );
+
+        assertThat(request.directory()).isEqualTo("dir");
+        assertThat(request.cacheControl()).isEqualTo("no-store");
     }
 
     @Test
@@ -104,5 +127,6 @@ class FileProcessingRequestTest {
         assertThat(request.maxWidth()).isEqualTo(800);
         assertThat(request.maxHeight()).isEqualTo(600);
         assertThat(request.enableWebpOptimization()).isFalse();
+        assertThat(request.cacheControl()).isNull();
     }
 }

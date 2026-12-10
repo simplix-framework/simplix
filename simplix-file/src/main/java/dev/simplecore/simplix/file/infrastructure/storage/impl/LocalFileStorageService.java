@@ -39,6 +39,9 @@ import java.util.HexFormat;
  * Every path is resolved against the base directory (a thumbnail against the thumbnail cache
  * directory) and refused when it leads outside, whether it was built for a new file or handed in
  * as a stored path.
+ * <p>
+ * A file on disk carries no response headers, so the {@code Cache-Control} given to
+ * {@code store} is ignored.
  */
 @Service
 @ConditionalOnProperty(name = "simplix.file.storage.provider", havingValue = "local", matchIfMissing = true)

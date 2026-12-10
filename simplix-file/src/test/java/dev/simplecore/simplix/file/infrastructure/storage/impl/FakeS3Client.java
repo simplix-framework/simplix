@@ -56,10 +56,12 @@ final class FakeS3Client implements S3Client {
     record StoredObject(byte[] data, String contentType) {
     }
 
-    private record Upload(String key, String contentType, Map<Integer, byte[]> parts) {
+    private record Upload(String key, String contentType, String cacheControl, Map<Integer, byte[]> parts) {
     }
 
     final Map<String, StoredObject> objects = new ConcurrentHashMap<>();
+    /** The Cache-Control of every object stored with one, by key. */
+    final Map<String, String> cacheControls = new ConcurrentHashMap<>();
     final List<String> calls = Collections.synchronizedList(new ArrayList<>());
     final List<Integer> partLengths = Collections.synchronizedList(new ArrayList<>());
     final List<Long> outstandingAtPart = Collections.synchronizedList(new ArrayList<>());
@@ -137,6 +139,9 @@ final class FakeS3Client implements S3Client {
             throw SdkClientException.create("content length " + request.contentLength() + " but body " + data.length);
         }
         objects.put(request.key(), new StoredObject(data, request.contentType()));
+        if (request.cacheControl() != null) {
+            cacheControls.put(request.key(), request.cacheControl());
+        }
         return PutObjectResponse.builder().eTag("\"single\"").build();
     }
 
@@ -144,7 +149,7 @@ final class FakeS3Client implements S3Client {
     public CreateMultipartUploadResponse createMultipartUpload(CreateMultipartUploadRequest request) {
         touch("createMultipartUpload");
         String id = "upload-" + uploadCounter.incrementAndGet();
-        uploads.put(id, new Upload(request.key(), request.contentType(), new TreeMap<>()));
+        uploads.put(id, new Upload(request.key(), request.contentType(), request.cacheControl(), new TreeMap<>()));
         return CreateMultipartUploadResponse.builder().uploadId(id).build();
     }
 
@@ -186,6 +191,9 @@ final class FakeS3Client implements S3Client {
             assembled.writeBytes(data);
         }
         objects.put(upload.key(), new StoredObject(assembled.toByteArray(), upload.contentType()));
+        if (upload.cacheControl() != null) {
+            cacheControls.put(upload.key(), upload.cacheControl());
+        }
         return CompleteMultipartUploadResponse.builder().build();
     }
 

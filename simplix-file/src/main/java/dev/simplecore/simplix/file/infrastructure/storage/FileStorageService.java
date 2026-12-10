@@ -42,6 +42,29 @@ public interface FileStorageService {
     StoredFileInfo store(InputStream inputStream, String originalName, String mimeType, String directory);
 
     /**
+     * Store a file together with the {@code Cache-Control} the storage returns on every read of it.
+     * <p>
+     * S3 compatible storage stores the value with the object, so the bucket, a signed link and a
+     * CDN in front of the bucket all answer with it. Local storage keeps no such value and stores
+     * the file as the method without this parameter does.
+     *
+     * @param inputStream  file content stream
+     * @param originalName original filename
+     * @param mimeType     MIME type of the file
+     * @param directory    target directory path
+     * @param cacheControl {@code Cache-Control} value stored with the file; null or blank stores none
+     * @return stored file information
+     * @throws IllegalArgumentException when the storage keeps the value and it holds a control character
+     * @implSpec The default implementation ignores {@code cacheControl} and calls
+     * {@link #store(InputStream, String, String, String)}.
+     */
+    default StoredFileInfo store(
+        InputStream inputStream, String originalName, String mimeType, String directory, String cacheControl
+    ) {
+        return store(inputStream, originalName, mimeType, directory);
+    }
+
+    /**
      * Retrieve a file from storage.
      *
      * @param storedPath full stored path (relative to base)
