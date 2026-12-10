@@ -164,12 +164,26 @@ public class S3FileStorageService implements FileStorageService {
 
     @Override
     public StoredFileInfo store(InputStream inputStream, String originalName, String mimeType, String directory) {
+        return store(inputStream, originalName, mimeType, directory, null);
+    }
+
+    /**
+     * {@inheritDoc}
+     * <p>
+     * The value is set on the single request of a short stream and on the start of a multipart
+     * upload, so the object carries it whichever way it is sent.
+     */
+    @Override
+    public StoredFileInfo store(
+        InputStream inputStream, String originalName, String mimeType, String directory, String cacheControl
+    ) {
+        String objectCacheControl = objectCacheControl(cacheControl);
         StoredKey key = StoredKey.create(directory, originalName);
         MessageDigest digest = Digests.sha256();
 
         return withHolder(holder -> {
             try {
-                long size = upload(holder, key.storedPath(), mimeType, inputStream, digest);
+                long size = upload(holder, key.storedPath(), mimeType, objectCacheControl, inputStream, digest);
                 log.debug("Stored file to S3: {} -> {}", originalName, key.storedPath());
                 return new StoredFileInfo(
                     originalName,
@@ -418,10 +432,7 @@ public class S3FileStorageService implements FileStorageService {
         if (containsControlCharacter(contentType)) {
             throw new IllegalArgumentException("mimeType must not contain control characters");
         }
-        String objectCacheControl = cacheControl == null || cacheControl.isBlank() ? null : cacheControl.strip();
-        if (objectCacheControl != null && containsControlCharacter(objectCacheControl)) {
-            throw new IllegalArgumentException("cacheControl must not contain control characters");
-        }
+        String objectCacheControl = objectCacheControl(cacheControl);
 
         StoredKey key = StoredKey.create(directory, originalName);
 
@@ -539,8 +550,8 @@ public class S3FileStorageService implements FileStorageService {
      * Send the stream to the bucket and return the number of bytes sent. The digest sees every byte
      * once while it streams.
      */
-    private long upload(S3ClientHolder holder, String key, String mimeType, InputStream inputStream,
-                        MessageDigest digest) throws IOException {
+    private long upload(S3ClientHolder holder, String key, String mimeType, String cacheControl,
+                        InputStream inputStream, MessageDigest digest) throws IOException {
         String bucket = holder.config().getBucket();
         int partSize = holder.config().effectivePartSizeBytes();
 
@@ -549,7 +560,7 @@ public class S3FileStorageService implements FileStorageService {
 
         byte[] first = source.readNBytes(Math.min(partSize, FIRST_READ_BYTES));
         if (first.length < Math.min(partSize, FIRST_READ_BYTES)) {
-            putSingle(holder, bucket, key, mimeType, first, first.length);
+            putSingle(holder, bucket, key, mimeType, cacheControl, first, first.length);
             return first.length;
         }
 
@@ -557,20 +568,21 @@ public class S3FileStorageService implements FileStorageService {
         System.arraycopy(first, 0, buffer, 0, first.length);
         int filled = first.length + source.readNBytes(buffer, first.length, partSize - first.length);
         if (filled < partSize || !hasMore(source)) {
-            putSingle(holder, bucket, key, mimeType, buffer, filled);
+            putSingle(holder, bucket, key, mimeType, cacheControl, buffer, filled);
             return filled;
         }
 
-        return uploadMultipart(holder, bucket, key, mimeType, source, buffer, partSize);
+        return uploadMultipart(holder, bucket, key, mimeType, cacheControl, source, buffer, partSize);
     }
 
-    private void putSingle(S3ClientHolder holder, String bucket, String key, String mimeType,
+    private void putSingle(S3ClientHolder holder, String bucket, String key, String mimeType, String cacheControl,
                            byte[] data, int length) {
         PutObjectRequest putRequest = PutObjectRequest.builder()
             .bucket(bucket)
             .key(key)
             .contentType(mimeType)
             .contentLength((long) length)
+            .cacheControl(cacheControl)
             .build();
 
         holder.client().putObject(putRequest,
@@ -583,12 +595,14 @@ public class S3FileStorageService implements FileStorageService {
      * attached to the original exception as suppressed and never replaces it.
      */
     private long uploadMultipart(S3ClientHolder holder, String bucket, String key, String mimeType,
-                                 PushbackInputStream source, byte[] buffer, int partSize) throws IOException {
+                                 String cacheControl, PushbackInputStream source, byte[] buffer,
+                                 int partSize) throws IOException {
         S3Client client = holder.client();
         String uploadId = client.createMultipartUpload(CreateMultipartUploadRequest.builder()
             .bucket(bucket)
             .key(key)
             .contentType(mimeType)
+            .cacheControl(cacheControl)
             .build()).uploadId();
 
         try {
@@ -855,6 +869,23 @@ public class S3FileStorageService implements FileStorageService {
         if (validFor.isZero() || validFor.isNegative() || validFor.compareTo(MAX_SIGNED_LIFETIME) > 0) {
             throw new IllegalArgumentException("A signed URL lives from one second to seven days, got " + validFor);
         }
+    }
+
+    /**
+     * The {@code Cache-Control} an object is stored with: the value without the whitespace around
+     * it, or null for a null or blank value.
+     *
+     * @throws IllegalArgumentException when the value holds a control character
+     */
+    private static String objectCacheControl(String cacheControl) {
+        if (cacheControl == null || cacheControl.isBlank()) {
+            return null;
+        }
+        String value = cacheControl.strip();
+        if (containsControlCharacter(value)) {
+            throw new IllegalArgumentException("cacheControl must not contain control characters");
+        }
+        return value;
     }
 
     private static boolean containsControlCharacter(String value) {

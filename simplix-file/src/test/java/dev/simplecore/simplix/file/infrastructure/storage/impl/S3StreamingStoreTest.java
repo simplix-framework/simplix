@@ -87,6 +87,69 @@ class S3StreamingStoreTest {
     }
 
     @Test
+    @DisplayName("Should store the Cache-Control with an object sent as a single request")
+    void shouldStoreCacheControlOnSingleRequest() {
+        StoredFileInfo info = service.store(
+            new GeneratedBytes(1000), "clip.mp4", "video/mp4", "videos", "private, no-store");
+
+        assertThat(fake().calls).contains("putObject").doesNotContain("createMultipartUpload");
+        assertThat(fake().cacheControls).containsEntry(info.storedPath(), "private, no-store");
+        assertThat(info.storedPath()).startsWith("videos/");
+        assertThat(info.checksum()).isEqualTo(GeneratedBytes.sha256Hex(1000));
+    }
+
+    @Test
+    @DisplayName("Should store the Cache-Control with an object sent as a multipart upload")
+    void shouldStoreCacheControlOnMultipartUpload() {
+        StoredFileInfo info = service.store(
+            new GeneratedBytes(PART + 1L), "clip.mp4", "video/mp4", "videos", "private, no-store");
+
+        assertThat(fake().calls).contains("completeMultipartUpload").doesNotContain("putObject");
+        assertThat(fake().cacheControls).containsEntry(info.storedPath(), "private, no-store");
+        assertThat(info.checksum()).isEqualTo(GeneratedBytes.sha256Hex(PART + 1L));
+    }
+
+    @Test
+    @DisplayName("Should strip the whitespace around the Cache-Control")
+    void shouldStripCacheControl() {
+        StoredFileInfo info = service.store(
+            new GeneratedBytes(10), "clip.mp4", "video/mp4", "videos", "  no-store  ");
+
+        assertThat(fake().cacheControls).containsEntry(info.storedPath(), "no-store");
+    }
+
+    @Test
+    @DisplayName("Should store no Cache-Control for a null or blank value, or without the argument")
+    void shouldStoreNoCacheControlForNullOrBlank() {
+        for (String cacheControl : new String[]{null, "", "   "}) {
+            service.store(new GeneratedBytes(10), "clip.mp4", "video/mp4", "videos", cacheControl);
+            service.store(new GeneratedBytes(PART + 1L), "clip.mp4", "video/mp4", "videos", cacheControl);
+        }
+        store(new GeneratedBytes(10));
+        store(new GeneratedBytes(PART + 1L));
+
+        assertThat(fake().objects).hasSize(8);
+        assertThat(fake().cacheControls).isEmpty();
+    }
+
+    @Test
+    @DisplayName("Should refuse a Cache-Control with a control character and send nothing")
+    void shouldRefuseCacheControlWithControlCharacter() {
+        int callsBefore = fake().calls.size();
+
+        assertThatThrownBy(() -> service.store(
+            new GeneratedBytes(10), "clip.mp4", "video/mp4", "videos", "no-store\r\nX-Evil: 1"))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("cacheControl");
+        assertThatThrownBy(() -> service.store(
+            new GeneratedBytes(10), "clip.mp4", "video/mp4", "videos", "no\u0000store"))
+            .isInstanceOf(IllegalArgumentException.class);
+
+        assertThat(fake().calls).hasSize(callsBefore);
+        assertThat(fake().objects).isEmpty();
+    }
+
+    @Test
     @DisplayName("Should not send an empty part when the stream ends on a part boundary")
     void shouldNotSendEmptyPartOnBoundary() {
         StoredFileInfo info = store(new GeneratedBytes(2L * PART));

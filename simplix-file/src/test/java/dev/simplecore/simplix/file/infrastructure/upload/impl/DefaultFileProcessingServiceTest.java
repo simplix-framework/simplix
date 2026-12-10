@@ -452,6 +452,119 @@ class DefaultFileProcessingServiceTest {
     }
 
     @Nested
+    @DisplayName("Cache-Control")
+    class StoredCacheControl {
+
+        private static final String CACHE_CONTROL = "private, no-store";
+
+        private void givenFile(String filename, String mimeType, FileCategory category) throws IOException {
+            String extension = filename.substring(filename.lastIndexOf('.') + 1);
+            when(mockFile.getContentType()).thenReturn(mimeType);
+            when(mockFile.getOriginalFilename()).thenReturn(filename);
+            when(mockFile.getInputStream()).thenReturn(new ByteArrayInputStream("data".getBytes()));
+            lenient().when(mockFile.getSize()).thenReturn(50000L);
+            lenient().when(fileValidator.determineFileCategory(mimeType, extension)).thenReturn(category);
+        }
+
+        private void givenImagePipeline(String mimeType, int width, int height) throws IOException {
+            lenient().when(imageProcessingService.isSupported(mimeType)).thenReturn(true);
+            when(imageProperties.getDefaultMaxWidth()).thenReturn(1024);
+            when(imageProperties.getDefaultMaxHeight()).thenReturn(1024);
+            when(imageProperties.getOptimization()).thenReturn(optimizationConfig);
+            when(imageProcessingService.extractMetadata(any(InputStream.class)))
+                .thenReturn(new ImageMetadata(width, height, "PNG"));
+        }
+
+        private void givenStoreWithCacheControlReturnsPath() {
+            when(storageService.store(any(InputStream.class), anyString(), anyString(), anyString(), eq(CACHE_CONTROL)))
+                .thenAnswer(invocation -> new StoredFileInfo(
+                    invocation.getArgument(1), "uuid",
+                    invocation.getArgument(3) + "/uuid",
+                    invocation.getArgument(2), 4L, "", "checksum"));
+        }
+
+        private FileProcessingRequest requestWithCacheControl() {
+            return FileProcessingRequest.builder(mockFile).cacheControl(CACHE_CONTROL).build();
+        }
+
+        @Test
+        @DisplayName("Should store a generic file with the Cache-Control the request names")
+        void shouldStoreGenericFileWithCacheControl() throws IOException {
+            givenFile("clip.mp4", "video/mp4", FileCategory.VIDEO);
+            givenStoreWithCacheControlReturnsPath();
+
+            ProcessedFileResult result = service.processAndStore(requestWithCacheControl());
+
+            assertThat(result.storedInfo().storedPath()).startsWith("videos/");
+            verify(storageService).store(any(InputStream.class), eq("clip.mp4"), eq("video/mp4"), eq("videos"), eq(CACHE_CONTROL));
+            verify(storageService, never()).store(any(InputStream.class), anyString(), anyString(), anyString());
+        }
+
+        @Test
+        @DisplayName("Should store an unchanged image with the Cache-Control the request names")
+        void shouldStoreUnchangedImageWithCacheControl() throws IOException {
+            givenFile("icon.png", "image/png", FileCategory.IMAGE);
+            givenImagePipeline("image/png", 100, 100);
+            when(optimizationConfig.isEnableWebpConversion()).thenReturn(false);
+            givenStoreWithCacheControlReturnsPath();
+
+            service.processAndStore(requestWithCacheControl());
+
+            verify(storageService).store(any(InputStream.class), eq("icon.png"), eq("image/png"), eq("images"), eq(CACHE_CONTROL));
+        }
+
+        @Test
+        @DisplayName("Should store an image converted to WebP with the Cache-Control the request names")
+        void shouldStoreConvertedImageWithCacheControl() throws IOException {
+            givenFile("icon.png", "image/png", FileCategory.IMAGE);
+            givenImagePipeline("image/png", 100, 100);
+            when(optimizationConfig.isEnableWebpConversion()).thenReturn(true);
+            when(imageProcessingService.isWebpSupported()).thenReturn(true);
+            when(optimizationConfig.canConvertToWebp("image/png")).thenReturn(true);
+            when(optimizationConfig.getMinSizeForOptimization()).thenReturn(10240L);
+            when(optimizationConfig.getWebpQuality()).thenReturn(80);
+            when(imageProcessingService.optimizeAndConvertToWebp(any(InputStream.class), eq(1024), eq(1024), eq(80)))
+                .thenReturn(new ProcessedImage("webp".getBytes(), "image/webp", 100, 100));
+            givenStoreWithCacheControlReturnsPath();
+
+            ProcessedFileResult result = service.processAndStore(requestWithCacheControl());
+
+            assertThat(result.wasOptimized()).isTrue();
+            verify(storageService).store(any(InputStream.class), eq("icon.webp"), eq("image/webp"), eq("images"), eq(CACHE_CONTROL));
+        }
+
+        @Test
+        @DisplayName("Should store a resized image with the Cache-Control the request names")
+        void shouldStoreResizedImageWithCacheControl() throws IOException {
+            givenFile("large.png", "image/png", FileCategory.IMAGE);
+            givenImagePipeline("image/png", 2000, 1500);
+            when(optimizationConfig.isEnableWebpConversion()).thenReturn(false);
+            when(imageProperties.isResizeOnUpload()).thenReturn(true);
+            when(imageProcessingService.resizeIfExceeds(any(InputStream.class), eq(1024), eq(1024)))
+                .thenReturn(new ProcessedImage("resized".getBytes(), "image/png", 1024, 768));
+            givenStoreWithCacheControlReturnsPath();
+
+            service.processAndStore(requestWithCacheControl());
+
+            verify(storageService).store(any(InputStream.class), eq("large.png"), eq("image/png"), eq("images"), eq(CACHE_CONTROL));
+        }
+
+        @Test
+        @DisplayName("Should make the storage call without a Cache-Control when the request names none")
+        void shouldStoreWithoutCacheControlWhenRequestNamesNone() throws IOException {
+            givenFile("clip.mp4", "video/mp4", FileCategory.VIDEO);
+            when(storageService.store(any(InputStream.class), eq("clip.mp4"), eq("video/mp4"), eq("videos")))
+                .thenReturn(createStoredFileInfo("clip.mp4", "mp4", "video/mp4"));
+
+            service.processAndStore(FileProcessingRequest.builder(mockFile).build());
+
+            verify(storageService).store(any(InputStream.class), eq("clip.mp4"), eq("video/mp4"), eq("videos"));
+            verify(storageService, never())
+                .store(any(InputStream.class), anyString(), anyString(), anyString(), any());
+        }
+    }
+
+    @Nested
     @DisplayName("processAndStoreImage()")
     class ProcessAndStoreImage {
 
