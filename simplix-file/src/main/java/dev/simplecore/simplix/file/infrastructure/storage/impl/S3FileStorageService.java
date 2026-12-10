@@ -385,6 +385,13 @@ public class S3FileStorageService implements FileStorageService {
 
     @Override
     public PresignedUpload createDirectUpload(
+        String directory, String originalName, String mimeType, long contentLength, Duration validFor
+    ) {
+        return createDirectUpload(directory, originalName, mimeType, contentLength, validFor, null);
+    }
+
+    @Override
+    public PresignedUpload createDirectUpload(
         String directory, String originalName, String mimeType, long contentLength, Duration validFor,
         String cacheControl
     ) {
