@@ -20,6 +20,9 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -30,6 +33,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
@@ -103,6 +107,144 @@ class SseStreamSessionTest {
                 throw new AssertionError("Condition not met within 5s");
             }
             Thread.onSpinWait();
+        }
+    }
+
+    /** A session that writes nothing until it was handed its first event. */
+    private SseStreamSession unopenedSession(Executor executor, int capacity) {
+        return SseStreamSession.unopened(streamSession, emitter, objectMapper, executor, capacity);
+    }
+
+    /** The events the emitter was handed, each as the text of an SSE event, in the order they arrived. */
+    private List<String> recordEvents() throws IOException {
+        List<String> written = Collections.synchronizedList(new ArrayList<>());
+        doAnswer(invocation -> {
+            SseEmitter.SseEventBuilder event = invocation.getArgument(0);
+            StringBuilder text = new StringBuilder();
+            event.build().forEach(part -> text.append(part.getData()));
+            written.add(text.toString());
+            return null;
+        }).when(emitter).send(any(SseEmitter.SseEventBuilder.class));
+        return written;
+    }
+
+    private static StreamMessage numbered(String producer, int number) {
+        return StreamMessage.data(SubscriptionKey.of("flood", Map.of()), producer + "#" + number);
+    }
+
+    @Nested
+    @DisplayName("open()")
+    class OpenMethod {
+
+        @Test
+        @DisplayName("messages sent before the first event wait, and follow it in the order they were sent")
+        void queuedMessagesFollowTheFirstEvent() throws IOException {
+            List<String> written = recordEvents();
+            SseStreamSession session = unopenedSession(Runnable::run, QUEUE_CAPACITY);
+
+            assertThat(session.send(numbered("a", 1))).isTrue();
+            assertThat(session.send(numbered("a", 2))).isTrue();
+            assertThat(written).isEmpty();
+
+            session.open(StreamMessage.connected(streamSession.getId()));
+
+            assertThat(written).hasSize(3);
+            assertThat(written.get(0)).contains("event:connected");
+            assertThat(written.get(1)).contains("event:data").contains("\"payload\":\"a#1\"");
+            assertThat(written.get(2)).contains("event:data").contains("\"payload\":\"a#2\"");
+        }
+
+        @Test
+        @DisplayName("the first event is handed to the emitter by the calling thread, not by the writer pool")
+        void firstEventIsWrittenByTheCaller() throws IOException {
+            List<String> written = recordEvents();
+            ManualExecutor executor = new ManualExecutor();
+            SseStreamSession session = unopenedSession(executor, QUEUE_CAPACITY);
+
+            session.open(StreamMessage.connected(streamSession.getId()));
+
+            assertThat(written).hasSize(1);
+            assertThat(written.get(0)).contains("event:connected");
+            assertThat(executor.tasks).isEmpty();
+
+            session.send(numbered("a", 1));
+            assertThat(written).hasSize(1);
+            executor.runAll();
+            assertThat(written).hasSize(2);
+        }
+
+        @Test
+        @DisplayName("a flood of messages from several threads while the session opens never precedes the first event")
+        void floodDuringOpenStaysBehindTheFirstEvent() throws Exception {
+            int producers = 4;
+            int perProducer = 500;
+            for (int round = 0; round < 20; round++) {
+                List<String> written = recordEvents();
+                realExecutor = Executors.newFixedThreadPool(4);
+                SseStreamSession session = unopenedSession(realExecutor, producers * perProducer);
+                ExecutorService flood = Executors.newFixedThreadPool(producers);
+                CountDownLatch started = new CountDownLatch(producers);
+                CountDownLatch done = new CountDownLatch(producers);
+                for (int p = 0; p < producers; p++) {
+                    String producer = "p" + p;
+                    flood.execute(() -> {
+                        started.countDown();
+                        for (int i = 0; i < perProducer; i++) {
+                            session.send(numbered(producer, i));
+                        }
+                        done.countDown();
+                    });
+                }
+                assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+
+                session.open(StreamMessage.connected(streamSession.getId()));
+
+                assertThat(done.await(5, TimeUnit.SECONDS)).isTrue();
+                awaitTrue(() -> written.size() == producers * perProducer + 1);
+                flood.shutdownNow();
+                realExecutor.shutdownNow();
+
+                assertThat(written.get(0)).contains("event:connected");
+                for (int p = 0; p < producers; p++) {
+                    String producer = "\"payload\":\"p" + p + "#";
+                    List<String> own = written.stream().filter(event -> event.contains(producer)).toList();
+                    assertThat(own).hasSize(perProducer);
+                    for (int i = 0; i < perProducer; i++) {
+                        assertThat(own.get(i)).contains(producer + i + "\"");
+                    }
+                }
+                reset(emitter);
+            }
+        }
+
+        @Test
+        @DisplayName("a first event that cannot be written is reported to the caller, and nothing queued is written")
+        void failingFirstEventIsThrown() throws IOException {
+            doThrow(new IllegalStateException("ResponseBodyEmitter has already completed"))
+                    .when(emitter).send(any(SseEmitter.SseEventBuilder.class));
+            ManualExecutor executor = new ManualExecutor();
+            SseStreamSession session = unopenedSession(executor, QUEUE_CAPACITY);
+            session.send(numbered("a", 1));
+
+            assertThatThrownBy(() -> session.open(StreamMessage.connected(streamSession.getId())))
+                    .isInstanceOf(IllegalStateException.class);
+
+            executor.runAll();
+            verify(emitter, times(1)).send(any(SseEmitter.SseEventBuilder.class));
+        }
+
+        @Test
+        @DisplayName("a session closed before its first event completes the emitter without writing what was queued")
+        void closedBeforeOpenWritesNothing() throws IOException {
+            SseStreamSession session = unopenedSession(Runnable::run, QUEUE_CAPACITY);
+            session.send(numbered("a", 1));
+
+            session.close();
+
+            verify(emitter, never()).send(any(SseEmitter.SseEventBuilder.class));
+            verify(emitter).complete();
+            assertThatThrownBy(() -> session.open(StreamMessage.connected(streamSession.getId())))
+                    .isInstanceOf(IllegalStateException.class);
         }
     }
 

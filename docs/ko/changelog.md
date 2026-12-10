@@ -12,6 +12,7 @@ SimpliX의 주요 변경 내용을 기록합니다. 항목에 연결된 GitHub �
 - **PostgreSQL을 스트림 브로커로 사용 (simplix-stream)**
   - `simplix.stream.distributed.broker: POSTGRES`에서 애플리케이션의 `DataSource`로 `LISTEN`/`NOTIFY`를 실행해 인스턴스 간에 스트림 데이터를 전달하고, 권고 잠금으로 수집 인스턴스를 선출. 다른 서버가 필요 없음
   - 인스턴스는 풀의 연결 하나로 `LISTEN`하고, 그 연결이 끊기면 5초마다 다시 시도. `DataSource`가 PostgreSQL이 아니면 시작을 거부
+  - 끊겼던 `LISTEN`을 다시 시작한 인스턴스는 SSE 세션을 종료. 클라이언트는 다시 연결해 그동안 받지 못한 데이터를 조회. 처음 시작할 때는 종료하지 않음
   - `NOTIFY`로 보낼 수 없는 메시지(8000바이트 이상)는 이벤트가 발생한 인스턴스에만 전달하고 오류 로그를 기록
   - `simplix.stream.distributed.postgres.channel`로 채널 이름을 지정
 
@@ -43,6 +44,11 @@ SimpliX의 주요 변경 내용을 기록합니다. 항목에 연결된 GitHub �
   - 로컬 저장소는 이 값을 무시. 레코드 `FileProcessingRequest`에 여덟 번째 구성 요소를 추가했으며, 인자 일곱 개 생성자는 기존처럼 `Cache-Control`이 없는 요청을 생성
 
 #### 수정 사항
+- **SSE 응답의 첫 이벤트를 요청 스레드에서 전송하도록 수정 (simplix-stream)**
+  - `connected`와 `reconnected`를 쓰기 스레드에서 전송해, 요청 스레드가 필터 체인을 빠져나오는 동안 쓰기 스레드가 응답을 커밋하던 문제를 수정. 커밋할 때 실행되는 작업을 두 스레드가 동시에 실행해 Spring Security 응답 헤더가 중복되거나 일부만 전송되었고, 연결이 Tomcat `MimeHeaders`의 `NullPointerException`으로 실패하거나, Spring Session을 사용하면 새 HTTP 세션을 두 번 저장해 `connected` 직후 스트림이 종료되었음
+  - 첫 이벤트는 요청 스레드에서 전송하고 응답도 요청 스레드에서 커밋. 그동안 세션에 전송된 메시지는 첫 이벤트 뒤에 순서대로 전달. 이벤트 이름, 식별자, 페이로드는 기존과 같음
+  - 응답을 시작하는 중에 실패한 연결의 세션을 타임아웃까지 유지하지 않고 바로 종료. 재연결 중이던 세션은 유예 기간 상태로 되돌림
+
 - **파일 이름으로 저장 경로를 바꿀 수 없도록 수정 (simplix-file)**
   - 저장 이름이 원본 이름의 마지막 점 뒤 전체를 확장자로 사용해, `a.mp4/../../../../x` 같은 이름의 `/`와 `..`이 저장 경로에 포함되던 문제를 수정. 로컬 저장소는 날짜 폴더 밖에 파일을 기록했고, S3 키에는 `..` 세그먼트가 포함되었음
   - 확장자는 ASCII 영문자와 숫자 1~16자일 때만 유지. 확장자가 이 형식이 아닌 이름은 무작위 식별자만으로 저장하며, 이때 `StoredFileInfo.extension()`은 빈 값. `StoredFileInfo.extractExtension`의 반환값은 기존과 같음
