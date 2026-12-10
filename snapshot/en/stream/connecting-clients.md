@@ -113,6 +113,7 @@ simplix:
 | `/reconnect` within the grace period | the session is `CONNECTED` again, with its subscriptions |
 | the grace period passes | the session is `TERMINATED`, and collectors nobody else subscribes to stop |
 | a client falls behind by `send.queue-capacity` messages (256) | the session is closed; the client connects again and receives current data |
+| with the broker `POSTGRES`, the instance listens again after it could not | the SSE sessions of the instance are closed; the client connects again and reads its data again |
 
 A client has to expect the connection to end and to open it again. `/reconnect` authenticates with the `Authorization` header only; a client that connects with tickets opens a new session with a new ticket and subscribes again, as the client below does.
 

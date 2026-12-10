@@ -9,7 +9,7 @@ The parts between a subscription and a message on the wire, what the module regi
 3. `SubscriptionManager` compares the list with the current one and applies the `SubscriptionDiff`.
 4. For a collector resource, `SchedulerManager` adds the session to the `SubscriptionScheduler` of the key, or creates one. A scheduler runs the collector at its interval for all its subscribers and stops when the last one leaves.
 5. For an event resource, `EventStreamHandler` records the session in the `EventSubscriberRegistry` and waits for events.
-6. Collected data and events become a `StreamMessage`. The `BroadcastService` hands it to the `MessageSender` of each subscribed session, which queues it and writes it to the connection on a writer thread.
+6. Collected data and events become a `StreamMessage`. The `BroadcastService` hands it to the `MessageSender` of each subscribed session, which queues it and writes it to the connection on a writer thread. The first event of an SSE response (`connected` or `reconnected`) is the exception: the thread that handles the request writes it and so commits the response, and what was queued meanwhile follows it in order.
 
 ## What the module registers
 
@@ -19,7 +19,7 @@ The parts between a subscription and a message on the wire, what the module regi
 |---|---|---|
 | `SimpliXStreamCoreConfiguration` | always | `SessionManager`, `SubscriptionManager`, `SchedulerManager`, the thread pools, and in local mode `LocalSessionRegistry` and `LocalBroadcaster` |
 | `SimpliXStreamSecurityConfiguration` | always | `StreamAuthorizationService`, `ConnectTicketService`, a `SessionValidator` that accepts every session |
-| `SimpliXStreamSseConfiguration` | in a servlet web application | the asynchronous request timeout, set to `session.timeout`; `SseStreamController` itself is found by component scanning |
+| `SimpliXStreamSseConfiguration` | in a servlet web application | the asynchronous request timeout, set to `session.timeout`, and the `SseFirstEventInterceptor`, which releases the session of a connect or reconnect request that failed while its response was started; `SseStreamController` itself is found by component scanning |
 | `SimpliXStreamWebSocketConfiguration` | `websocket.enabled` and Spring WebSocket on the classpath | the STOMP endpoint and `WebSocketStreamHandler` |
 | `SimpliXStreamEventSourceConfiguration` | `event-source.enabled` | `SimpliXStreamEventSourceRegistry`, `EventSubscriberRegistry`, `EventStreamHandler` |
 | `SimpliXStreamPersistenceConfiguration` | `persistence.enabled` and JPA | `DbSessionRegistry`, `StreamServerManager`, `StreamStatisticsService` and the repositories |
