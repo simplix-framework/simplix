@@ -42,6 +42,7 @@ ProcessedFileResult result = fileProcessingService.processAndStore(request);
 | `allowedMimeTypes` | `simplix.file.allowed-mime-types` | the content types accepted |
 | `maxWidth`, `maxHeight` | `simplix.file.image.default-max-width` and `-height`, 2048 | the size an image is reduced to |
 | `enableWebpOptimization` | follows the configuration | `false` keeps this image out of the WebP conversion |
+| `cacheControl` | not set: none is stored | the `Cache-Control` the S3 store keeps with the file and returns on every read, such as `private, no-store`; the local store ignores it |
 
 ## Where a file is stored
 
@@ -124,7 +125,7 @@ attachment.setChecksum(result.getChecksum());         // 64 hexadecimal characte
 | `width()`, `height()` | the size of a stored image |
 | `wasOptimized()` | whether an image was converted to WebP |
 
-Keep the stored path, the original name, the type and the size in a table of your own. The stored name is a random identifier with the extension, so the original name is the only place the name the user chose survives. The checksum is the SHA-256 of the stored bytes.
+Keep the stored path, the original name, the type and the size in a table of your own. The stored name is a random identifier with the extension, or the identifier alone when the extension is not 1 to 16 ASCII letters and digits, so the original name is the only place the name the user chose survives. The checksum is the SHA-256 of the stored bytes.
 
 ## Errors
 

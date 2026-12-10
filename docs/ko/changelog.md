@@ -35,8 +35,28 @@ SimpliX의 주요 변경 내용을 기록합니다. 항목에 연결된 GitHub �
 - **직접 업로드한 객체의 Cache-Control 지정 (simplix-file)**
   - `FileStorageService.createDirectUpload(directory, originalName, mimeType, contentLength, validFor, cacheControl)`가 `Cache-Control`을 티켓의 서명에 포함. 클라이언트는 `PresignedUpload.headers()`의 `cache-control`을 그대로 전송하고, 버킷은 이 값을 객체와 함께 저장해 읽기 요청마다 반환
   - 헤더를 빼거나 다른 값을 보낸 업로드는 저장소가 거부. `null`이나 빈 값은 헤더에 서명하지 않으며, 이 인자가 없는 호출은 기존과 같이 동작
+  - 인자 여섯 개 메서드의 기본 구현은 `null`이나 빈 값이면 인자 다섯 개 메서드의 티켓을 반환. 인자 다섯 개 메서드만 재정의한 `FileStorageService` 구현은 두 호출에 모두 응답하고, 그 밖의 값에는 `UNSUPPORTED_OPERATION`을 발생시킴
+
+- **애플리케이션을 거쳐 저장하는 파일의 Cache-Control 지정 (simplix-file)**
+  - `FileProcessingRequest.builder(file).cacheControl("private, no-store")`로 업로드의 `Cache-Control`을 지정하고, 스트림은 `FileStorageService.store(inputStream, originalName, mimeType, directory, cacheControl)`로 지정
+  - S3 저장소는 단일 요청과 멀티파트 업로드 모두에서 이 값을 객체와 함께 저장하고, 버킷은 읽기 요청마다 이 값을 반환. 제어 문자가 포함된 값은 `IllegalArgumentException`을 발생시키고, `null`이나 빈 값이면 저장하지 않음
+  - 로컬 저장소는 이 값을 무시. 레코드 `FileProcessingRequest`에 여덟 번째 구성 요소를 추가했으며, 인자 일곱 개 생성자는 기존처럼 `Cache-Control`이 없는 요청을 생성
 
 #### 수정 사항
+- **파일 이름으로 저장 경로를 바꿀 수 없도록 수정 (simplix-file)**
+  - 저장 이름이 원본 이름의 마지막 점 뒤 전체를 확장자로 사용해, `a.mp4/../../../../x` 같은 이름의 `/`와 `..`이 저장 경로에 포함되던 문제를 수정. 로컬 저장소는 날짜 폴더 밖에 파일을 기록했고, S3 키에는 `..` 세그먼트가 포함되었음
+  - 확장자는 ASCII 영문자와 숫자 1~16자일 때만 유지. 확장자가 이 형식이 아닌 이름은 무작위 식별자만으로 저장하며, 이때 `StoredFileInfo.extension()`은 빈 값. `StoredFileInfo.extractExtension`의 반환값은 기존과 같음
+  - 로컬 저장소는 기본 폴더 밖으로 이어지는 모든 경로를 `INVALID_PATH`로 거부. `store`와 썸네일 경로에도 적용하며, 캐시 폴더 밖의 썸네일을 삭제하지 않음
+
+- **점 세그먼트가 있는 경로에 CloudFront 쿠키를 서명하지 않도록 수정 (simplix-file)**
+  - `CloudFrontCookieSigner.supports`가 경로의 시작 부분만 비교하고 `sign`이 `.`과 `..`을 허용해, `videos/../static/a`를 서명 대상 경로로 판정하고 쿠키를 반환하던 문제를 수정
+  - 빈 세그먼트나 `.`, `..` 세그먼트가 있는 경로에 `supports`는 `false`를 반환하고 `sign`은 `IllegalArgumentException`을 발생시킴
+
+- **직접 업로드 티켓 하나로 객체를 한 번만 생성하도록 수정 (simplix-file)**
+  - 서명된 PUT을 만료 전까지 다시 전송해, 애플리케이션이 이미 확인한 객체를 교체할 수 있던 문제를 수정. `createDirectUpload`가 `If-None-Match: *`를 서명에 포함하고 `PresignedUpload.headers()`에 `if-none-match`로 반환. 저장소는 두 번째 PUT에 상태 412로, 이 헤더가 없는 PUT에 상태 403으로 응답
+  - 객체를 삭제하면 같은 티켓으로 만료 전까지 객체를 다시 생성할 수 있음
+  - 업그레이드 시 조치: 티켓의 헤더를 그대로 전송하는 클라이언트는 변경할 필요가 없음. 버킷의 CORS 규칙에 허용할 요청 헤더를 나열했다면 `if-none-match`를 추가해야 함
+
 - **요청에 지정한 디렉터리에 이미지를 저장 (simplix-file)**
   - `DefaultFileProcessingService`가 요청에 지정한 디렉터리와 관계없이 처리한 이미지를 모두 `images`에 저장하던 문제를 수정. 변환한 이미지, 크기를 조정한 이미지, 변경하지 않은 이미지 모두 다른 파일처럼 요청의 디렉터리에 저장
   - 업그레이드 시 조치: `FileProcessingRequest.of(file, "documents")`로 업로드한 이미지의 저장 디렉터리가 `images`에서 `documents`로 바뀌며, 이전에 업로드한 파일의 저장 경로는 그대로 유효함. 이미지를 계속 `images`에 저장하려면 디렉터리를 지정하지 않아야 함

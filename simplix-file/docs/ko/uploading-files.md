@@ -42,6 +42,7 @@ ProcessedFileResult result = fileProcessingService.processAndStore(request);
 | `allowedMimeTypes` | `simplix.file.allowed-mime-types` | 허용하는 콘텐츠 타입 |
 | `maxWidth`, `maxHeight` | `simplix.file.image.default-max-width`, `-height`(2048) | 이미지를 축소하는 기준 크기 |
 | `enableWebpOptimization` | 설정을 따름 | `false`이면 이 이미지를 WebP로 변환하지 않습니다 |
+| `cacheControl` | 지정하지 않음. 저장하지 않습니다 | S3 저장소가 파일과 함께 저장하고 읽기 요청마다 반환하는 `Cache-Control`(예: `private, no-store`). 로컬 저장소는 무시합니다 |
 
 ## 저장 디렉터리 결정
 
@@ -124,7 +125,7 @@ attachment.setChecksum(result.getChecksum());         // 64 hexadecimal characte
 | `width()`, `height()` | 저장한 이미지의 크기 |
 | `wasOptimized()` | 이미지를 WebP로 변환했는지 여부 |
 
-저장 경로, 원본 이름, 타입, 크기는 애플리케이션의 테이블에 보관하세요. 저장 이름은 무작위 식별자에 확장자를 추가한 값이므로, 사용자가 지정한 이름은 원본 이름에만 남습니다. 체크섬은 저장한 바이트의 SHA-256 값입니다.
+저장 경로, 원본 이름, 타입, 크기는 애플리케이션의 테이블에 보관하세요. 저장 이름은 무작위 식별자에 확장자를 추가한 값이고, 확장자가 ASCII 영문자와 숫자 1~16자가 아니면 식별자만 사용합니다. 그래서 사용자가 지정한 이름은 원본 이름에만 남습니다. 체크섬은 저장한 바이트의 SHA-256 값입니다.
 
 ## 오류
 
