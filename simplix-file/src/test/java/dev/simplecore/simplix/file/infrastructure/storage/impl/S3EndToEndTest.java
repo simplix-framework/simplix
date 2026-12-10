@@ -290,6 +290,51 @@ class S3EndToEndTest {
             assertThat(headCacheControl(plain.storedPath())).isNull();
         }
 
+        @Test
+        @DisplayName("Should accept one PUT per ticket: refuse a second PUT to the same URL and a PUT without if-none-match")
+        void shouldAcceptOnePutPerTicket() throws Exception {
+            byte[] body = new byte[64 * 1024];
+            for (int i = 0; i < body.length; i++) {
+                body[i] = GeneratedBytes.byteAt(i);
+            }
+            byte[] replacement = new byte[body.length];
+
+            PresignedUpload ticket = service.createDirectUpload(
+                "e2e-test", "clip.mp4", "video/mp4", body.length, Duration.ofMinutes(5), "private, no-store");
+            assertThat(ticket.headers()).containsEntry("if-none-match", "*");
+
+            HttpResponse<String> first = put(ticket, body);
+            assertThat(first.statusCode()).as("first PUT with the signed headers: %s", first.body()).isEqualTo(200);
+
+            HttpResponse<String> second = put(ticket, replacement);
+            assertThat(second.statusCode()).as("second PUT to the same URL: %s", second.body()).isEqualTo(412);
+            assertThat(service.describe(ticket.storedPath()).checksum())
+                .as("the object of the first PUT is still the stored one")
+                .isEqualTo(GeneratedBytes.sha256Hex(body.length));
+
+            // The condition is on the object, not on the ticket: once the object is deleted, the
+            // ticket creates it again until it expires.
+            assertThat(service.delete(ticket.storedPath())).isTrue();
+            assertThat(put(ticket, replacement).statusCode()).as("PUT after the object was deleted").isEqualTo(200);
+
+            PresignedUpload unsent = service.createDirectUpload(
+                "e2e-test", "clip.mp4", "video/mp4", body.length, Duration.ofMinutes(5), "private, no-store");
+            HttpResponse<String> omitted = putWithHeader(unsent, body, "if-none-match", null);
+            assertThat(omitted.statusCode()).as("a PUT without the signed if-none-match: %s", omitted.body())
+                .isEqualTo(403);
+            assertThat(service.exists(unsent.storedPath())).isFalse();
+
+            PresignedUpload plain = service.createDirectUpload(
+                "e2e-test", "clip.mp4", "video/mp4", body.length, Duration.ofMinutes(5));
+            assertThat(plain.headers()).containsEntry("if-none-match", "*");
+            assertThat(put(plain, body).statusCode()).isEqualTo(200);
+            assertThat(put(plain, replacement).statusCode()).as("second PUT of a ticket without a Cache-Control")
+                .isEqualTo(412);
+            assertThat(putWithHeader(service.createDirectUpload(
+                "e2e-test", "clip.mp4", "video/mp4", body.length, Duration.ofMinutes(5)), body, "if-none-match", null)
+                .statusCode()).as("a PUT without if-none-match of a ticket without a Cache-Control").isEqualTo(403);
+        }
+
         private String headCacheControl(String storedPath) {
             StorageProperties.S3StorageConfig admin = s3.copy();
             admin.setCredentials(StorageProperties.S3Credentials.STATIC);
