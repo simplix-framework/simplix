@@ -9,14 +9,17 @@ import dev.simplecore.simplix.stream.core.broadcast.MessageSenderRegistry;
 import dev.simplecore.simplix.stream.security.ConnectTicketService;
 import dev.simplecore.simplix.stream.security.SessionValidator;
 import dev.simplecore.simplix.stream.security.StreamAuthorizationService;
+import dev.simplecore.simplix.stream.transport.sse.SseFirstEventInterceptor;
 import dev.simplecore.simplix.stream.transport.sse.SseStreamController;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.web.servlet.config.annotation.AsyncSupportConfigurer;
+import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
 import java.util.concurrent.ExecutorService;
@@ -25,7 +28,8 @@ import java.util.concurrent.ScheduledExecutorService;
 /**
  * Auto-configuration for SSE transport.
  * <p>
- * Configures the SSE controller and async support for Server-Sent Events.
+ * Configures the SSE controller and async support for Server-Sent Events, and gives up the
+ * stream of a connect or reconnect request that failed before its first event was written.
  */
 @Slf4j
 @Configuration
@@ -34,9 +38,18 @@ import java.util.concurrent.ScheduledExecutorService;
 public class SimpliXStreamSseConfiguration implements WebMvcConfigurer {
 
     private final StreamProperties properties;
+    private final ObjectProvider<SseStreamController> sseStreamController;
 
-    public SimpliXStreamSseConfiguration(StreamProperties properties) {
+    public SimpliXStreamSseConfiguration(StreamProperties properties,
+                                         ObjectProvider<SseStreamController> sseStreamController) {
         this.properties = properties;
+        this.sseStreamController = sseStreamController;
+    }
+
+    @Override
+    public void addInterceptors(InterceptorRegistry registry) {
+        registry.addInterceptor(new SseFirstEventInterceptor(sseStreamController))
+                .addPathPatterns("/api/stream/connect", "/api/stream/reconnect");
     }
 
     @Override

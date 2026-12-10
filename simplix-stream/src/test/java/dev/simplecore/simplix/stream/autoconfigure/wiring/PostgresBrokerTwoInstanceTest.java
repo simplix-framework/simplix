@@ -10,7 +10,9 @@ import dev.simplecore.simplix.stream.core.broadcast.BroadcastService;
 import dev.simplecore.simplix.stream.core.broadcast.MessageSender;
 import dev.simplecore.simplix.stream.core.broadcast.MessageSenderRegistry;
 import dev.simplecore.simplix.stream.core.model.StreamMessage;
+import dev.simplecore.simplix.stream.core.model.StreamSession;
 import dev.simplecore.simplix.stream.core.model.SubscriptionKey;
+import dev.simplecore.simplix.stream.core.session.SessionManager;
 import dev.simplecore.simplix.stream.eventsource.EventSubscriberRegistry;
 import dev.simplecore.simplix.stream.eventsource.SimpliXStreamEventSource;
 import dev.simplecore.simplix.stream.infrastructure.distributed.PostgresBroadcaster;
@@ -30,13 +32,24 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 import javax.sql.DataSource;
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.Statement;
+import java.time.Duration;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
@@ -47,12 +60,17 @@ import static org.awaitility.Awaitility.await;
  * connected to the other one, and that session has to be written the same JSON a session on the
  * raising instance is written. The object mapper serializes an enum the way the SimpliX starter
  * does, as an object, which a plain mapper cannot read back into the enum.
+ * <p>
+ * Each instance names itself in the {@code ApplicationName} of its connections, so a test can end
+ * the database connections of one instance and leave the other's alone.
  */
 @DisplayName("PostgreSQL broker between two instances (PostgreSQL)")
 class PostgresBrokerTwoInstanceTest {
 
     private static final String RESOURCE = "staff-call";
     private static final String EVENT_TYPE = "StaffCallChanged";
+    private static final String USER = "board";
+    private static final String PASSWORD = "board-password";
     private static EmbeddedPostgres postgres;
 
     enum Urgency { NORMAL, URGENT }
@@ -129,6 +147,63 @@ class PostgresBrokerTwoInstanceTest {
         }
     }
 
+    /** An SSE connection a client holds, with the lines the server has written to it so far. */
+    private static final class SseClient {
+        final List<String> lines = new CopyOnWriteArrayList<>();
+        /** "end" when the server ended the response, the failure when the connection broke. */
+        final AtomicReference<String> closed = new AtomicReference<>();
+        private InputStream body;
+
+        static SseClient connect(ConfigurableApplicationContext instance) throws Exception {
+            String port = instance.getEnvironment().getProperty("local.server.port");
+            String credentials = Base64.getEncoder()
+                    .encodeToString((USER + ":" + PASSWORD).getBytes(StandardCharsets.UTF_8));
+            HttpRequest request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/api/stream/connect"))
+                    .header("Accept", "text/event-stream")
+                    .header("Authorization", "Basic " + credentials)
+                    .build();
+            HttpResponse<InputStream> response = HttpClient.newHttpClient()
+                    .send(request, HttpResponse.BodyHandlers.ofInputStream());
+            assertThat(response.statusCode()).isEqualTo(200);
+            SseClient client = new SseClient();
+            client.body = response.body();
+            Thread reader = new Thread(client::read, "test-sse-client");
+            reader.setDaemon(true);
+            reader.start();
+            await().atMost(5, TimeUnit.SECONDS).until(() -> client.sessionId() != null);
+            return client;
+        }
+
+        private void read() {
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(body, StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    lines.add(line);
+                }
+                closed.set("end");
+            } catch (Exception e) {
+                closed.set(e.toString());
+            }
+        }
+
+        /** The session the {@code connected} event named, or null before it arrived. */
+        String sessionId() {
+            for (String line : lines) {
+                int at = line.indexOf("\"sessionId\":\"");
+                if (line.startsWith("data:") && at >= 0) {
+                    int from = at + "\"sessionId\":\"".length();
+                    return line.substring(from, line.indexOf('"', from));
+                }
+            }
+            return null;
+        }
+
+        void close() throws Exception {
+            body.close();
+        }
+    }
+
+    private final List<SseClient> clients = new CopyOnWriteArrayList<>();
     private ConfigurableApplicationContext a;
     private ConfigurableApplicationContext b;
 
@@ -154,7 +229,10 @@ class PostgresBrokerTwoInstanceTest {
     }
 
     @AfterEach
-    void stop() {
+    void stop() throws Exception {
+        for (SseClient client : clients) {
+            client.close();
+        }
         if (a != null) {
             a.close();
         }
@@ -166,10 +244,13 @@ class PostgresBrokerTwoInstanceTest {
     private static ConfigurableApplicationContext start(String instanceId, String channel) {
         return new SpringApplicationBuilder(App.class).web(WebApplicationType.SERVLET).properties(
                 "server.port=0",
-                "spring.datasource.url=jdbc:postgresql://localhost:" + postgres.getPort() + "/postgres",
+                "spring.datasource.url=jdbc:postgresql://localhost:" + postgres.getPort()
+                        + "/postgres?ApplicationName=" + instanceId,
                 "spring.datasource.username=postgres",
                 "spring.datasource.hikari.maximum-pool-size=4",
                 "spring.datasource.hikari.minimum-idle=1",
+                "spring.security.user.name=" + USER,
+                "spring.security.user.password=" + PASSWORD,
                 "simplix.stream.event-source.enabled=true",
                 "simplix.stream.instance-id=" + instanceId,
                 "simplix.stream.distributed.broker=POSTGRES",
@@ -186,6 +267,25 @@ class PostgresBrokerTwoInstanceTest {
         instance.getBean(EventSubscriberRegistry.class)
                 .addSubscriber(SubscriptionKey.of(RESOURCE, Map.of("timezone", "Asia/Seoul")), sessionId);
         return recorder;
+    }
+
+    private SseClient connect(ConfigurableApplicationContext instance) throws Exception {
+        SseClient client = SseClient.connect(instance);
+        clients.add(client);
+        return client;
+    }
+
+    private static List<String> sessionIds(ConfigurableApplicationContext instance) {
+        return instance.getBean(SessionManager.class).getAllSessions().stream().map(StreamSession::getId).toList();
+    }
+
+    /** What a restart or a failover of the database does to one instance: every connection it holds ends. */
+    private static void endDatabaseConnections(String instanceId) throws Exception {
+        try (Connection admin = postgres.getPostgresDatabase().getConnection();
+             Statement statement = admin.createStatement()) {
+            statement.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                    + "WHERE pid <> pg_backend_pid() AND application_name = '" + instanceId + "'");
+        }
     }
 
     private static void raise(ConfigurableApplicationContext instance, Object payload) {
@@ -270,5 +370,62 @@ class PostgresBrokerTwoInstanceTest {
             }
         }
         assertThat(pool.getHikariPoolMXBean().getActiveConnections()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("an instance that listens again closes its SSE sessions and keeps none; the other instance's stay")
+    void sessionsAreClosedWhenTheInstanceListensAgain() throws Exception {
+        SseClient desk = connect(a);
+        SseClient board = connect(b);
+        SseClient wall = connect(b);
+        assertThat(sessionIds(a)).containsExactly(desk.sessionId());
+        assertThat(sessionIds(b)).containsExactlyInAnyOrder(board.sessionId(), wall.sessionId());
+        PostgresSubscription subscription = b.getBean(PostgresSubscription.class);
+
+        endDatabaseConnections("instance-b");
+        await().atMost(5, TimeUnit.SECONDS).until(() -> !subscription.isSubscribed());
+        // Until it listens again the sessions stay: a client that reconnected now could miss a signal again
+        assertThat(sessionIds(b)).hasSize(2);
+
+        awaitSubscribed(b);
+        await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> {
+            assertThat(board.closed.get()).isEqualTo("end");
+            assertThat(wall.closed.get()).isEqualTo("end");
+        });
+        assertThat(sessionIds(b)).isEmpty();
+
+        assertThat(a.getBean(PostgresSubscription.class).isSubscribed()).isTrue();
+        assertThat(sessionIds(a)).containsExactly(desk.sessionId());
+        assertThat(desk.closed.get()).isNull();
+    }
+
+    @Test
+    @DisplayName("a client that connects again after its session was closed receives what the other instance raises")
+    void reconnectedClientReceivesTheOtherInstance() throws Exception {
+        SseClient board = connect(b);
+        endDatabaseConnections("instance-b");
+        await().atMost(20, TimeUnit.SECONDS).untilAsserted(() -> assertThat(board.closed.get()).isEqualTo("end"));
+
+        SseClient again = connect(b);
+        assertThat(again.sessionId()).isNotEqualTo(board.sessionId());
+        b.getBean(EventSubscriberRegistry.class)
+                .addSubscriber(SubscriptionKey.of(RESOURCE, Map.of("timezone", "Asia/Seoul")), again.sessionId());
+        raise(a, new Call("c-after", Urgency.URGENT));
+
+        await().atMost(5, TimeUnit.SECONDS).untilAsserted(() ->
+                assertThat(again.lines).anyMatch(line -> line.startsWith("data:") && line.contains("c-after")));
+        assertThat(again.closed.get()).isNull();
+    }
+
+    @Test
+    @DisplayName("no session is closed by the first start")
+    void noSessionIsClosedAtFirstStart() throws Exception {
+        SseClient desk = connect(a);
+        SseClient board = connect(b);
+
+        await().during(Duration.ofSeconds(2)).atMost(10, TimeUnit.SECONDS).until(() ->
+                desk.closed.get() == null && board.closed.get() == null
+                        && sessionIds(a).equals(List.of(desk.sessionId()))
+                        && sessionIds(b).equals(List.of(board.sessionId())));
     }
 }

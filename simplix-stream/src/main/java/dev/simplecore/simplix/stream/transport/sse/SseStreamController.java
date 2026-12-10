@@ -32,6 +32,7 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
+import java.io.IOException;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
@@ -47,6 +48,16 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @RequestMapping("/api/stream")
 @RequiredArgsConstructor
 public class SseStreamController {
+
+    /**
+     * Request attribute that names the session a request is opening a stream for, from the moment
+     * the session's transport exists. {@link SseFirstEventInterceptor} reads it when the request
+     * fails before the response was started.
+     */
+    static final String OPENING_SESSION_ATTRIBUTE = SseStreamController.class.getName() + ".openingSession";
+
+    /** Request attribute set with {@link #OPENING_SESSION_ATTRIBUTE} when the session existed before the request. */
+    static final String OPENING_RESTORED_ATTRIBUTE = SseStreamController.class.getName() + ".openingRestored";
 
     private final SessionManager sessionManager;
     private final SubscriptionManager subscriptionManager;
@@ -105,10 +116,11 @@ public class SseStreamController {
         // Store bearer token as transient metadata (not persisted)
         extractAndStoreBearerToken(request, streamSession);
 
-        // Create SSE session wrapper
-        SseStreamSession sseSession = new SseStreamSession(streamSession, emitter, objectMapper,
+        // Create SSE session wrapper; it writes nothing before its first event
+        SseStreamSession sseSession = SseStreamSession.unopened(streamSession, emitter, objectMapper,
                 streamSendExecutor, properties.getSend().getQueueCapacity());
         activeSessions.put(sessionId, sseSession);
+        request.setAttribute(OPENING_SESSION_ATTRIBUTE, sessionId);
 
         // Register sender for broadcasting
         broadcaster.registerSender(sessionId, sseSession);
@@ -119,8 +131,8 @@ public class SseStreamController {
         // Start heartbeat
         startHeartbeat(sessionId, sseSession);
 
-        // Send initial connection message
-        sendConnectionMessage(sseSession, sessionId);
+        // Hand the initial connection message to the emitter on this thread
+        openStream(sseSession, StreamMessage.connected(sessionId), request);
 
         log.info("SSE connection established: sessionId={}, userId={}, connectParams={}",
                 sessionId, userId, connectParams != null ? connectParams.keySet() : Set.of());
@@ -308,10 +320,12 @@ public class SseStreamController {
         long timeoutMs = properties.getSession().getTimeout().toMillis();
         SseEmitter emitter = new SseEmitter(timeoutMs);
 
-        // Create SSE session wrapper
-        SseStreamSession sseSession = new SseStreamSession(streamSession, emitter, objectMapper,
+        // Create SSE session wrapper; it writes nothing before its first event
+        SseStreamSession sseSession = SseStreamSession.unopened(streamSession, emitter, objectMapper,
                 streamSendExecutor, properties.getSend().getQueueCapacity());
         activeSessions.put(sessionId, sseSession);
+        request.setAttribute(OPENING_SESSION_ATTRIBUTE, sessionId);
+        request.setAttribute(OPENING_RESTORED_ATTRIBUTE, Boolean.TRUE);
 
         // Register sender for broadcasting
         broadcaster.registerSender(sessionId, sseSession);
@@ -322,8 +336,11 @@ public class SseStreamController {
         // Start heartbeat
         startHeartbeat(sessionId, sseSession);
 
-        // Send reconnection message with restored subscriptions
-        sendReconnectionMessage(sseSession, streamSession);
+        // Hand the reconnection message with the restored subscriptions to the emitter on this thread
+        var subscriptionKeys = streamSession.getSubscriptions().stream()
+                .map(key -> key.toKeyString())
+                .toList();
+        openStream(sseSession, StreamMessage.reconnected(sessionId, subscriptionKeys), request);
 
         log.info("SSE reconnection established: sessionId={}, userId={}, subscriptions={}",
                 sessionId, userId, streamSession.getSubscriptionCount());
@@ -331,13 +348,43 @@ public class SseStreamController {
         return emitter;
     }
 
-    private void sendReconnectionMessage(SseStreamSession sseSession, StreamSession streamSession) {
-        var subscriptionKeys = streamSession.getSubscriptions().stream()
-                .map(key -> key.toKeyString())
-                .toList();
+    /**
+     * Hand the first event of a response to its emitter on the thread that handles the request,
+     * so that this thread commits the response when Spring MVC takes the emitter, and no writer
+     * thread does. A first event that cannot be handed over ends the request with its cause.
+     */
+    private void openStream(SseStreamSession sseSession, StreamMessage first, HttpServletRequest request) {
+        try {
+            sseSession.open(first);
+        } catch (IOException | RuntimeException e) {
+            abandonOpening(request, e);
+            throw new IllegalStateException("The first event of the stream could not be sent", e);
+        }
+    }
 
-        StreamMessage message = StreamMessage.reconnected(streamSession.getId(), subscriptionKeys);
-        sseSession.send(message);
+    /**
+     * Give up the stream a request was opening, because the request failed while its response was
+     * started: no connection will ever tell that the stream ended. A session the
+     * request created is terminated; a session it reconnected goes back to its grace period.
+     * It does nothing for a request that opened no stream, and nothing the second time.
+     *
+     * @param request the request that failed
+     * @param cause   what it failed with
+     */
+    public void abandonOpening(HttpServletRequest request, Throwable cause) {
+        Object sessionId = request.getAttribute(OPENING_SESSION_ATTRIBUTE);
+        if (!(sessionId instanceof String id)) {
+            return;
+        }
+        request.removeAttribute(OPENING_SESSION_ATTRIBUTE);
+        if (request.getAttribute(OPENING_RESTORED_ATTRIBUTE) != null) {
+            sessionManager.markDisconnected(id);
+            releaseTransportResources(id);
+        } else {
+            cleanupSession(id);
+        }
+        log.info("SSE stream not opened, the request failed while the response was started: sessionId={}, cause={}",
+                id, String.valueOf(cause));
     }
 
     private void setupCleanupCallbacks(SseEmitter emitter, String sessionId) {
@@ -411,11 +458,6 @@ public class SseStreamController {
         if (task != null) {
             task.cancel(false);
         }
-    }
-
-    private void sendConnectionMessage(SseStreamSession sseSession, String sessionId) {
-        StreamMessage message = StreamMessage.connected(sessionId);
-        sseSession.send(message);
     }
 
     private void cleanupSession(String sessionId) {

@@ -24,7 +24,10 @@ import java.util.function.BiConsumer;
  * stops the start with its reason. A database that cannot be reached does not: the listener
  * tries again after {@link #RETRY_INTERVAL} until it stands, and does the same when the
  * connection is lost later (a restart, a failover). What the other instances publish
- * meanwhile is not received.
+ * meanwhile is not received, and PostgreSQL keeps none of it: once the listener listens again
+ * after such a time it runs the callback it was given, so the instance can make its clients read
+ * their data again. A first attempt that succeeds within the start missed nothing and runs no
+ * callback.
  */
 @Slf4j
 public class PostgresSubscription implements SmartLifecycle {
@@ -43,6 +46,7 @@ public class PostgresSubscription implements SmartLifecycle {
     private final DataSource dataSource;
     private final List<String> channels;
     private final BiConsumer<String, String> handler;
+    private final Runnable onListeningAgain;
     private final Duration retryInterval;
 
     private volatile boolean running;
@@ -53,17 +57,21 @@ public class PostgresSubscription implements SmartLifecycle {
      * @param dataSource the PostgreSQL database every instance connects to
      * @param channels   the channels to listen on
      * @param handler    takes the channel a notification arrived on and its payload
+     * @param onListeningAgain runs on the listening thread each time the listener listens on
+     *                   every channel again after a time in which it did not; it has to return
+     *                   at once, because no notification is read while it runs
      */
     public PostgresSubscription(DataSource dataSource, List<String> channels,
-                                BiConsumer<String, String> handler) {
-        this(dataSource, channels, handler, RETRY_INTERVAL);
+                                BiConsumer<String, String> handler, Runnable onListeningAgain) {
+        this(dataSource, channels, handler, onListeningAgain, RETRY_INTERVAL);
     }
 
     PostgresSubscription(DataSource dataSource, List<String> channels, BiConsumer<String, String> handler,
-                         Duration retryInterval) {
+                         Runnable onListeningAgain, Duration retryInterval) {
         this.dataSource = dataSource;
         this.channels = List.copyOf(channels);
         this.handler = handler;
+        this.onListeningAgain = onListeningAgain;
         this.retryInterval = retryInterval;
     }
 
@@ -86,6 +94,8 @@ public class PostgresSubscription implements SmartLifecycle {
 
     private void run(Connection first) {
         Connection connection = first;
+        // Whether notifications could have been missed since the start
+        boolean missed = first == null;
         while (running) {
             if (connection == null) {
                 if (!pause()) {
@@ -101,6 +111,11 @@ public class PostgresSubscription implements SmartLifecycle {
             }
             subscribed = true;
             log.info("Subscribed to the PostgreSQL channels of the other instances");
+            if (missed) {
+                // Only now: LISTEN is in effect on every channel, so whoever reads its data
+                // again because of this call misses nothing that is published from here on
+                tellListeningAgain();
+            }
             try {
                 listen(connection);
             } catch (SQLException | RuntimeException e) {
@@ -111,9 +126,19 @@ public class PostgresSubscription implements SmartLifecycle {
                 }
             } finally {
                 subscribed = false;
+                missed = true;
                 discard(connection);
                 connection = null;
             }
+        }
+    }
+
+    /** A callback that fails is not a lost connection: the listener goes on listening. */
+    private void tellListeningAgain() {
+        try {
+            onListeningAgain.run();
+        } catch (RuntimeException e) {
+            log.warn("The callback for listening again on the PostgreSQL channels failed: {}", e.toString());
         }
     }
 
