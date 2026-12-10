@@ -83,10 +83,11 @@ public class CloudFrontCookieSigner {
      * Tells whether CloudFront serves the object with signed cookies.
      *
      * @param storedPath stored path of the object; may be null
-     * @return true when the path lies under one of the signed prefixes
+     * @return true when the path lies under one of the signed prefixes and has no empty,
+     *         {@code .} or {@code ..} segment
      */
     public boolean supports(String storedPath) {
-        if (storedPath == null) {
+        if (storedPath == null || hasUnsafeSegment(storedPath)) {
             return false;
         }
         for (String prefix : signedPrefixes) {
@@ -101,19 +102,24 @@ public class CloudFrontCookieSigner {
      * Signs the cookies for one object.
      * <p>
      * The path is written into the URL as it is, so it may hold only characters a URL path
-     * carries unchanged: letters, digits and {@code - . _ ~ ! $ & ' ( ) * + , ; = : @ /}. Paths
-     * the storage services generate meet this.
+     * carries unchanged: letters, digits and {@code - . _ ~ ! $ & ' ( ) * + , ; = : @ /}. No
+     * segment may be empty, {@code .} or {@code ..}: a browser or CloudFront rewrites such a path
+     * into the path of another object. Paths the storage services generate meet this.
      *
      * @param storedPath stored path of the object, without a leading slash
      * @param expiresAt  instant the cookies stop working; CloudFront compares whole seconds
      * @return the URL path of the object, the cookies and the expiry in whole seconds
-     * @throws IllegalArgumentException when the path is empty, starts with a slash or holds a
-     *                                  character a URL path does not carry unchanged
+     * @throws IllegalArgumentException when the path is empty, starts with a slash, holds a
+     *                                  character a URL path does not carry unchanged, or has an
+     *                                  empty, {@code .} or {@code ..} segment
      */
     public SignedCookies sign(String storedPath, Instant expiresAt) {
-        if (storedPath == null || !storedPath.matches("[A-Za-z0-9\\-._~!$&'()*+,;=:@][A-Za-z0-9\\-._~!$&'()*+,;=:@/]*")) {
+        if (storedPath == null
+            || !storedPath.matches("[A-Za-z0-9\\-._~!$&'()*+,;=:@][A-Za-z0-9\\-._~!$&'()*+,;=:@/]*")
+            || hasUnsafeSegment(storedPath)) {
             throw new IllegalArgumentException("Not a stored path that can be signed: it is empty, starts"
-                + " with a slash or holds a character a URL path does not carry unchanged");
+                + " with a slash, holds a character a URL path does not carry unchanged, or has an"
+                + " empty, . or .. segment");
         }
         long expires = expiresAt.getEpochSecond();
         String signature = sign(cannedPolicy(storedPath, expires));
@@ -123,6 +129,18 @@ public class CloudFrontCookieSigner {
         cookies.put("CloudFront-Signature", signature);
         cookies.put("CloudFront-Key-Pair-Id", keyPairId);
         return new SignedCookies("/" + storedPath, cookies, Instant.ofEpochSecond(expires));
+    }
+
+    /**
+     * Tells whether a segment of the path is empty, {@code .} or {@code ..}.
+     */
+    private static boolean hasUnsafeSegment(String storedPath) {
+        for (String segment : storedPath.split("/", -1)) {
+            if (segment.isEmpty() || segment.equals(".") || segment.equals("..")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
