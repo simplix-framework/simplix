@@ -40,6 +40,17 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * producer threads only enqueue. {@link SseEmitter} methods may block on the
  * container's socket I/O, so keeping them off producer threads is what makes
  * every send path non-blocking.
+ * <p>
+ * <b>First event:</b> the one exception is the first event of a response. A
+ * session created with {@link #unopened} writes nothing until {@link #open}
+ * hands its first event to the emitter on the thread that handles the request,
+ * before the controller returns the emitter. Spring MVC keeps what an emitter
+ * is sent before it is returned and writes it on that same thread, which
+ * therefore commits the response and runs what the commit triggers (the
+ * security header writers, the save of the HTTP session) once, before any
+ * writer task touches the response. A writer task that committed the response
+ * instead ran that work at the same time as the request thread on its way out
+ * of the filter chain.
  */
 @Slf4j
 public class SseStreamSession implements MessageSender {
@@ -67,6 +78,8 @@ public class SseStreamSession implements MessageSender {
     private boolean drainScheduled;
     /** Complete the emitter once the queue is drained; guarded by {@link #queue}. */
     private boolean completeAfterDrain;
+    /** False while the session waits for its first event; guarded by {@link #queue}. */
+    private boolean opened;
 
     /**
      * Creates a new SSE stream session.
@@ -79,13 +92,66 @@ public class SseStreamSession implements MessageSender {
      */
     public SseStreamSession(StreamSession session, SseEmitter emitter, ObjectMapper objectMapper,
                             Executor sendExecutor, int queueCapacity) {
+        this(session, emitter, objectMapper, sendExecutor, queueCapacity, true);
+    }
+
+    private SseStreamSession(StreamSession session, SseEmitter emitter, ObjectMapper objectMapper,
+                             Executor sendExecutor, int queueCapacity, boolean opened) {
         this.session = session;
         this.emitter = emitter;
         this.objectMapper = objectMapper;
         this.sendExecutor = sendExecutor;
         this.queueCapacity = queueCapacity;
+        this.opened = opened;
 
         setupEmitterCallbacks();
+    }
+
+    /**
+     * Creates a session that keeps what it is sent in its queue until {@link #open} was called
+     * with the first event of the response.
+     *
+     * @param session       the underlying stream session
+     * @param emitter       the SSE emitter, not yet returned to Spring MVC
+     * @param objectMapper  the object mapper for JSON serialization
+     * @param sendExecutor  shared executor that performs the blocking emitter writes
+     * @param queueCapacity outbound queue bound; overflow closes the session
+     * @return the session
+     */
+    public static SseStreamSession unopened(StreamSession session, SseEmitter emitter, ObjectMapper objectMapper,
+                                            Executor sendExecutor, int queueCapacity) {
+        return new SseStreamSession(session, emitter, objectMapper, sendExecutor, queueCapacity, false);
+    }
+
+    /**
+     * Hand the first event of the response to the emitter on the calling thread, then let the
+     * writer tasks deliver what was queued meanwhile and what follows.
+     * <p>
+     * Call it on the thread that handles the request, before the emitter is returned: the emitter
+     * keeps the event and Spring MVC writes it on that thread. Nothing that was sent to this
+     * session reaches the client before this event.
+     *
+     * @param first the first event of the response
+     * @throws IOException           when the event cannot be serialized or written
+     * @throws IllegalStateException when the session or the emitter was closed before
+     */
+    public void open(StreamMessage first) throws IOException {
+        if (!active.get()) {
+            throw new IllegalStateException("SSE session " + session.getId() + " was closed before its first event");
+        }
+        write(first);
+
+        boolean schedule = false;
+        synchronized (queue) {
+            opened = true;
+            if (!queue.isEmpty() && !drainScheduled) {
+                drainScheduled = true;
+                schedule = true;
+            }
+        }
+        if (schedule) {
+            scheduleDrain();
+        }
     }
 
     private void setupEmitterCallbacks() {
@@ -128,7 +194,7 @@ public class SseStreamSession implements MessageSender {
                 overflow = true;
             } else {
                 queue.addLast(message);
-                if (!drainScheduled) {
+                if (opened && !drainScheduled) {
                     drainScheduled = true;
                     schedule = true;
                 }
@@ -226,20 +292,24 @@ public class SseStreamSession implements MessageSender {
         }
     }
 
+    private void write(StreamMessage message) throws IOException {
+        String jsonData = message.serialize(objectMapper);
+        String messageId = message.getSubscriptionKey() != null
+                ? message.getSubscriptionKey() + "-" + message.getTimestamp().toEpochMilli()
+                : String.valueOf(message.getTimestamp().toEpochMilli());
+
+        SseEmitter.SseEventBuilder event = SseEmitter.event()
+                .id(messageId)
+                .name(message.getType().name().toLowerCase())
+                .data(jsonData);
+
+        emitter.send(event);
+        log.trace("Sent message {} to session {}", messageId, session.getId());
+    }
+
     private boolean writeMessage(StreamMessage message) {
         try {
-            String jsonData = message.serialize(objectMapper);
-            String messageId = message.getSubscriptionKey() != null
-                    ? message.getSubscriptionKey() + "-" + message.getTimestamp().toEpochMilli()
-                    : String.valueOf(message.getTimestamp().toEpochMilli());
-
-            SseEmitter.SseEventBuilder event = SseEmitter.event()
-                    .id(messageId)
-                    .name(message.getType().name().toLowerCase())
-                    .data(jsonData);
-
-            emitter.send(event);
-            log.trace("Sent message {} to session {}", messageId, session.getId());
+            write(message);
             return true;
         } catch (IOException | RuntimeException e) {
             log.debug("Failed to send message to session {}: {}", session.getId(), e.getMessage());
@@ -304,6 +374,10 @@ public class SseStreamSession implements MessageSender {
 
         boolean schedule = false;
         synchronized (queue) {
+            if (!opened) {
+                // Nothing may reach the client before the first event, and there will be none
+                queue.clear();
+            }
             completeAfterDrain = true;
             if (!drainScheduled) {
                 drainScheduled = true;

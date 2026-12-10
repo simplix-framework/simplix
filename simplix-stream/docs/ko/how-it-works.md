@@ -9,7 +9,7 @@
 3. `SubscriptionManager`가 현재 목록과 비교해 `SubscriptionDiff`를 적용합니다.
 4. 수집기 리소스이면 `SchedulerManager`가 해당 키의 `SubscriptionScheduler`에 세션을 추가하거나 새로 생성합니다. 스케줄러는 모든 구독자를 위해 주기마다 수집기를 실행하고, 마지막 구독자가 빠지면 중지됩니다.
 5. 이벤트 리소스이면 `EventStreamHandler`가 세션을 `EventSubscriberRegistry`에 기록하고 이벤트 수신을 대기합니다.
-6. 수집한 데이터와 이벤트는 `StreamMessage`로 변환됩니다. `BroadcastService`가 구독 중인 각 세션의 `MessageSender`에 전달하고, `MessageSender`는 메시지를 큐에 넣은 뒤 쓰기 스레드에서 연결에 기록합니다.
+6. 수집한 데이터와 이벤트는 `StreamMessage`로 변환됩니다. `BroadcastService`가 구독 중인 각 세션의 `MessageSender`에 전달하고, `MessageSender`는 메시지를 큐에 넣은 뒤 쓰기 스레드에서 연결에 기록합니다. SSE 응답의 첫 이벤트(`connected` 또는 `reconnected`)는 예외입니다. 요청을 처리하는 스레드에서 전송하고 응답도 이 스레드에서 커밋하며, 그동안 큐에 넣은 메시지는 첫 이벤트 뒤에 순서대로 전달합니다.
 
 ## 모듈이 등록하는 구성
 
@@ -19,7 +19,7 @@
 |---|---|---|
 | `SimpliXStreamCoreConfiguration` | 항상 | `SessionManager`, `SubscriptionManager`, `SchedulerManager`, 스레드 풀. 로컬 모드에서는 `LocalSessionRegistry`와 `LocalBroadcaster`도 등록합니다 |
 | `SimpliXStreamSecurityConfiguration` | 항상 | `StreamAuthorizationService`, `ConnectTicketService`, 모든 세션을 허용하는 `SessionValidator` |
-| `SimpliXStreamSseConfiguration` | 서블릿 웹 애플리케이션 | 비동기 요청 타임아웃(`session.timeout`). `SseStreamController`는 컴포넌트 스캔으로 등록됩니다 |
+| `SimpliXStreamSseConfiguration` | 서블릿 웹 애플리케이션 | 비동기 요청 타임아웃(`session.timeout`)과 `SseFirstEventInterceptor`. 이 인터셉터는 응답을 시작하는 중에 실패한 연결 · 재연결 요청의 세션을 해제합니다. `SseStreamController`는 컴포넌트 스캔으로 등록됩니다 |
 | `SimpliXStreamWebSocketConfiguration` | `websocket.enabled`를 지정했고 Spring WebSocket이 클래스패스에 있음 | STOMP 엔드포인트와 `WebSocketStreamHandler` |
 | `SimpliXStreamEventSourceConfiguration` | `event-source.enabled`를 지정함 | `SimpliXStreamEventSourceRegistry`, `EventSubscriberRegistry`, `EventStreamHandler` |
 | `SimpliXStreamPersistenceConfiguration` | `persistence.enabled`를 지정했고 JPA를 사용함 | `DbSessionRegistry`, `StreamServerManager`, `StreamStatisticsService`, 저장소 |

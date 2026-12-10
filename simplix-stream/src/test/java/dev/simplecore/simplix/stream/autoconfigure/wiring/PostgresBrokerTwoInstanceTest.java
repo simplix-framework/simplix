@@ -30,8 +30,6 @@ import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.security.config.annotation.web.builders.HttpSecurity;
-import org.springframework.security.web.SecurityFilterChain;
 
 import javax.sql.DataSource;
 import java.io.BufferedReader;
@@ -46,6 +44,7 @@ import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.time.Duration;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -70,6 +69,8 @@ class PostgresBrokerTwoInstanceTest {
 
     private static final String RESOURCE = "staff-call";
     private static final String EVENT_TYPE = "StaffCallChanged";
+    private static final String USER = "board";
+    private static final String PASSWORD = "board-password";
     private static EmbeddedPostgres postgres;
 
     enum Urgency { NORMAL, URGENT }
@@ -89,18 +90,6 @@ class PostgresBrokerTwoInstanceTest {
             SimpleModule enums = new SimpleModule();
             enums.addSerializer((Class) Enum.class, new SimpliXEnumSerializer());
             return new ObjectMapper().registerModule(new JavaTimeModule()).registerModule(enums);
-        }
-
-        /**
-         * Lets the SSE clients of the tests connect without signing in, and writes no security
-         * headers: the thread that answers a connect and the thread that writes the session's
-         * first event would otherwise both write them to the same response.
-         */
-        @Bean
-        SecurityFilterChain openWithoutSecurityHeaders(HttpSecurity http) throws Exception {
-            return http.authorizeHttpRequests(requests -> requests.anyRequest().permitAll())
-                    .headers(headers -> headers.disable())
-                    .build();
         }
 
         @Bean
@@ -167,8 +156,11 @@ class PostgresBrokerTwoInstanceTest {
 
         static SseClient connect(ConfigurableApplicationContext instance) throws Exception {
             String port = instance.getEnvironment().getProperty("local.server.port");
+            String credentials = Base64.getEncoder()
+                    .encodeToString((USER + ":" + PASSWORD).getBytes(StandardCharsets.UTF_8));
             HttpRequest request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/api/stream/connect"))
                     .header("Accept", "text/event-stream")
+                    .header("Authorization", "Basic " + credentials)
                     .build();
             HttpResponse<InputStream> response = HttpClient.newHttpClient()
                     .send(request, HttpResponse.BodyHandlers.ofInputStream());
@@ -257,6 +249,8 @@ class PostgresBrokerTwoInstanceTest {
                 "spring.datasource.username=postgres",
                 "spring.datasource.hikari.maximum-pool-size=4",
                 "spring.datasource.hikari.minimum-idle=1",
+                "spring.security.user.name=" + USER,
+                "spring.security.user.password=" + PASSWORD,
                 "simplix.stream.event-source.enabled=true",
                 "simplix.stream.instance-id=" + instanceId,
                 "simplix.stream.distributed.broker=POSTGRES",

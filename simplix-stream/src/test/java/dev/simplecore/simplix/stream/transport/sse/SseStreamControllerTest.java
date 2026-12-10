@@ -1,5 +1,6 @@
 package dev.simplecore.simplix.stream.transport.sse;
 
+import com.fasterxml.jackson.databind.JsonMappingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.simplecore.simplix.stream.collector.SimpliXStreamDataCollector;
 import dev.simplecore.simplix.stream.collector.SimpliXStreamDataCollectorRegistry;
@@ -26,10 +27,13 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.ResponseEntity;
+import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
+import java.io.Closeable;
+import java.io.IOException;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -458,6 +462,91 @@ class SseStreamControllerTest {
             SseEmitter emitter = controller.reconnect("sess-1", mockRequest);
 
             assertNotNull(emitter);
+        }
+    }
+
+    @Nested
+    @DisplayName("first event")
+    class FirstEvent {
+
+        private SseStreamController controllerWith(ObjectMapper mapper) {
+            return new SseStreamController(sessionManager, subscriptionManager, collectorRegistry, broadcaster,
+                    authorizationService, properties, mapper, scheduledExecutor,
+                    new ConnectTicketService(Duration.ofSeconds(30)), sessionValidator, sessionValidationExecutor,
+                    streamSendExecutor);
+        }
+
+        private ObjectMapper failingMapper() throws Exception {
+            ObjectMapper mapper = mock(ObjectMapper.class);
+            when(mapper.writeValueAsString(any())).thenThrow(new JsonMappingException((Closeable) null, "cannot be written"));
+            return mapper;
+        }
+
+        @Test
+        @DisplayName("connect() hands `connected` to the emitter itself and gives the writer pool nothing")
+        void connectDoesNotUseTheWriterPool() {
+            StreamSession session = StreamSession.create("user123", TransportType.SSE);
+            when(sessionManager.createSession(eq("user123"), eq(TransportType.SSE))).thenReturn(session);
+            doReturn(scheduledFuture).when(scheduledExecutor)
+                    .scheduleAtFixedRate(any(Runnable.class), anyLong(), anyLong(), any(TimeUnit.class));
+            MockHttpServletRequest request = new MockHttpServletRequest();
+
+            controller.connect(null, request);
+
+            verifyNoInteractions(streamSendExecutor);
+            assertEquals(session.getId(), request.getAttribute(SseStreamController.OPENING_SESSION_ATTRIBUTE));
+        }
+
+        @Test
+        @DisplayName("connect() whose first event cannot be handed over terminates the session it created")
+        void failedConnectLeavesNoSession() throws Exception {
+            StreamSession session = StreamSession.create("user123", TransportType.SSE);
+            when(sessionManager.createSession(eq("user123"), eq(TransportType.SSE))).thenReturn(session);
+            doReturn(scheduledFuture).when(scheduledExecutor)
+                    .scheduleAtFixedRate(any(Runnable.class), anyLong(), anyLong(), any(TimeUnit.class));
+            SseStreamController failing = controllerWith(failingMapper());
+
+            assertThrows(IllegalStateException.class, () -> failing.connect(null, new MockHttpServletRequest()));
+
+            verify(sessionManager).terminateSession(session.getId());
+            verify(broadcaster).unregisterSender(session.getId());
+            verify(scheduledFuture).cancel(false);
+            assertEquals(0, failing.getActiveSessionCount());
+        }
+
+        @Test
+        @DisplayName("reconnect() whose first event cannot be handed over puts the session back into its grace period")
+        void failedReconnectKeepsTheSession() throws Exception {
+            StreamSession session = StreamSession.create("user123", TransportType.SSE);
+            when(sessionManager.restoreSession("sess-1", "user123")).thenReturn(Optional.of(session));
+            doReturn(scheduledFuture).when(scheduledExecutor)
+                    .scheduleAtFixedRate(any(Runnable.class), anyLong(), anyLong(), any(TimeUnit.class));
+            SseStreamController failing = controllerWith(failingMapper());
+
+            assertThrows(IllegalStateException.class, () -> failing.reconnect("sess-1", new MockHttpServletRequest()));
+
+            verify(sessionManager).markDisconnected("sess-1");
+            verify(sessionManager, never()).terminateSession(any());
+            verify(broadcaster).unregisterSender("sess-1");
+            assertEquals(0, failing.getActiveSessionCount());
+        }
+
+        @Test
+        @DisplayName("a request that opened no stream is left alone, and a stream is given up only once")
+        void abandonOpeningIsIdempotent() {
+            StreamSession session = StreamSession.create("user123", TransportType.SSE);
+            when(sessionManager.createSession(eq("user123"), eq(TransportType.SSE))).thenReturn(session);
+            doReturn(scheduledFuture).when(scheduledExecutor)
+                    .scheduleAtFixedRate(any(Runnable.class), anyLong(), anyLong(), any(TimeUnit.class));
+            MockHttpServletRequest request = new MockHttpServletRequest();
+            controller.connect(null, request);
+
+            controller.abandonOpening(new MockHttpServletRequest(), new IOException("gone"));
+            verify(sessionManager, never()).terminateSession(any());
+
+            controller.abandonOpening(request, new IOException("gone"));
+            controller.abandonOpening(request, new IOException("gone"));
+            verify(sessionManager, times(1)).terminateSession(session.getId());
         }
     }
 
