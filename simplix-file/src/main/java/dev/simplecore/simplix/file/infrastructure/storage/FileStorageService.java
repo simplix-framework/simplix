@@ -124,7 +124,10 @@ public interface FileStorageService {
     default PresignedUpload createDirectUpload(
         String directory, String originalName, String mimeType, long contentLength, Duration validFor
     ) {
-        return createDirectUpload(directory, originalName, mimeType, contentLength, validFor, null);
+        throw new StorageException(
+            StorageException.StorageErrorCode.UNSUPPORTED_OPERATION,
+            "Direct upload is not supported by " + getClass().getSimpleName()
+        );
     }
 
     /**
@@ -144,15 +147,23 @@ public interface FileStorageService {
      *                      such header, as the method without this parameter does
      * @return the ticket
      * @throws StorageException with {@code UNSUPPORTED_OPERATION} when the implementation does not
-     *                          support direct upload, with {@code NOT_CONFIGURED} when the settings are incomplete
+     *                          support direct upload or cannot fix a {@code Cache-Control}, with
+     *                          {@code NOT_CONFIGURED} when the settings are incomplete
+     * @implSpec The default implementation calls the method without {@code cacheControl} when the
+     * value is null or blank, and throws {@code UNSUPPORTED_OPERATION} for any other value. An
+     * implementation that issues tickets without a {@code Cache-Control} overrides that method
+     * alone; one that can fix the header overrides both.
      */
     default PresignedUpload createDirectUpload(
         String directory, String originalName, String mimeType, long contentLength, Duration validFor,
         String cacheControl
     ) {
+        if (cacheControl == null || cacheControl.isBlank()) {
+            return createDirectUpload(directory, originalName, mimeType, contentLength, validFor);
+        }
         throw new StorageException(
             StorageException.StorageErrorCode.UNSUPPORTED_OPERATION,
-            "Direct upload is not supported by " + getClass().getSimpleName()
+            "A Cache-Control on a direct upload is not supported by " + getClass().getSimpleName()
         );
     }
 
