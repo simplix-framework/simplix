@@ -109,6 +109,21 @@ class S3PresignTest {
         }
 
         @Test
+        @DisplayName("Should sign exactly content-length, content-type, host and if-none-match, and list all but host for the client")
+        void shouldSignExactHeaderSet() {
+            PresignedUpload upload = service.createDirectUpload(
+                "releases", "model.bin", "application/octet-stream", 4096, Duration.ofMinutes(10));
+
+            // The exact set: a browser's CORS preflight allows only the headers the bucket lists.
+            assertThat(signedHeaders(upload.url()))
+                .containsExactly("content-length", "content-type", "host", "if-none-match");
+            assertThat(upload.headers()).containsOnly(
+                Map.entry("content-length", "4096"),
+                Map.entry("content-type", "application/octet-stream"),
+                Map.entry("if-none-match", "*"));
+        }
+
+        @Test
         @DisplayName("Should never put the secret key or the signing key material in the URL")
         void shouldNotLeakSecret() {
             PresignedUpload upload = service.createDirectUpload(
@@ -175,6 +190,22 @@ class S3PresignTest {
             assertThat(upload.headers().keySet()).allMatch(name -> name.equals(name.toLowerCase()));
             assertThat(upload.method()).isEqualTo("PUT");
             assertThat(upload.storedPath()).matches("videos/\\d{4}/\\d{2}/\\d{2}/[0-9a-f-]{36}\\.mp4");
+        }
+
+        @Test
+        @DisplayName("Should sign exactly cache-control, content-length, content-type, host and if-none-match, and list all but host for the client")
+        void shouldSignExactHeaderSet() {
+            PresignedUpload upload = service.createDirectUpload(
+                "videos", "clip.mp4", "video/mp4", 4096, Duration.ofMinutes(10), "private, no-store");
+
+            // The exact set: a browser's CORS preflight allows only the headers the bucket lists.
+            assertThat(signedHeaders(upload.url()))
+                .containsExactly("cache-control", "content-length", "content-type", "host", "if-none-match");
+            assertThat(upload.headers()).containsOnly(
+                Map.entry("cache-control", "private, no-store"),
+                Map.entry("content-length", "4096"),
+                Map.entry("content-type", "video/mp4"),
+                Map.entry("if-none-match", "*"));
         }
 
         @Test

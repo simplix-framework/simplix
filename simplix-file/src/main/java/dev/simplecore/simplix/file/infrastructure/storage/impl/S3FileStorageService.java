@@ -390,6 +390,17 @@ public class S3FileStorageService implements FileStorageService {
         return createDirectUpload(directory, originalName, mimeType, contentLength, validFor, null);
     }
 
+    /**
+     * {@inheritDoc}
+     * <p>
+     * The ticket signs {@code If-None-Match: *} beside the length, the type and the
+     * {@code Cache-Control}, and lists it in {@link PresignedUpload#headers()}. The bucket then
+     * creates the object only while none exists under the key: a second PUT to the same URL is
+     * answered with status 412 and leaves the stored object as it is, and a PUT without the header
+     * fails the signature with status 403. The condition is on the object, not on the ticket: after
+     * the object was deleted, the ticket creates it again until it expires. A bucket policy that
+     * lists the headers a browser may send (CORS) has to allow {@code if-none-match}.
+     */
     @Override
     public PresignedUpload createDirectUpload(
         String directory, String originalName, String mimeType, long contentLength, Duration validFor,
@@ -421,6 +432,7 @@ public class S3FileStorageService implements FileStorageService {
                 .contentType(contentType)
                 .contentLength(contentLength)
                 .cacheControl(objectCacheControl)
+                .ifNoneMatch("*")
                 .build();
 
             PutObjectPresignRequest presignRequest = PutObjectPresignRequest.builder()
