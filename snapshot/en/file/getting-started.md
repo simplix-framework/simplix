@@ -37,7 +37,7 @@ public class LibraryFileController {
 
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public SimpliXApiResponse<Map<String, Object>> upload(@RequestParam("file") MultipartFile file) {
-        ProcessedFileResult result = fileProcessingService.processAndStore(FileProcessingRequest.of(file, "documents"));
+        ProcessedFileResult result = fileProcessingService.processAndStore(FileProcessingRequest.builder(file).build());
         return SimpliXApiResponse.success(Map.of(
             "path", result.getStoredPath(),
             "url", fileStorageService.getPublicUrl(result.getStoredPath()),
@@ -64,7 +64,7 @@ public class LibraryFileController {
 }
 ```
 
-The application in [Building a CRUD API](en/building-a-crud-api.md) serves its controllers under `/api`, so these endpoints are `/api/files`. `processAndStore` checks the file and stores it; an image is stored under `images`, whatever directory the request names.
+The application in [Building a CRUD API](en/building-a-crud-api.md) serves its controllers under `/api`, so these endpoints are `/api/files`. `processAndStore` checks the file and stores it. The request names no directory, so the MIME type decides it: an image is stored under `images`.
 
 ## Step 3. Try it
 

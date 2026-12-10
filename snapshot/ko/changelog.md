@@ -20,7 +20,53 @@ SimpliX의 주요 변경 내용을 기록합니다. 항목에 연결된 GitHub �
   - `chain`에서는 버킷만 필수이고, 키를 함께 지정하면 저장소를 설정되지 않은 상태로 처리
   - `StorageConfigurationSource`가 `credentials` 값 없이 설정을 반환하면 오류로 중단하지 않고 설정되지 않은 상태로 처리
 
+- **MIME 타입으로 저장 디렉터리 결정 (simplix-file)**
+  - `FileDirectoryResolver`(빈 이름 `fileDirectoryResolver`)가 MIME 타입에 해당하는 디렉터리를 반환. `image/*`는 `images`, `video/*`는 `videos`, 그 밖의 타입과 타입이 없는 업로드는 `files`
+  - `simplix.file.directories`로 규칙(디렉터리 이름과 MIME 값 목록)을 추가. 이름이 `images`나 `videos`인 규칙은 기본 규칙을 대체하고, 정확한 타입이 `image/*` 같은 범위보다 우선
+  - 같은 MIME 값을 두 디렉터리에 등록하면 애플리케이션이 시작하지 않으며, 메시지에 겹친 값과 두 디렉터리 이름을 포함
+  - 디렉터리를 지정하지 않은 요청은 판정한 디렉터리에 저장. `FileProcessingRequest.builder(file)`와 `FileProcessingRequest.forImage(...)`는 디렉터리를 지정하지 않음
+  - 업그레이드 시 조치: 디렉터리를 지정하지 않은 영상의 저장 디렉터리가 `files`에서 `videos`로 바뀌므로, S3 인증 정보나 버킷 정책이 나열한 접두어만 허용한다면 업그레이드 전에 `videos/*`의 쓰기, 읽기, 삭제를 허용해야 함
+
+- **저장된 파일 하나에 대한 CloudFront 서명된 쿠키 (simplix-file)**
+  - `CloudFrontCookieSigner.sign(storedPath, expiresAt)`가 `https://<domain>/<storedPath>`에 대한 미리 준비된 정책(canned policy)의 쿠키 `CloudFront-Expires`, `CloudFront-Signature`, `CloudFront-Key-Pair-Id`와 URL 경로, 만료 시각을 `SignedCookies`로 반환. `supports(storedPath)`는 경로가 서명 대상 접두어 아래에 있는지 반환
+  - `simplix.file.cloudfront` 아래의 설정: `domain`, `key-pair-id`, `private-key`(PKCS#8 또는 PKCS#1 PEM), `signed-prefixes`. 앞의 세 값이 모두 있을 때만 빈을 등록하고, 비공개 키를 읽을 수 없으면 시작하지 않으며 메시지에 키를 포함하지 않음
+  - JDK로 서명하며 AWS SDK의 CloudFront 라이브러리를 추가하지 않음
+
+- **직접 업로드한 객체의 Cache-Control 지정 (simplix-file)**
+  - `FileStorageService.createDirectUpload(directory, originalName, mimeType, contentLength, validFor, cacheControl)`가 `Cache-Control`을 티켓의 서명에 포함. 클라이언트는 `PresignedUpload.headers()`의 `cache-control`을 그대로 전송하고, 버킷은 이 값을 객체와 함께 저장해 읽기 요청마다 반환
+  - 헤더를 빼거나 다른 값을 보낸 업로드는 저장소가 거부. `null`이나 빈 값은 헤더에 서명하지 않으며, 이 인자가 없는 호출은 기존과 같이 동작
+  - 인자 여섯 개 메서드의 기본 구현은 `null`이나 빈 값이면 인자 다섯 개 메서드의 티켓을 반환. 인자 다섯 개 메서드만 재정의한 `FileStorageService` 구현은 두 호출에 모두 응답하고, 그 밖의 값에는 `UNSUPPORTED_OPERATION`을 발생시킴
+
+- **애플리케이션을 거쳐 저장하는 파일의 Cache-Control 지정 (simplix-file)**
+  - `FileProcessingRequest.builder(file).cacheControl("private, no-store")`로 업로드의 `Cache-Control`을 지정하고, 스트림은 `FileStorageService.store(inputStream, originalName, mimeType, directory, cacheControl)`로 지정
+  - S3 저장소는 단일 요청과 멀티파트 업로드 모두에서 이 값을 객체와 함께 저장하고, 버킷은 읽기 요청마다 이 값을 반환. 제어 문자가 포함된 값은 `IllegalArgumentException`을 발생시키고, `null`이나 빈 값이면 저장하지 않음
+  - 로컬 저장소는 이 값을 무시. 레코드 `FileProcessingRequest`에 여덟 번째 구성 요소를 추가했으며, 인자 일곱 개 생성자는 기존처럼 `Cache-Control`이 없는 요청을 생성
+
 #### 수정 사항
+- **파일 이름으로 저장 경로를 바꿀 수 없도록 수정 (simplix-file)**
+  - 저장 이름이 원본 이름의 마지막 점 뒤 전체를 확장자로 사용해, `a.mp4/../../../../x` 같은 이름의 `/`와 `..`이 저장 경로에 포함되던 문제를 수정. 로컬 저장소는 날짜 폴더 밖에 파일을 기록했고, S3 키에는 `..` 세그먼트가 포함되었음
+  - 확장자는 ASCII 영문자와 숫자 1~16자일 때만 유지. 확장자가 이 형식이 아닌 이름은 무작위 식별자만으로 저장하며, 이때 `StoredFileInfo.extension()`은 빈 값. `StoredFileInfo.extractExtension`의 반환값은 기존과 같음
+  - 로컬 저장소는 기본 폴더 밖으로 이어지는 모든 경로를 `INVALID_PATH`로 거부. `store`와 썸네일 경로에도 적용하며, 캐시 폴더 밖의 썸네일을 삭제하지 않음
+
+- **점 세그먼트가 있는 경로에 CloudFront 쿠키를 서명하지 않도록 수정 (simplix-file)**
+  - `CloudFrontCookieSigner.supports`가 경로의 시작 부분만 비교하고 `sign`이 `.`과 `..`을 허용해, `videos/../static/a`를 서명 대상 경로로 판정하고 쿠키를 반환하던 문제를 수정
+  - 빈 세그먼트나 `.`, `..` 세그먼트가 있는 경로에 `supports`는 `false`를 반환하고 `sign`은 `IllegalArgumentException`을 발생시킴
+
+- **직접 업로드 티켓 하나로 객체를 한 번만 생성하도록 수정 (simplix-file)**
+  - 서명된 PUT을 만료 전까지 다시 전송해, 애플리케이션이 이미 확인한 객체를 교체할 수 있던 문제를 수정. `createDirectUpload`가 `If-None-Match: *`를 서명에 포함하고 `PresignedUpload.headers()`에 `if-none-match`로 반환. 저장소는 두 번째 PUT에 상태 412로, 이 헤더가 없는 PUT에 상태 403으로 응답
+  - 객체를 삭제하면 같은 티켓으로 만료 전까지 객체를 다시 생성할 수 있음
+  - 업그레이드 시 조치: 티켓의 헤더를 그대로 전송하는 클라이언트는 변경할 필요가 없음. 버킷의 CORS 규칙에 허용할 요청 헤더를 나열했다면 `if-none-match`를 추가해야 함
+
+- **요청에 지정한 디렉터리에 이미지를 저장 (simplix-file)**
+  - `DefaultFileProcessingService`가 요청에 지정한 디렉터리와 관계없이 처리한 이미지를 모두 `images`에 저장하던 문제를 수정. 변환한 이미지, 크기를 조정한 이미지, 변경하지 않은 이미지 모두 다른 파일처럼 요청의 디렉터리에 저장
+  - 업그레이드 시 조치: `FileProcessingRequest.of(file, "documents")`로 업로드한 이미지의 저장 디렉터리가 `images`에서 `documents`로 바뀌며, 이전에 업로드한 파일의 저장 경로는 그대로 유효함. 이미지를 계속 `images`에 저장하려면 디렉터리를 지정하지 않아야 함
+
+- **S3 파일을 메모리에 읽지 않고 스트림으로 전송 (simplix-file)**
+  - `S3FileStorageService.retrieve`가 객체 전체를 바이트 배열로 읽던 문제를 수정. 메타데이터 요청을 한 번 보내고 `S3ObjectResource`를 반환하며, 이 리소스의 스트림은 처음 읽을 때 바이트를 요청
+  - 처음 읽기 전의 `skip`은 버킷에 보내는 범위 요청의 시작 위치가 되므로, `Resource`로 응답하는 HTTP `Range` 요청은 해당 범위만 읽음. 끝까지 읽기 전에 닫은 스트림은 요청을 중단
+  - 없는 객체는 기존처럼 `retrieve`에서 `PATH_NOT_FOUND`로 실패
+  - 업그레이드 시 조치: `retrieve`가 반환한 `Resource`에서 스트림을 여는 코드는 스트림을 닫아야 함(열려 있는 스트림은 버킷 연결을 하나 사용)
+
 - **해싱 변환기가 로그에 값을 남기지 않고 실제 해시만 그대로 저장 (simplix-core)**
   - `HashingAttributeConverter`가 `TRACE` 로그에 해싱하는 값과 해시를 기록하지 않고 길이만 기록
   - `HashingUtils.isValidSha256Hash`와 이를 사용하는 변환기의 해시 판정이 `HashingUtils.hash`가 반환하는 형식(Base64 문자 43자 뒤에 `=` 하나)만 허용. 이 형식이 아닌 44자 평문(Base64로 표현한 33바이트 토큰, 44자 키 등)을 그대로 저장하지 않고 해싱

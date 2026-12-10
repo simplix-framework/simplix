@@ -82,8 +82,8 @@ Uploads, thumbnails and the calls of [Working with stored files](en/file/working
 |---|---|---|
 | `getPublicUrl` | `public-url-prefix` and the stored path | with `s3.public-url-prefix`: the prefix and the path; without it: a signed link valid for `presigned-url-expiration` minutes, 60 by default |
 | `getDownloadUrl` | the public URL | a signed link with the lifetime and the download file name you pass |
-| `store` | writes a file | streams to the bucket; a stream longer than `multipart-part-size` goes as a multipart upload |
-| `retrieve` | opens the file | loads the whole object into memory |
+| `store` | writes a file; a `Cache-Control` is ignored | streams to the bucket; a stream longer than `multipart-part-size` goes as a multipart upload. A `Cache-Control` is stored with the object |
+| `retrieve` | opens the file | reads the metadata of the object and streams its bytes as they are read; see [Working with stored files](en/file/working-with-stored-files.md) |
 | thumbnails | in the cache folder | in the bucket, under `thumbnail.s3-prefix` |
 | direct upload | not supported | supported |
 
@@ -97,7 +97,7 @@ String url = fileStorageService.getDownloadUrl(
 );
 ```
 
-The browser downloads from the bucket, under the original name, without the bytes passing the application. Prefer it to `retrieve` for large files. A link cannot live longer than 7 days. With `s3.public-url-prefix` set, the bucket is taken to be public or behind a CDN, and both URL methods return the prefixed path without a signature.
+The browser downloads from the bucket, under the original name, without the bytes passing the application. `retrieve` streams a file of any size without holding it in memory, but its bytes pass the application; prefer the link where the browser may read from the bucket. A link cannot live longer than 7 days. With `s3.public-url-prefix` set, the bucket is taken to be public or behind a CDN, and both URL methods return the prefixed path without a signature.
 
 ## Let the browser upload to the bucket
 
@@ -119,10 +119,34 @@ public SimpliXApiResponse<Void> confirm(@RequestBody @Valid UploadConfirmRequest
 
 1. The client asks the application for a ticket with the name, the type and the size of the file.
 2. The application answers with a `PresignedUpload`: the `storedPath` the file will have, the `url`, the HTTP `method`, the `headers` to send and `expiresAt`.
-3. The client sends the file to the `url` with that method and those headers. The size and the type are part of the signature, so another file is refused by the store.
+3. The client sends the file to the `url` with that method and those headers. The size and the type are part of the signature, so another file is refused by the store. `headers` also holds `if-none-match: *`, which makes the ticket create the object only once.
 4. The client reports back, and the application reads the object with `describe` before it creates the record: only then is it certain that the upload happened.
 
 One request carries at most 5 GB. A direct upload skips `FileProcessingService`, so nothing is validated, resized or converted: check the type and the size when the ticket is requested, and again from `describe`. Call `supportsDirectUpload()` first in code that also runs on the local store.
+
+### One upload per ticket
+
+Every ticket signs the header `If-None-Match: *` and lists it in `headers` as `if-none-match`.
+
+- The store creates the object only while none exists at the `storedPath`. A second request to the same `url` is answered with status 412 and the stored object stays as it is, so a ticket cannot replace a file the application has already read with `describe`.
+- A request without the header fails the signature and is answered with status 403.
+- The store checks only whether the object exists, not whether the ticket was used. After the application deletes the object, the same ticket creates it again until `expiresAt`. Keep the lifetime of a ticket short.
+- A browser sends the header only when the CORS rule of the bucket allows it. Where the rule lists the allowed request headers, add `if-none-match` beside `content-type` and `cache-control`.
+
+### Fix the Cache-Control of the object
+
+A sixth argument of `createDirectUpload` sets the `Cache-Control` the bucket stores with the object.
+
+```java
+PresignedUpload upload = fileStorageService.createDirectUpload(
+    "videos", request.fileName(), request.contentType(), request.size(), Duration.ofMinutes(10),
+    "private, no-store");
+```
+
+- The value is signed like the size and the type. `headers` of the ticket then holds `cache-control`, and the client has to send it unchanged: the store refuses an upload that leaves the header out or sends another value, with status 403.
+- The bucket answers every later read of the object with that `Cache-Control`, through a signed link as well, and a CDN in front of the bucket passes it on. Use it where the header has to come from the object because the CDN cannot add one.
+- `null` or a blank value signs no such header, as the call without the argument does. A value with a control character throws `IllegalArgumentException`.
+- `store` takes the same value as its fifth argument, and `FileProcessingRequest.builder(file).cacheControl(...)` passes it on for an upload that goes through the application. See [Uploading files](en/file/uploading-files.md).
 
 ## Change the settings while the application runs
 
@@ -156,6 +180,10 @@ public class DatabaseStorageSettings implements StorageConfigurationSource {
 | `simplix.file.storage.s3.multipart-part-size` | 8 MB | the size of one part and of the buffer `store` uses; kept between 5 MB and 512 MB |
 
 An upload takes at most 10,000 parts, so the largest file `store` accepts is the part size times 10,000: about 80 GB with the default. Raise the part size for larger files.
+
+## Permissions on the bucket
+
+The credentials need the right to write, read and delete objects under every directory the application stores in. A file whose request names no directory is stored by its MIME type, a video under `videos/`: a policy that lists prefixes, such as `images/*` and `files/*`, also has to list `videos/*` and every directory of `simplix.file.directories`. See [Uploading files](en/file/uploading-files.md) for how the directory is decided.
 
 ## Related documents
 
