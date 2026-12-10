@@ -44,6 +44,11 @@ The notable changes of SimpliX. An entry that links a GitHub commit shows the ch
   - The local store ignores the value. The record `FileProcessingRequest` has an eighth component, and its seven-argument constructor still builds a request without a `Cache-Control`
 
 #### Fixes
+- **The first event of an SSE response is written by the request thread (simplix-stream)**
+  - `connected` and `reconnected` were written by a writer thread, which committed the response while the thread that handled the request was still leaving the filter chain. Both threads then ran what a commit triggers: Spring Security's response headers were written twice or only in part, a connect could fail with a `NullPointerException` in Tomcat's `MimeHeaders`, and with Spring Session the new HTTP session was saved twice, which ended the stream right after `connected`
+  - The request thread now writes the first event and commits the response; what is sent to the session meanwhile follows it in order. Event names, identifiers and payloads are unchanged
+  - A connect that fails while its response is started no longer keeps its session until the timeout: the session is terminated, and a session that was being reconnected returns to its grace period
+
 - **A file name cannot change the stored path (simplix-file)**
   - The stored name took everything after the last dot of the original name as its extension, so a name such as `a.mp4/../../../../x` put `/` and `..` into the stored path: the local store wrote outside the dated folder, and the S3 key held `..` segments
   - The extension is kept only when it is 1 to 16 ASCII letters and digits. A name with any other extension is stored under the random identifier alone, and `StoredFileInfo.extension()` is empty for it. `StoredFileInfo.extractExtension` returns what it did
