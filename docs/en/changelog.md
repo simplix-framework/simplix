@@ -12,6 +12,7 @@ The notable changes of SimpliX. An entry that links a GitHub commit shows the ch
 - **PostgreSQL as the stream broker (simplix-stream)**
   - `simplix.stream.distributed.broker: POSTGRES` passes stream data between instances with `LISTEN`/`NOTIFY` on the application's `DataSource`, and elects the collecting instance with advisory locks; no other server is needed
   - Each instance listens on one connection of the pool and listens again every 5 seconds after that connection is lost; a `DataSource` that is not PostgreSQL refuses to start
+  - An instance that listens again after it could not closes its SSE sessions, so its clients connect again and read the data they did not receive; the first start closes none
   - A message `NOTIFY` cannot carry (8000 bytes or more) is delivered on the raising instance only and logged as an error
   - `simplix.stream.distributed.postgres.channel` names the channel
 

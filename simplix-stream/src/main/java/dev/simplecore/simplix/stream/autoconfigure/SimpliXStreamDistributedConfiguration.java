@@ -4,6 +4,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.simplecore.simplix.stream.config.StreamProperties;
 import dev.simplecore.simplix.stream.core.broadcast.BroadcastService;
 import dev.simplecore.simplix.stream.core.broadcast.SubscriberLookup;
+import dev.simplecore.simplix.stream.core.enums.TransportType;
+import dev.simplecore.simplix.stream.core.model.StreamSession;
+import dev.simplecore.simplix.stream.core.session.SessionManager;
 import dev.simplecore.simplix.stream.infrastructure.distributed.NatsBroadcaster;
 import dev.simplecore.simplix.stream.infrastructure.distributed.NatsLeaderElection;
 import dev.simplecore.simplix.stream.infrastructure.distributed.PostgresBroadcaster;
@@ -33,6 +36,7 @@ import org.springframework.data.redis.listener.RedisMessageListenerContainer;
 
 import javax.sql.DataSource;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutorService;
@@ -344,16 +348,45 @@ public class SimpliXStreamDistributedConfiguration {
 
         /**
          * Listens on the channels and keeps trying while the database cannot be reached.
+         * <p>
+         * What the other instances published while it did not listen is lost, and the clients
+         * of this instance still show what they had. Once it listens again the SSE sessions of
+         * this instance are therefore closed, on the module's scheduled executor so that the
+         * listening thread goes on reading: a client connects again and reads its data again.
          */
         @Bean
         @ConditionalOnMissingBean
         public PostgresSubscription streamPostgresSubscription(
                 DataSource dataSource,
-                PostgresBroadcaster postgresBroadcaster) {
+                PostgresBroadcaster postgresBroadcaster,
+                SessionManager sessionManager,
+                ScheduledExecutorService streamScheduledExecutor) {
             PostgresSubscription subscription = new PostgresSubscription(
-                    dataSource, postgresBroadcaster.channels(), postgresBroadcaster::handleMessage);
+                    dataSource, postgresBroadcaster.channels(), postgresBroadcaster::handleMessage,
+                    () -> streamScheduledExecutor.execute(() -> closeSseSessions(sessionManager)));
             postgresBroadcaster.subscriptionState(subscription::isSubscribed);
             return subscription;
+        }
+
+        /**
+         * Terminate the SSE sessions this instance holds. A WebSocket session is left as it is:
+         * terminating it in the {@code SessionManager} does not close its socket.
+         */
+        static void closeSseSessions(SessionManager sessionManager) {
+            int closed = 0;
+            for (StreamSession session : List.copyOf(sessionManager.getAllSessions())) {
+                if (session.getTransportType() != TransportType.SSE) {
+                    continue;
+                }
+                try {
+                    sessionManager.terminateSession(session.getId());
+                    closed++;
+                } catch (RuntimeException e) {
+                    log.warn("SSE session {} not closed after listening again: {}", session.getId(), e.toString());
+                }
+            }
+            log.info("Listening on the PostgreSQL channels again after an interruption: closed {} SSE session(s) "
+                    + "so that their clients connect again and read their data again", closed);
         }
     }
 

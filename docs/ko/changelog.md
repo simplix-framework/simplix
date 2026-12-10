@@ -12,6 +12,7 @@ SimpliX의 주요 변경 내용을 기록합니다. 항목에 연결된 GitHub �
 - **PostgreSQL을 스트림 브로커로 사용 (simplix-stream)**
   - `simplix.stream.distributed.broker: POSTGRES`에서 애플리케이션의 `DataSource`로 `LISTEN`/`NOTIFY`를 실행해 인스턴스 간에 스트림 데이터를 전달하고, 권고 잠금으로 수집 인스턴스를 선출. 다른 서버가 필요 없음
   - 인스턴스는 풀의 연결 하나로 `LISTEN`하고, 그 연결이 끊기면 5초마다 다시 시도. `DataSource`가 PostgreSQL이 아니면 시작을 거부
+  - 끊겼던 `LISTEN`을 다시 시작한 인스턴스는 SSE 세션을 종료. 클라이언트는 다시 연결해 그동안 받지 못한 데이터를 조회. 처음 시작할 때는 종료하지 않음
   - `NOTIFY`로 보낼 수 없는 메시지(8000바이트 이상)는 이벤트가 발생한 인스턴스에만 전달하고 오류 로그를 기록
   - `simplix.stream.distributed.postgres.channel`로 채널 이름을 지정
 
