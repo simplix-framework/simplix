@@ -10,7 +10,7 @@ ext {
     // Project Coordinates
     // ============================================================
     projectGroup = 'dev.simplecore.simplix'
-    projectVersion = '2.0.8'
+    projectVersion = '2.0.9-SNAPSHOT'
 
     // ============================================================
     // Spring Framework
