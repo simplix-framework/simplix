@@ -45,6 +45,14 @@ public class SqlInjectionValidator {
     // Whitelist patterns for safe input - allow apostrophes for names like O'Brien and international characters
     private static final Pattern SAFE_INPUT_PATTERN = Pattern.compile("^[a-zA-Z0-9\\s@._\\-+'가-힣ぁ-ゔァ-ヴー々〆〤一-龥À-ÿĀ-ſЀ-ӿ؀-ۿ]+$");
 
+    // A keyword is refused as the statement or the call it opens, never as a word: "Executive", "Sleeper" and
+    // "Product Update Meeting" are ordinary text.
+    private static final Pattern EXEC_CALL = Pattern.compile(
+        "\\bEXEC(UTE)?\\s*\\(|\\bEXEC(UTE)?\\s+(XP_|SP_|@|IMMEDIATE\\b)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern SLEEP_CALL = Pattern.compile("\\b(PG_)?SLEEP\\s*\\(", Pattern.CASE_INSENSITIVE);
+    private static final Pattern UPDATE_STATEMENT = Pattern.compile(
+        "\\bUPDATE\\s+\\S+\\s+SET\\s+\\S+\\s*=", Pattern.CASE_INSENSITIVE);
+
     // Phone pattern (E.164 format)
     private static final Pattern PHONE_PATTERN = Pattern.compile("^\\+?[1-9]\\d{1,14}$");
 
@@ -70,9 +78,12 @@ public class SqlInjectionValidator {
             || normalizedInput.contains("' UNION ") || normalizedInput.matches(".*--\\s*$")
             || normalizedInput.contains("-- ") || normalizedInput.contains("/*") || normalizedInput.contains("*/")
             || normalizedInput.contains("DROP TABLE") || normalizedInput.contains("DELETE FROM")
-            || normalizedInput.contains("INSERT INTO") || normalizedInput.contains("UPDATE ")
-            || normalizedInput.contains("EXEC") || normalizedInput.contains("WAITFOR")
-            || normalizedInput.contains("SLEEP")) {
+            || normalizedInput.contains("INSERT INTO") || normalizedInput.contains("WAITFOR")) {
+            return false;
+        }
+
+        if (EXEC_CALL.matcher(input).find() || SLEEP_CALL.matcher(input).find()
+            || UPDATE_STATEMENT.matcher(input).find()) {
             return false;
         }
 
@@ -195,7 +206,7 @@ public class SqlInjectionValidator {
      * Allows standard base64 characters: A-Z, a-z, 0-9, +, /, =
      *
      * @param hash Base64 encoded hash string
-     * @return true if valid base64 format without SQL injection
+     * @return true if valid base64 format
      */
     public boolean isSafeHash(String hash) {
         if (hash == null || hash.trim().isEmpty()) {
@@ -205,12 +216,9 @@ public class SqlInjectionValidator {
         // Base64 pattern: alphanumeric, plus, slash, and equals for padding
         // SHA-256 in base64 is typically 44 characters, but we allow various lengths
         String base64Pattern = "^[A-Za-z0-9+/]+=*$";
-        if (!Pattern.matches(base64Pattern, hash)) {
-            return false;
-        }
-
-        // Additional SQL injection check
-        return isSafeInput(hash);
+        // The base64 alphabet has no quote, space, bracket or comment character, so a value of this format cannot
+        // carry a statement; its characters may spell a keyword by chance.
+        return Pattern.matches(base64Pattern, hash);
     }
 
     /**
