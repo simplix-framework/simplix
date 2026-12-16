@@ -44,6 +44,10 @@ SimpliX의 주요 변경 내용을 기록합니다. 항목에 연결된 GitHub �
   - 로컬 저장소는 이 값을 무시. 레코드 `FileProcessingRequest`에 여덟 번째 구성 요소를 추가했으며, 인자 일곱 개 생성자는 기존처럼 `Cache-Control`이 없는 요청을 생성
 
 #### 수정 사항
+- **애플리케이션 컨텍스트마다 자기 키로 암호화하도록 수정 (simplix-encryption)**
+  - `AesEncryptionConverter`가 암호화 서비스를 static 필드에 보관해, 같은 JVM에서 마지막에 생성된 컨텍스트가 다른 모든 컨텍스트의 서비스를 바꾸던 문제를 수정. 그 뒤에 다시 사용하는 컨텍스트(캐시된 테스트 컨텍스트 등)가 다른 컨텍스트의 키로 값을 저장했고, 세 번째 컨텍스트가 생성되면 그 값을 읽지 못했음(`AEADBadTagException: Tag mismatch`)
+  - 서비스를 변환기 인스턴스마다 보관하고, Hibernate는 변환기를 자기 컨텍스트에서 받아서 사용. `AesEncryptionBytesConverter`도 `setEncryptionService`로 서비스를 주입받음. 컨텍스트가 하나인 애플리케이션은 동작이 바뀌지 않음
+
 - **SSE 응답의 첫 이벤트를 요청 스레드에서 전송하도록 수정 (simplix-stream)**
   - `connected`와 `reconnected`를 쓰기 스레드에서 전송해, 요청 스레드가 필터 체인을 빠져나오는 동안 쓰기 스레드가 응답을 커밋하던 문제를 수정. 커밋할 때 실행되는 작업을 두 스레드가 동시에 실행해 Spring Security 응답 헤더가 중복되거나 일부만 전송되었고, 연결이 Tomcat `MimeHeaders`의 `NullPointerException`으로 실패하거나, Spring Session을 사용하면 새 HTTP 세션을 두 번 저장해 `connected` 직후 스트림이 종료되었음
   - 첫 이벤트는 요청 스레드에서 전송하고 응답도 요청 스레드에서 커밋. 그동안 세션에 전송된 메시지는 첫 이벤트 뒤에 순서대로 전달. 이벤트 이름, 식별자, 페이로드는 기존과 같음

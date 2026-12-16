@@ -1,7 +1,6 @@
 package dev.simplecore.simplix.encryption.persistence.converter;
 
 import dev.simplecore.simplix.encryption.service.EncryptionService;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -9,7 +8,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.test.util.ReflectionTestUtils;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -28,12 +26,6 @@ class AesEncryptionConverterTest {
     void setUp() {
         converter = new AesEncryptionConverter();
         converter.setEncryptionService(encryptionService);
-    }
-
-    @AfterEach
-    void tearDown() {
-        // Clean up static field to avoid test pollution
-        ReflectionTestUtils.setField(AesEncryptionConverter.class, "encryptionService", null);
     }
 
     @Nested
@@ -85,9 +77,9 @@ class AesEncryptionConverterTest {
         @Test
         @DisplayName("Should throw when encryption service is not available")
         void shouldThrowWhenEncryptionServiceNotAvailable() {
-            ReflectionTestUtils.setField(AesEncryptionConverter.class, "encryptionService", null);
+            AesEncryptionConverter unwired = new AesEncryptionConverter();
 
-            assertThatThrownBy(() -> converter.convertToDatabaseColumn("plain text"))
+            assertThatThrownBy(() -> unwired.convertToDatabaseColumn("plain text"))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("Encryption service not initialized");
         }
@@ -192,9 +184,9 @@ class AesEncryptionConverterTest {
         @Test
         @DisplayName("Should throw when encryption service is not available")
         void shouldThrowWhenEncryptionServiceNotAvailable() {
-            ReflectionTestUtils.setField(AesEncryptionConverter.class, "encryptionService", null);
+            AesEncryptionConverter unwired = new AesEncryptionConverter();
 
-            assertThatThrownBy(() -> converter.convertToEntityAttribute("v1:iv:cipher"))
+            assertThatThrownBy(() -> unwired.convertToEntityAttribute("v1:iv:cipher"))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("Encryption service not initialized");
         }
@@ -241,18 +233,18 @@ class AesEncryptionConverterTest {
     class SetEncryptionServiceTests {
 
         @Test
-        @DisplayName("Should set the static encryption service field")
-        void shouldSetStaticField() {
-            // Reset
-            ReflectionTestUtils.setField(AesEncryptionConverter.class, "encryptionService", null);
+        @DisplayName("Each converter keeps the service it was given when another converter is wired later")
+        void eachConverterKeepsItsOwnService() {
+            EncryptionService other = mock(EncryptionService.class);
+            when(encryptionService.isEncrypted("v1:iv:cipher")).thenReturn(true);
+            when(encryptionService.decrypt("v1:iv:cipher")).thenReturn("from its own context");
 
-            AesEncryptionConverter newConverter = new AesEncryptionConverter();
-            newConverter.setEncryptionService(encryptionService);
+            // A second application context wires its own converter in the same JVM.
+            AesEncryptionConverter otherConverter = new AesEncryptionConverter();
+            otherConverter.setEncryptionService(other);
 
-            // The static field should be set
-            EncryptionService storedService = (EncryptionService)
-                ReflectionTestUtils.getField(AesEncryptionConverter.class, "encryptionService");
-            assertThat(storedService).isEqualTo(encryptionService);
+            assertThat(converter.convertToEntityAttribute("v1:iv:cipher")).isEqualTo("from its own context");
+            verifyNoInteractions(other);
         }
     }
 }
