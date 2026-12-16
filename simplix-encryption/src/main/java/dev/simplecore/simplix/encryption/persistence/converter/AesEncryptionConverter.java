@@ -31,28 +31,32 @@ import org.springframework.stereotype.Component;
  * - Automatic encryption detection (prevents double-encryption)
  * - Thread-safe
  * <p>
- * NOTE: This converter is registered as a Spring Bean (@Component) to enable dependency injection.
- * Spring Boot automatically registers Spring-managed converters with JPA.
+ * NOTE: Hibernate obtains this converter from the Spring context (Spring registers itself as
+ * Hibernate's bean container), so each application context holds its own instance with its own
+ * {@link EncryptionService}. The service is never shared between contexts: two contexts in one JVM
+ * (cached test contexts, a second application) keep the keys their own configuration names.
  */
 @Converter(autoApply = false)
 @Component
 @Slf4j
 public class AesEncryptionConverter implements AttributeConverter<String, String> {
 
-    private static EncryptionService encryptionService;
+    private EncryptionService encryptionService;
 
     /**
-     * Default constructor for JPA
+     * Creates the converter; Spring injects the service through {@link #setEncryptionService}.
      */
     public AesEncryptionConverter() {
     }
 
     /**
-     * Setter injection for Spring (stores in static field for JPA access)
+     * Injects the encryption service of the context this converter belongs to.
+     *
+     * @param service the encryption service of this converter's application context
      */
     @Autowired
     public void setEncryptionService(EncryptionService service) {
-        AesEncryptionConverter.encryptionService = service;
+        this.encryptionService = service;
         log.debug("Encryption service injected into AesEncryptionConverter");
     }
 

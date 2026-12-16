@@ -1,7 +1,9 @@
 package dev.simplecore.simplix.encryption.persistence.converter;
 
+import dev.simplecore.simplix.encryption.service.EncryptionService;
 import jakarta.persistence.AttributeConverter;
 import jakarta.persistence.Converter;
+import org.springframework.beans.factory.annotation.Autowired;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
@@ -32,6 +34,17 @@ import java.util.Arrays;
 public class AesEncryptionBytesConverter implements AttributeConverter<byte[], String> {
 
     private final AesEncryptionConverter text = new AesEncryptionConverter();
+
+    /**
+     * Injects the encryption service of the context this converter belongs to; the text converter it delegates to
+     * writes and reads with it.
+     *
+     * @param service the encryption service of this converter's application context
+     */
+    @Autowired
+    public void setEncryptionService(EncryptionService service) {
+        text.setEncryptionService(service);
+    }
 
     @Override
     public String convertToDatabaseColumn(byte[] attribute) {
