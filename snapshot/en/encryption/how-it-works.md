@@ -12,6 +12,8 @@ The parts of the module, how a value is encrypted and read back, and how the key
 
 `SimpliXEncryptionAutoConfiguration` registers them and binds `simplix.encryption` to `SimpliXEncryptionProperties`; `simplix.encryption.enabled: false` leaves the module out. The providers are declared in `KeyProviderConfiguration`, one nested configuration per provider with the profile and property conditions listed in [Choosing a key provider](en/encryption/choosing-a-key-provider.md).
 
+Hibernate takes each converter from the Spring context its entity manager belongs to, and Spring injects that context's `EncryptionService` through `setEncryptionService`. A converter therefore encrypts with the keys of its own application context: two contexts in one JVM, such as cached test contexts, do not share a service.
+
 ## What happens to a value
 
 1. On a write, the converter passes the text to the service unless it is `null`, empty or already in the encrypted format.

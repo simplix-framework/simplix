@@ -12,6 +12,8 @@
 
 `SimpliXEncryptionAutoConfiguration`이 이 구성 요소를 등록하고 `simplix.encryption`을 `SimpliXEncryptionProperties`에 바인딩합니다. `simplix.encryption.enabled: false`를 지정하면 모듈을 등록하지 않습니다. 프로바이더는 `KeyProviderConfiguration`에 프로바이더별 중첩 구성으로 선언되어 있으며, 프로파일과 속성 조건은 [키 프로바이더 선택](ko/encryption/choosing-a-key-provider.md)에 있습니다.
 
+Hibernate는 엔티티 매니저가 속한 Spring 컨텍스트에서 변환기를 받고, Spring은 `setEncryptionService`로 그 컨텍스트의 `EncryptionService`를 주입합니다. 따라서 변환기는 자기 애플리케이션 컨텍스트의 키로 암호화하며, 캐시된 테스트 컨텍스트처럼 한 JVM에 컨텍스트가 여러 개 있어도 서비스를 공유하지 않습니다.
+
 ## 값 처리 과정
 
 1. 기록할 때 변환기는 문자열을 서비스에 전달합니다. `null`, 빈 문자열, 이미 암호화 형식인 값은 전달하지 않습니다.

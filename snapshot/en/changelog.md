@@ -44,6 +44,10 @@ The notable changes of SimpliX. An entry that links a GitHub commit shows the ch
   - The local store ignores the value. The record `FileProcessingRequest` has an eighth component, and its seven-argument constructor still builds a request without a `Cache-Control`
 
 #### Fixes
+- **Each application context encrypts with its own key (simplix-encryption)**
+  - `AesEncryptionConverter` kept the encryption service in a static field, so the context created last replaced the service of every other context in the same JVM. A context reused after it, such as a cached test context, wrote values with the other context's key and could not read them back once a third context was created (`AEADBadTagException: Tag mismatch`)
+  - The service is held per converter instance, which Hibernate takes from the context it belongs to. `AesEncryptionBytesConverter` takes the service the same way through `setEncryptionService`. An application with one context behaves as before
+
 - **The first event of an SSE response is written by the request thread (simplix-stream)**
   - `connected` and `reconnected` were written by a writer thread, which committed the response while the thread that handled the request was still leaving the filter chain. Both threads then ran what a commit triggers: Spring Security's response headers were written twice or only in part, a connect could fail with a `NullPointerException` in Tomcat's `MimeHeaders`, and with Spring Session the new HTTP session was saved twice, which ended the stream right after `connected`
   - The request thread now writes the first event and commits the response; what is sent to the session meanwhile follows it in order. Event names, identifiers and payloads are unchanged
