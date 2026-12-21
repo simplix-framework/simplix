@@ -172,11 +172,11 @@ public class LocalFileStorageService implements FileStorageService {
 
             // The thumbnails go first: a failure keeps the original, so a retried delete finds them again
             deleteThumbnails(storedPath);
-            boolean deleted = Files.deleteIfExists(filePath);
-            if (deleted) {
+            if (Files.deleteIfExists(filePath)) {
                 log.debug("Deleted file: {}", storedPath);
             }
-            return deleted;
+            // Nothing of the file is left, whether this call removed it or it was already gone
+            return true;
         } catch (IOException e) {
             log.error("Failed to delete file: {}", storedPath, e);
             return false;

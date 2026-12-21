@@ -359,11 +359,35 @@ class LocalFileStorageServiceTest {
         }
 
         @Test
-        @DisplayName("Should return false for non-existent file")
-        void shouldReturnFalseForNonExistentFile() {
+        @DisplayName("Should return true for a file that is not there, since nothing of it is left")
+        void shouldReturnTrueForNonExistentFile() {
             boolean result = service.delete("nonexistent/file.txt");
 
-            assertThat(result).isFalse();
+            assertThat(result).isTrue();
+        }
+
+        @Test
+        @DisplayName("Should delete the thumbnails of an original already gone, and say so only once they are gone")
+        void shouldDeleteThumbnailsOfAnOriginalAlreadyGone() throws IOException {
+            String storedPath = "images/2026/12/gone.jpg";
+            Path thumbnail = tempDir.resolve(".thumbnails").resolve("64x64").resolve(storedPath);
+            Files.createDirectories(thumbnail.getParent());
+            Files.write(thumbnail, "thumb".getBytes());
+
+            assertThat(service.delete(storedPath)).isTrue();
+            assertThat(Files.exists(thumbnail)).isFalse();
+        }
+
+        @Test
+        @DisplayName("Should return false for an original already gone while one of its thumbnails cannot be deleted")
+        void shouldReturnFalseWhileAThumbnailOfAGoneOriginalRemains() throws IOException {
+            String storedPath = "images/2026/12/gone.jpg";
+            // A non-empty directory where the thumbnail file would be cannot be deleted
+            Path blocked = tempDir.resolve(".thumbnails").resolve("64x64").resolve(storedPath);
+            Files.createDirectories(blocked);
+            Files.write(blocked.resolve("inside"), "x".getBytes());
+
+            assertThat(service.delete(storedPath)).isFalse();
         }
 
         @Test
