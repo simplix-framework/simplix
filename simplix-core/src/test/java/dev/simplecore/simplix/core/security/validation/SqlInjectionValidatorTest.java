@@ -51,11 +51,32 @@ class SqlInjectionValidatorTest {
             "/* comment */",
             "EXEC xp_cmdshell",
             "WAITFOR DELAY '0:0:5'",
-            "DELETE FROM users"
+            "DELETE FROM users",
+            "EXEC(@sql)",
+            "execute immediate 'x'",
+            "EXEC sp_executesql",
+            "1; SELECT SLEEP(5)",
+            "SELECT pg_sleep(5)",
+            "UPDATE users SET role = 1"
         })
         @DisplayName("should return false for SQL injection patterns")
         void shouldReturnFalseForInjection(String input) {
             assertThat(validator.isSafeInput(input)).isFalse();
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {
+            "Executive Search Korea",
+            "Executive",
+            "kim.exec",
+            "John Sleeper",
+            "Sleep Lab",
+            "Product Update Meeting",
+            "Update the set list"
+        })
+        @DisplayName("should return true for ordinary text that contains a SQL keyword")
+        void shouldReturnTrueForTextContainingKeyword(String input) {
+            assertThat(validator.isSafeInput(input)).isTrue();
         }
     }
 
@@ -102,6 +123,13 @@ class SqlInjectionValidatorTest {
         @DisplayName("should return true for null")
         void shouldReturnTrueForNull() {
             assertThat(validator.isSafeEmail(null)).isTrue();
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"executive@example.com", "kim.exec@example.com", "sleeper@example.com"})
+        @DisplayName("should return true for an email that contains a SQL keyword")
+        void shouldReturnTrueForEmailContainingKeyword(String email) {
+            assertThat(validator.isSafeEmail(email)).isTrue();
         }
 
         @Test
@@ -225,6 +253,13 @@ class SqlInjectionValidatorTest {
         @DisplayName("should return true for valid base64 hash")
         void shouldReturnTrueForValidHash() {
             assertThat(validator.isSafeHash("n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg=")).isTrue();
+        }
+
+        @Test
+        @DisplayName("should return true for a base64 hash whose characters spell a SQL keyword")
+        void shouldReturnTrueForHashSpellingKeyword() {
+            assertThat(validator.isSafeHash("n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4IsExEcFbDwCgg=")).isTrue();
+            assertThat(validator.isSafeHash("n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4sLeEpFbDwCgg=")).isTrue();
         }
 
         @Test
