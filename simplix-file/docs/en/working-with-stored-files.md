@@ -25,7 +25,7 @@ A file is stored under its directory, the date and a random name that keeps the 
 | `getPublicUrl(storedPath)` | the URL of the file | `/files/documents/2026/03/01/<uuid>.pdf` |
 | `getDownloadUrl(storedPath, validFor, downloadFileName)` | a link for one download, under the given file name where the store can sign links | the same as the public URL |
 | `getThumbnail(storedPath, width, height)`, `getThumbnailUrl(...)` | a thumbnail of an image, and its URL | see [Processing images](./processing-images.md) |
-| `delete(storedPath)` | removes the file | `true`; `false` when the file was already gone |
+| `delete(storedPath)` | removes the file and its thumbnails | `true` when nothing of the file is left, a file already gone included; `false` when the file or a thumbnail could not be removed, so the delete has to be tried again |
 | `supportsDirectUpload()`, `createDirectUpload(...)` | lets a browser upload straight to the store | not supported; see [Storing files in S3](./storing-files-in-s3.md) |
 | `isConfigured()` | tells whether the store has the settings it needs | `true` |
 
@@ -131,6 +131,8 @@ public void remove(String id) {
 ```
 
 The module does not know which records refer to a file and never deletes on its own. Delete the file when its record goes; a file that is left behind takes space and nothing else.
+
+`delete` removes the thumbnails of the file first and the file last. The local store looks into every size folder of the thumbnail cache; the S3 store lists the size folders under `simplix.file.thumbnail.s3-prefix` once and deletes the file's key in each of them in one batch request, without asking first whether that size exists. When a thumbnail cannot be removed, the file stays and `delete` answers `false`: a caller that tries a failed delete again removes the thumbnails on that attempt. A file is deleted in three requests on S3 (the listing, the batch and the file), and in two when no thumbnail was ever made. On a bucket with versioning, a key that did not exist leaves a delete marker; a lifecycle rule with `ExpiredObjectDeleteMarker` removes such markers.
 
 ## Paths that leave the store
 

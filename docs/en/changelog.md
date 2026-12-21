@@ -44,6 +44,14 @@ The notable changes of SimpliX. An entry that links a GitHub commit shows the ch
   - The local store ignores the value. The record `FileProcessingRequest` has an eighth component, and its seven-argument constructor still builds a request without a `Cache-Control`
 
 #### Fixes
+- **Deleting a file deletes its thumbnails in S3 too (simplix-file)**
+  - `S3FileStorageService.delete` removed the object alone, so every thumbnail `getThumbnail` had stored under `simplix.file.thumbnail.s3-prefix` stayed in the bucket after its image was deleted
+  - `delete` lists the size folders under the thumbnail prefix once, deletes the file's key in every folder in one `DeleteObjects` request without asking whether it exists, and deletes the file last. The key layout `<s3-prefix>/<width>x<height>/<stored path>` is unchanged, so thumbnails stored before the upgrade are found
+  - When the listing or a thumbnail fails, the file is kept and `delete` answers `false`, so a caller that retries a failed delete removes the thumbnails on its next attempt. The local store removes the thumbnails first and answers `false` in the same case; it removed them after the file and only logged a failure
+  - `delete` answers `true` when nothing of the file is left, the original and its thumbnails, in both stores: the local store answered `false` for a file already gone, so a caller that read that as "still there" asked `exists` as well, and one whose thumbnails were left over could not tell. A caller can rely on the answer alone
+  - While `simplix.file.thumbnail.cache-enabled` is false, S3 looks for no thumbnail on a delete, as the local store does
+  - Upgrading: deleting needs `s3:ListBucket` on the bucket, which the start check `HeadBucket` already needs, and the right to delete under the thumbnail prefix. On a bucket with versioning, a size the file never had leaves a delete marker
+
 - **Each application context encrypts with its own key (simplix-encryption)**
   - `AesEncryptionConverter` kept the encryption service in a static field, so the context created last replaced the service of every other context in the same JVM. A context reused after it, such as a cached test context, wrote values with the other context's key and could not read them back once a third context was created (`AEADBadTagException: Tag mismatch`)
   - The service is held per converter instance, which Hibernate takes from the context it belongs to. `AesEncryptionBytesConverter` takes the service the same way through `setEncryptionService`. An application with one context behaves as before
