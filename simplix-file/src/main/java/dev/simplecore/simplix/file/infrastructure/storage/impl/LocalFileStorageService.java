@@ -30,6 +30,7 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.util.HexFormat;
+import java.util.List;
 
 /**
  * Local filesystem implementation of FileStorageService.
@@ -169,11 +170,11 @@ public class LocalFileStorageService implements FileStorageService {
                 return false;
             }
 
+            // The thumbnails go first: a failure keeps the original, so a retried delete finds them again
+            deleteThumbnails(storedPath);
             boolean deleted = Files.deleteIfExists(filePath);
             if (deleted) {
                 log.debug("Deleted file: {}", storedPath);
-                // Delete all associated thumbnails
-                deleteThumbnails(storedPath);
             }
             return deleted;
         } catch (IOException e) {
@@ -188,41 +189,30 @@ public class LocalFileStorageService implements FileStorageService {
      * Scans thumbnail cache directory for all size variants and removes them.
      *
      * @param storedPath the original file's stored path
+     * @throws IOException when the cache directory cannot be read or a thumbnail cannot be deleted
      */
-    private void deleteThumbnails(String storedPath) {
-        if (!fileProperties.getThumbnail().isCacheEnabled()) {
+    private void deleteThumbnails(String storedPath) throws IOException {
+        if (!fileProperties.getThumbnail().isCacheEnabled() || !Files.exists(thumbnailPath)) {
             return;
         }
 
-        try {
-            // Scan thumbnail cache directory for matching files
-            // Thumbnail format: {width}x{height}/{storedPath}
-            if (!Files.exists(thumbnailPath)) {
-                return;
+        // Thumbnail format: {width}x{height}/{storedPath}, one directory per size (64x64, 128x128, ...)
+        List<Path> sizeDirs;
+        try (var listed = Files.list(thumbnailPath)) {
+            sizeDirs = listed
+                .filter(Files::isDirectory)
+                .filter(dir -> dir.getFileName().toString().matches("\\d+x\\d+"))
+                .toList();
+        }
+        for (Path sizeDir : sizeDirs) {
+            Path thumbFile = sizeDir.resolve(storedPath).normalize();
+            if (!thumbFile.startsWith(sizeDir)) {
+                log.warn("Attempted to delete thumbnail outside its cache directory: {}", storedPath);
+                continue;
             }
-
-            // List all size directories (e.g., 64x64, 128x128, 256x256)
-            try (var sizeDirs = Files.list(thumbnailPath)) {
-                sizeDirs
-                    .filter(Files::isDirectory)
-                    .filter(dir -> dir.getFileName().toString().matches("\\d+x\\d+"))
-                    .forEach(sizeDir -> {
-                        Path thumbFile = sizeDir.resolve(storedPath).normalize();
-                        if (!thumbFile.startsWith(sizeDir)) {
-                            log.warn("Attempted to delete thumbnail outside its cache directory: {}", storedPath);
-                            return;
-                        }
-                        try {
-                            if (Files.deleteIfExists(thumbFile)) {
-                                log.debug("Deleted thumbnail: {}", thumbFile);
-                            }
-                        } catch (IOException e) {
-                            log.warn("Failed to delete thumbnail: {}", thumbFile, e);
-                        }
-                    });
+            if (Files.deleteIfExists(thumbFile)) {
+                log.debug("Deleted thumbnail: {}", thumbFile);
             }
-        } catch (IOException e) {
-            log.warn("Failed to scan thumbnail directory for deletion: {}", storedPath, e);
         }
     }
 
