@@ -86,6 +86,12 @@ public class S3FileStorageService implements FileStorageService {
     /** Largest object a single PUT request can create. */
     static final long MAX_SINGLE_PUT_BYTES = 5L * 1024 * 1024 * 1024;
 
+    /** Largest number of keys S3 accepts in one DeleteObjects request. */
+    static final int DELETE_BATCH_SIZE = 1000;
+
+    /** The name of a size folder under the thumbnail prefix, as {@link #getThumbnail} writes it. */
+    private static final java.util.regex.Pattern SIZE_FOLDER = java.util.regex.Pattern.compile("\\d+x\\d+");
+
     private static final int FIRST_READ_BYTES = 256 * 1024;
     private static final int CHECKSUM_BUFFER_BYTES = 64 * 1024;
     private static final String DEFAULT_CONTENT_TYPE = "application/octet-stream";
@@ -316,10 +322,20 @@ public class S3FileStorageService implements FileStorageService {
         }
     }
 
+    /**
+     * Deletes the object and every thumbnail made of it. The size folders under the thumbnail prefix
+     * ({@code <s3-prefix>/<width>x<height>/}) are listed once, the object's key in each folder is
+     * deleted in batches without asking whether it exists, and the object itself is deleted last. When
+     * the listing, a batch or a key in a batch fails, the object is kept and {@code false} is
+     * returned, so a caller that retries a failed delete removes the thumbnails on its next attempt.
+     */
     @Override
     public boolean delete(String storedPath) {
         return withHolder(holder -> {
             try {
+                if (!deleteThumbnails(holder, storedPath)) {
+                    return false;
+                }
                 DeleteObjectRequest deleteRequest = DeleteObjectRequest.builder()
                     .bucket(holder.config().getBucket())
                     .key(storedPath)
@@ -908,5 +924,49 @@ public class S3FileStorageService implements FileStorageService {
     private String buildThumbnailKey(String storedPath, int width, int height) {
         String prefix = fileProperties.getThumbnail().getS3Prefix();
         return prefix + "/" + width + "x" + height + "/" + storedPath;
+    }
+
+    /**
+     * Deletes the thumbnail of the object in every size folder of the thumbnail prefix. A key that does
+     * not exist is part of the batch too; S3 answers it as deleted.
+     *
+     * @return true when every batch was answered without an error for any key
+     * @throws S3Exception when the listing or a batch is refused
+     */
+    private boolean deleteThumbnails(S3ClientHolder holder, String storedPath) {
+        String bucket = holder.config().getBucket();
+        String root = fileProperties.getThumbnail().getS3Prefix() + "/";
+        List<ObjectIdentifier> keys = new ArrayList<>();
+        String token = null;
+        do {
+            ListObjectsV2Response page = holder.client().listObjectsV2(ListObjectsV2Request.builder()
+                .bucket(bucket)
+                .prefix(root)
+                .delimiter("/")
+                .continuationToken(token)
+                .build());
+            for (CommonPrefix folder : page.commonPrefixes()) {
+                String size = folder.prefix().substring(root.length(), folder.prefix().length() - 1);
+                if (SIZE_FOLDER.matcher(size).matches()) {
+                    keys.add(ObjectIdentifier.builder().key(folder.prefix() + storedPath).build());
+                }
+            }
+            token = Boolean.TRUE.equals(page.isTruncated()) ? page.nextContinuationToken() : null;
+        } while (token != null);
+
+        for (int from = 0; from < keys.size(); from += DELETE_BATCH_SIZE) {
+            List<ObjectIdentifier> batch = keys.subList(from, Math.min(from + DELETE_BATCH_SIZE, keys.size()));
+            DeleteObjectsResponse answer = holder.client().deleteObjects(DeleteObjectsRequest.builder()
+                .bucket(bucket)
+                .delete(Delete.builder().objects(batch).quiet(true).build())
+                .build());
+            if (answer.hasErrors() && !answer.errors().isEmpty()) {
+                S3Error first = answer.errors().get(0);
+                log.error("Failed to delete {} thumbnails of {} - first: {} {}", answer.errors().size(), storedPath,
+                    first.key(), first.code());
+                return false;
+            }
+        }
+        return true;
     }
 }

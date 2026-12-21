@@ -409,6 +409,22 @@ class LocalFileStorageServiceTest {
         }
 
         @Test
+        @DisplayName("Should keep the original and return false when a thumbnail cannot be deleted")
+        void shouldKeepOriginalWhenThumbnailCannotBeDeleted() throws IOException {
+            StoredFileInfo info = service.store(new ByteArrayInputStream("image data".getBytes()), "photo.jpg",
+                "image/jpeg", "images");
+            // A non-empty directory where the thumbnail file would be cannot be deleted
+            Path blocked = tempDir.resolve(".thumbnails").resolve("64x64").resolve(info.storedPath());
+            Files.createDirectories(blocked);
+            Files.write(blocked.resolve("inside"), "x".getBytes());
+
+            boolean result = service.delete(info.storedPath());
+
+            assertThat(result).isFalse();
+            assertThat(Files.exists(tempDir.resolve(info.storedPath()))).isTrue();
+        }
+
+        @Test
         @DisplayName("Should skip thumbnail deletion when cache is disabled")
         void shouldSkipThumbnailDeletionWhenCacheIsDisabled() {
             when(thumbnailConfig.isCacheEnabled()).thenReturn(false);

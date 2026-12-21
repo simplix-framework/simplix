@@ -84,7 +84,7 @@ Uploads, thumbnails and the calls of [Working with stored files](./working-with-
 | `getDownloadUrl` | the public URL | a signed link with the lifetime and the download file name you pass |
 | `store` | writes a file; a `Cache-Control` is ignored | streams to the bucket; a stream longer than `multipart-part-size` goes as a multipart upload. A `Cache-Control` is stored with the object |
 | `retrieve` | opens the file | reads the metadata of the object and streams its bytes as they are read; see [Working with stored files](./working-with-stored-files.md) |
-| thumbnails | in the cache folder | in the bucket, under `thumbnail.s3-prefix` |
+| thumbnails | in the cache folder, deleted with the file | in the bucket, under `thumbnail.s3-prefix`, deleted with the file |
 | direct upload | not supported | supported |
 
 ## Hand out a download link
@@ -183,7 +183,7 @@ An upload takes at most 10,000 parts, so the largest file `store` accepts is the
 
 ## Permissions on the bucket
 
-The credentials need the right to write, read and delete objects under every directory the application stores in. A file whose request names no directory is stored by its MIME type, a video under `videos/`: a policy that lists prefixes, such as `images/*` and `files/*`, also has to list `videos/*` and every directory of `simplix.file.directories`. See [Uploading files](./uploading-files.md) for how the directory is decided.
+The credentials need the right to write, read and delete objects under every directory the application stores in. A file whose request names no directory is stored by its MIME type, a video under `videos/`: a policy that lists prefixes, such as `images/*` and `files/*`, also has to list `videos/*` and every directory of `simplix.file.directories`. See [Uploading files](./uploading-files.md) for how the directory is decided. The same rights are needed under `thumbnail.s3-prefix`, and `s3:ListBucket` on the bucket, which the start check (`HeadBucket`) and the deletion of thumbnails use.
 
 ## Related documents
 
