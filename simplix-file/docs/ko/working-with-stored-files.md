@@ -25,7 +25,7 @@ uploads
 | `getPublicUrl(storedPath)` | 파일의 URL | `/files/documents/2026/03/01/<uuid>.pdf` |
 | `getDownloadUrl(storedPath, validFor, downloadFileName)` | 내려받기용 링크. 서명된 링크를 지원하는 저장소에서는 지정한 파일 이름으로 내려받습니다 | 공개 URL과 같은 값 |
 | `getThumbnail(storedPath, width, height)`, `getThumbnailUrl(...)` | 이미지의 썸네일과 URL | [이미지 처리](./processing-images.md) 참고 |
-| `delete(storedPath)` | 파일을 삭제합니다 | `true`. 이미 없는 파일이면 `false` |
+| `delete(storedPath)` | 파일과 그 썸네일을 삭제합니다 | 파일과 썸네일이 하나도 남지 않으면 `true`(이미 없던 파일 포함). 파일이나 썸네일을 삭제하지 못하면 `false`이며, 이때는 삭제를 다시 시도해야 합니다 |
 | `supportsDirectUpload()`, `createDirectUpload(...)` | 브라우저가 저장소로 직접 업로드하게 합니다 | 지원하지 않습니다. [S3에 파일 저장](./storing-files-in-s3.md) 참고 |
 | `isConfigured()` | 저장소에 필요한 설정이 있는지 반환합니다 | `true` |
 
@@ -131,6 +131,8 @@ public void remove(String id) {
 ```
 
 모듈은 어느 레코드가 파일을 참조하는지 알지 못하며, 파일을 자체적으로 삭제하지 않습니다. 레코드를 삭제할 때 파일도 삭제하세요. 삭제하지 않은 파일은 공간만 차지합니다.
+
+`delete`는 파일의 썸네일을 먼저 삭제하고 파일을 마지막에 삭제합니다. 로컬 저장소는 썸네일 캐시의 크기 폴더를 모두 확인합니다. S3 저장소는 `simplix.file.thumbnail.s3-prefix` 아래의 크기 폴더를 한 번 나열하고, 각 폴더에 있는 그 파일의 키를 한 번의 일괄 요청으로 삭제합니다. 그 크기가 있는지는 먼저 확인하지 않습니다. 썸네일을 삭제하지 못하면 파일을 남기고 `false`를 반환합니다. 실패한 삭제를 다시 시도하는 호출은 그때 썸네일을 삭제합니다. S3에서는 파일 하나를 세 번의 요청(나열, 일괄 삭제, 파일 삭제)으로 삭제하며, 썸네일을 만든 적이 없으면 두 번입니다. 버전 관리를 켠 버킷에서는 없던 키에 삭제 마커가 남습니다. `ExpiredObjectDeleteMarker`를 지정한 수명 주기 규칙이 이런 마커를 정리합니다.
 
 ## 저장소 밖을 가리키는 경로
 

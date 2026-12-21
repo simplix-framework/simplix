@@ -73,6 +73,8 @@ class S3FileStorageServiceTest {
         s3Config.setPresignedUrlExpiration(60);
         lenient().when(fileProperties.getThumbnail()).thenReturn(thumbnailConfig);
         lenient().when(thumbnailConfig.getS3Prefix()).thenReturn("thumbnails");
+        // The default of the thumbnail cache, as the local storage's test sets it.
+        lenient().when(thumbnailConfig.isCacheEnabled()).thenReturn(true);
 
         StorageConfigurationSource source = new StorageConfigurationSource() {
             @Override
@@ -390,9 +392,33 @@ class S3FileStorageServiceTest {
     @DisplayName("delete()")
     class Delete {
 
+        private S3Exception refusal(String message) {
+            return (S3Exception) S3Exception.builder()
+                .awsErrorDetails(software.amazon.awssdk.awscore.exception.AwsErrorDetails.builder()
+                    .errorMessage(message)
+                    .errorCode("InternalError")
+                    .sdkHttpResponse(software.amazon.awssdk.http.SdkHttpResponse.builder()
+                        .statusCode(500)
+                        .build())
+                    .build())
+                .message(message)
+                .statusCode(500)
+                .build();
+        }
+
+        private ListObjectsV2Response folders(String... prefixes) {
+            return ListObjectsV2Response.builder()
+                .commonPrefixes(java.util.Arrays.stream(prefixes)
+                    .map(prefix -> CommonPrefix.builder().prefix(prefix).build())
+                    .toList())
+                .isTruncated(false)
+                .build();
+        }
+
         @Test
         @DisplayName("Should delete file from S3 and return true")
         void shouldDeleteFileFromS3AndReturnTrue() {
+            when(s3Client.listObjectsV2(any(ListObjectsV2Request.class))).thenReturn(folders());
             when(s3Client.deleteObject(any(DeleteObjectRequest.class)))
                 .thenReturn(DeleteObjectResponse.builder().build());
 
@@ -405,22 +431,135 @@ class S3FileStorageServiceTest {
         @Test
         @DisplayName("Should return false on S3 delete error")
         void shouldReturnFalseOnS3DeleteError() {
-            when(s3Client.deleteObject(any(DeleteObjectRequest.class)))
-                .thenThrow(S3Exception.builder()
-                    .awsErrorDetails(software.amazon.awssdk.awscore.exception.AwsErrorDetails.builder()
-                        .errorMessage("Delete failed")
-                        .errorCode("InternalError")
-                        .sdkHttpResponse(software.amazon.awssdk.http.SdkHttpResponse.builder()
-                            .statusCode(500)
-                            .build())
-                        .build())
-                    .message("Delete failed")
-                    .statusCode(500)
-                    .build());
+            when(s3Client.listObjectsV2(any(ListObjectsV2Request.class))).thenReturn(folders());
+            when(s3Client.deleteObject(any(DeleteObjectRequest.class))).thenThrow(refusal("Delete failed"));
 
             boolean result = service.delete("path/file.txt");
 
             assertThat(result).isFalse();
+        }
+
+        @Test
+        @DisplayName("Should list the size folders once and delete the file's thumbnail in each in one request before the original")
+        void shouldDeleteThumbnailOfEverySizeFolderBeforeTheOriginal() {
+            when(s3Client.listObjectsV2(any(ListObjectsV2Request.class)))
+                .thenReturn(folders("thumbnails/64x64/", "thumbnails/128x128/", "thumbnails/notes/", "thumbnails/32x512/"));
+            when(s3Client.deleteObjects(any(DeleteObjectsRequest.class)))
+                .thenReturn(DeleteObjectsResponse.builder().build());
+            when(s3Client.deleteObject(any(DeleteObjectRequest.class)))
+                .thenReturn(DeleteObjectResponse.builder().build());
+
+            boolean result = service.delete("images/2026/12/photo.png");
+
+            assertThat(result).isTrue();
+            ArgumentCaptor<ListObjectsV2Request> listed = ArgumentCaptor.forClass(ListObjectsV2Request.class);
+            ArgumentCaptor<DeleteObjectsRequest> batch = ArgumentCaptor.forClass(DeleteObjectsRequest.class);
+            ArgumentCaptor<DeleteObjectRequest> original = ArgumentCaptor.forClass(DeleteObjectRequest.class);
+            var order = inOrder(s3Client);
+            order.verify(s3Client).listObjectsV2(listed.capture());
+            order.verify(s3Client).deleteObjects(batch.capture());
+            order.verify(s3Client).deleteObject(original.capture());
+            assertThat(listed.getValue().bucket()).isEqualTo("test-bucket");
+            assertThat(listed.getValue().prefix()).isEqualTo("thumbnails/");
+            assertThat(listed.getValue().delimiter()).isEqualTo("/");
+            assertThat(batch.getValue().bucket()).isEqualTo("test-bucket");
+            assertThat(batch.getValue().delete().objects()).extracting(ObjectIdentifier::key).containsExactly(
+                "thumbnails/64x64/images/2026/12/photo.png",
+                "thumbnails/128x128/images/2026/12/photo.png",
+                "thumbnails/32x512/images/2026/12/photo.png");
+            assertThat(original.getValue().key()).isEqualTo("images/2026/12/photo.png");
+            verify(s3Client, never()).headObject(any(HeadObjectRequest.class));
+        }
+
+        @Test
+        @DisplayName("Should read every page of size folders and send at most 1000 keys per batch")
+        void shouldReadEveryPageAndBatchByAThousand() {
+            String[] firstPage = java.util.stream.IntStream.range(0, 1000)
+                .mapToObj(n -> "thumbnails/" + (n + 1) + "x" + (n + 1) + "/")
+                .toArray(String[]::new);
+            when(s3Client.listObjectsV2(any(ListObjectsV2Request.class))).thenAnswer(invocation -> {
+                ListObjectsV2Request request = invocation.getArgument(0);
+                if (request.continuationToken() == null) {
+                    return folders(firstPage).toBuilder().isTruncated(true).nextContinuationToken("next").build();
+                }
+                assertThat(request.continuationToken()).isEqualTo("next");
+                return folders("thumbnails/2048x2048/");
+            });
+            when(s3Client.deleteObjects(any(DeleteObjectsRequest.class)))
+                .thenReturn(DeleteObjectsResponse.builder().build());
+            when(s3Client.deleteObject(any(DeleteObjectRequest.class)))
+                .thenReturn(DeleteObjectResponse.builder().build());
+
+            assertThat(service.delete("images/a.png")).isTrue();
+
+            ArgumentCaptor<DeleteObjectsRequest> batches = ArgumentCaptor.forClass(DeleteObjectsRequest.class);
+            verify(s3Client, times(2)).listObjectsV2(any(ListObjectsV2Request.class));
+            verify(s3Client, times(2)).deleteObjects(batches.capture());
+            assertThat(batches.getAllValues()).extracting(request -> request.delete().objects().size())
+                .containsExactly(1000, 1);
+            assertThat(batches.getAllValues().get(1).delete().objects().get(0).key())
+                .isEqualTo("thumbnails/2048x2048/images/a.png");
+        }
+
+        @Test
+        @DisplayName("Should neither list nor delete thumbnails while the thumbnail cache is disabled, as the local storage does")
+        void shouldSkipThumbnailsWhenCacheIsDisabled() {
+            when(thumbnailConfig.isCacheEnabled()).thenReturn(false);
+            when(s3Client.deleteObject(any(DeleteObjectRequest.class)))
+                .thenReturn(DeleteObjectResponse.builder().build());
+
+            assertThat(service.delete("images/a.png")).isTrue();
+
+            verify(s3Client, never()).listObjectsV2(any(ListObjectsV2Request.class));
+            verify(s3Client, never()).deleteObjects(any(DeleteObjectsRequest.class));
+            verify(s3Client).deleteObject(any(DeleteObjectRequest.class));
+        }
+
+        @Test
+        @DisplayName("Should send no batch when the thumbnail path holds no size folder")
+        void shouldSendNoBatchWithoutSizeFolders() {
+            when(s3Client.listObjectsV2(any(ListObjectsV2Request.class))).thenReturn(folders());
+            when(s3Client.deleteObject(any(DeleteObjectRequest.class)))
+                .thenReturn(DeleteObjectResponse.builder().build());
+
+            assertThat(service.delete("files/report.pdf")).isTrue();
+
+            verify(s3Client, never()).deleteObjects(any(DeleteObjectsRequest.class));
+        }
+
+        @Test
+        @DisplayName("Should keep the original and return false when a thumbnail in the batch is not deleted")
+        void shouldKeepOriginalWhenBatchReportsAnError() {
+            when(s3Client.listObjectsV2(any(ListObjectsV2Request.class))).thenReturn(folders("thumbnails/64x64/"));
+            when(s3Client.deleteObjects(any(DeleteObjectsRequest.class))).thenReturn(DeleteObjectsResponse.builder()
+                .errors(S3Error.builder().key("thumbnails/64x64/images/a.png").code("AccessDenied").build())
+                .build());
+
+            assertThat(service.delete("images/a.png")).isFalse();
+
+            verify(s3Client, never()).deleteObject(any(DeleteObjectRequest.class));
+        }
+
+        @Test
+        @DisplayName("Should keep the original and return false when the batch is refused")
+        void shouldKeepOriginalWhenBatchIsRefused() {
+            when(s3Client.listObjectsV2(any(ListObjectsV2Request.class))).thenReturn(folders("thumbnails/64x64/"));
+            when(s3Client.deleteObjects(any(DeleteObjectsRequest.class))).thenThrow(refusal("Batch refused"));
+
+            assertThat(service.delete("images/a.png")).isFalse();
+
+            verify(s3Client, never()).deleteObject(any(DeleteObjectRequest.class));
+        }
+
+        @Test
+        @DisplayName("Should keep the original and return false when the size folders cannot be listed")
+        void shouldKeepOriginalWhenListingIsRefused() {
+            when(s3Client.listObjectsV2(any(ListObjectsV2Request.class))).thenThrow(refusal("List refused"));
+
+            assertThat(service.delete("images/a.png")).isFalse();
+
+            verify(s3Client, never()).deleteObjects(any(DeleteObjectsRequest.class));
+            verify(s3Client, never()).deleteObject(any(DeleteObjectRequest.class));
         }
     }
 

@@ -74,10 +74,12 @@ public interface FileStorageService {
     Resource retrieve(String storedPath);
 
     /**
-     * Delete a file from storage.
+     * Delete a file from storage, its cached thumbnails first.
      *
      * @param storedPath full stored path
-     * @return true if deleted, false if not found
+     * @return true when nothing of the file is left in the storage, neither the original nor a thumbnail, whether
+     *         this call removed them or they were already gone; false when something of it could not be removed, so
+     *         a later call has to try again
      */
     boolean delete(String storedPath);
 
