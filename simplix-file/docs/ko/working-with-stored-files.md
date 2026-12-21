@@ -25,7 +25,7 @@ uploads
 | `getPublicUrl(storedPath)` | 파일의 URL | `/files/documents/2026/03/01/<uuid>.pdf` |
 | `getDownloadUrl(storedPath, validFor, downloadFileName)` | 내려받기용 링크. 서명된 링크를 지원하는 저장소에서는 지정한 파일 이름으로 내려받습니다 | 공개 URL과 같은 값 |
 | `getThumbnail(storedPath, width, height)`, `getThumbnailUrl(...)` | 이미지의 썸네일과 URL | [이미지 처리](./processing-images.md) 참고 |
-| `delete(storedPath)` | 파일과 그 썸네일을 삭제합니다 | `true`. 이미 없는 파일이거나 썸네일을 삭제하지 못하면 `false` |
+| `delete(storedPath)` | 파일과 그 썸네일을 삭제합니다 | 파일과 썸네일이 하나도 남지 않으면 `true`(이미 없던 파일 포함). 파일이나 썸네일을 삭제하지 못하면 `false`이며, 이때는 삭제를 다시 시도해야 합니다 |
 | `supportsDirectUpload()`, `createDirectUpload(...)` | 브라우저가 저장소로 직접 업로드하게 합니다 | 지원하지 않습니다. [S3에 파일 저장](./storing-files-in-s3.md) 참고 |
 | `isConfigured()` | 저장소에 필요한 설정이 있는지 반환합니다 | `true` |
 

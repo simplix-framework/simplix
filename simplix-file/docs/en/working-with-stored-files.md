@@ -25,7 +25,7 @@ A file is stored under its directory, the date and a random name that keeps the 
 | `getPublicUrl(storedPath)` | the URL of the file | `/files/documents/2026/03/01/<uuid>.pdf` |
 | `getDownloadUrl(storedPath, validFor, downloadFileName)` | a link for one download, under the given file name where the store can sign links | the same as the public URL |
 | `getThumbnail(storedPath, width, height)`, `getThumbnailUrl(...)` | a thumbnail of an image, and its URL | see [Processing images](./processing-images.md) |
-| `delete(storedPath)` | removes the file and its thumbnails | `true`; `false` when the file was already gone or a thumbnail could not be removed |
+| `delete(storedPath)` | removes the file and its thumbnails | `true` when nothing of the file is left, a file already gone included; `false` when the file or a thumbnail could not be removed, so the delete has to be tried again |
 | `supportsDirectUpload()`, `createDirectUpload(...)` | lets a browser upload straight to the store | not supported; see [Storing files in S3](./storing-files-in-s3.md) |
 | `isConfigured()` | tells whether the store has the settings it needs | `true` |
 

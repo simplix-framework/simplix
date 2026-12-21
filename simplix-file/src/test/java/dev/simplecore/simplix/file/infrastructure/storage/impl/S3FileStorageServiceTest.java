@@ -73,6 +73,8 @@ class S3FileStorageServiceTest {
         s3Config.setPresignedUrlExpiration(60);
         lenient().when(fileProperties.getThumbnail()).thenReturn(thumbnailConfig);
         lenient().when(thumbnailConfig.getS3Prefix()).thenReturn("thumbnails");
+        // The default of the thumbnail cache, as the local storage's test sets it.
+        lenient().when(thumbnailConfig.isCacheEnabled()).thenReturn(true);
 
         StorageConfigurationSource source = new StorageConfigurationSource() {
             @Override
@@ -497,6 +499,20 @@ class S3FileStorageServiceTest {
                 .containsExactly(1000, 1);
             assertThat(batches.getAllValues().get(1).delete().objects().get(0).key())
                 .isEqualTo("thumbnails/2048x2048/images/a.png");
+        }
+
+        @Test
+        @DisplayName("Should neither list nor delete thumbnails while the thumbnail cache is disabled, as the local storage does")
+        void shouldSkipThumbnailsWhenCacheIsDisabled() {
+            when(thumbnailConfig.isCacheEnabled()).thenReturn(false);
+            when(s3Client.deleteObject(any(DeleteObjectRequest.class)))
+                .thenReturn(DeleteObjectResponse.builder().build());
+
+            assertThat(service.delete("images/a.png")).isTrue();
+
+            verify(s3Client, never()).listObjectsV2(any(ListObjectsV2Request.class));
+            verify(s3Client, never()).deleteObjects(any(DeleteObjectsRequest.class));
+            verify(s3Client).deleteObject(any(DeleteObjectRequest.class));
         }
 
         @Test

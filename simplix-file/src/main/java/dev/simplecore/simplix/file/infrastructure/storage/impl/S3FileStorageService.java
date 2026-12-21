@@ -928,12 +928,16 @@ public class S3FileStorageService implements FileStorageService {
 
     /**
      * Deletes the thumbnail of the object in every size folder of the thumbnail prefix. A key that does
-     * not exist is part of the batch too; S3 answers it as deleted.
+     * not exist is part of the batch too; S3 answers it as deleted. While the thumbnail cache is disabled
+     * no thumbnail is looked for, as the local storage does.
      *
      * @return true when every batch was answered without an error for any key
      * @throws S3Exception when the listing or a batch is refused
      */
     private boolean deleteThumbnails(S3ClientHolder holder, String storedPath) {
+        if (!fileProperties.getThumbnail().isCacheEnabled()) {
+            return true;
+        }
         String bucket = holder.config().getBucket();
         String root = fileProperties.getThumbnail().getS3Prefix() + "/";
         List<ObjectIdentifier> keys = new ArrayList<>();
