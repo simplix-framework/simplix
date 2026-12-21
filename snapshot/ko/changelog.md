@@ -44,6 +44,14 @@ SimpliX의 주요 변경 내용을 기록합니다. 항목에 연결된 GitHub �
   - 로컬 저장소는 이 값을 무시. 레코드 `FileProcessingRequest`에 여덟 번째 구성 요소를 추가했으며, 인자 일곱 개 생성자는 기존처럼 `Cache-Control`이 없는 요청을 생성
 
 #### 수정 사항
+- **S3에서도 파일을 삭제하면 썸네일을 함께 삭제하도록 수정 (simplix-file)**
+  - `S3FileStorageService.delete`가 객체만 삭제해, `getThumbnail`이 `simplix.file.thumbnail.s3-prefix` 아래에 저장한 썸네일이 이미지를 삭제한 뒤에도 버킷에 남던 문제를 수정
+  - `delete`는 썸네일 접두어 아래의 크기 폴더를 한 번 나열하고, 각 폴더의 그 파일 키를 존재 여부를 확인하지 않고 한 번의 `DeleteObjects` 요청으로 삭제한 뒤 파일을 마지막에 삭제. 키 구조 `<s3-prefix>/<너비>x<높이>/<저장 경로>`는 그대로여서 업그레이드 전에 저장한 썸네일도 찾음
+  - 나열이나 썸네일 삭제가 실패하면 파일을 남기고 `false`를 반환하므로, 실패한 삭제를 다시 시도하는 호출이 그때 썸네일을 삭제. 로컬 저장소도 썸네일을 먼저 삭제하고 같은 경우 `false`를 반환. 이전에는 파일 다음에 삭제하고 실패를 로그에만 남겼음
+  - 두 저장소 모두 원본과 썸네일이 하나도 남지 않으면 `delete`가 `true`를 반환. 로컬 저장소는 이미 없는 파일에 `false`를 반환해, 이를 "아직 있음"으로 읽은 호출이 `exists`를 따로 확인했고 썸네일이 남은 경우를 구분하지 못했음. 호출하는 쪽은 반환값만 보면 됨
+  - `simplix.file.thumbnail.cache-enabled`가 false이면 S3도 로컬 저장소처럼 삭제할 때 썸네일을 찾지 않음
+  - 업그레이드: 삭제에 버킷의 `s3:ListBucket`(시작 확인 `HeadBucket`이 이미 요구함)과 썸네일 접두어 아래의 삭제 권한이 필요. 버전 관리를 켠 버킷에서는 그 파일에 없던 크기의 키에 삭제 마커가 남음
+
 - **애플리케이션 컨텍스트마다 자기 키로 암호화하도록 수정 (simplix-encryption)**
   - `AesEncryptionConverter`가 암호화 서비스를 static 필드에 보관해, 같은 JVM에서 마지막에 생성된 컨텍스트가 다른 모든 컨텍스트의 서비스를 바꾸던 문제를 수정. 그 뒤에 다시 사용하는 컨텍스트(캐시된 테스트 컨텍스트 등)가 다른 컨텍스트의 키로 값을 저장했고, 세 번째 컨텍스트가 생성되면 그 값을 읽지 못했음(`AEADBadTagException: Tag mismatch`)
   - 서비스를 변환기 인스턴스마다 보관하고, Hibernate는 변환기를 자기 컨텍스트에서 받아서 사용. `AesEncryptionBytesConverter`도 `setEncryptionService`로 서비스를 주입받음. 컨텍스트가 하나인 애플리케이션은 동작이 바뀌지 않음

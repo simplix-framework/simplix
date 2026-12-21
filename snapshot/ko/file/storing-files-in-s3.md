@@ -84,7 +84,7 @@ simplix:
 | `getDownloadUrl` | 공개 URL | 전달한 유효 시간과 내려받기 파일 이름이 적용된 서명된 링크 |
 | `store` | 파일을 기록합니다. `Cache-Control`은 무시합니다 | 버킷으로 스트리밍합니다. `multipart-part-size`보다 긴 스트림은 멀티파트 업로드로 전송합니다. `Cache-Control`은 객체와 함께 저장합니다 |
 | `retrieve` | 파일을 엽니다 | 객체의 메타데이터를 읽고, 바이트는 스트림을 읽는 만큼 전송합니다. [저장된 파일 다루기](ko/file/working-with-stored-files.md) 참고 |
-| 썸네일 | 캐시 폴더 | 버킷의 `thumbnail.s3-prefix` 아래 |
+| 썸네일 | 캐시 폴더. 파일과 함께 삭제합니다 | 버킷의 `thumbnail.s3-prefix` 아래. 파일과 함께 삭제합니다 |
 | 직접 업로드 | 지원하지 않음 | 지원 |
 
 ## 내려받기 링크 제공
@@ -183,7 +183,7 @@ public class DatabaseStorageSettings implements StorageConfigurationSource {
 
 ## 버킷 권한
 
-인증 정보에는 애플리케이션이 저장하는 모든 디렉터리의 객체를 쓰고 읽고 삭제할 권한이 있어야 합니다. 요청에 디렉터리를 지정하지 않은 파일은 MIME 타입에 따라 저장되며, 영상은 `videos/`에 저장됩니다. 정책에 `images/*`, `files/*`처럼 접두어를 나열했다면 `videos/*`와 `simplix.file.directories`의 모든 디렉터리도 추가하세요. 디렉터리를 정하는 순서는 [파일 업로드](ko/file/uploading-files.md)를 참고하세요.
+인증 정보에는 애플리케이션이 저장하는 모든 디렉터리의 객체를 쓰고 읽고 삭제할 권한이 있어야 합니다. 요청에 디렉터리를 지정하지 않은 파일은 MIME 타입에 따라 저장되며, 영상은 `videos/`에 저장됩니다. 정책에 `images/*`, `files/*`처럼 접두어를 나열했다면 `videos/*`와 `simplix.file.directories`의 모든 디렉터리도 추가하세요. 디렉터리를 정하는 순서는 [파일 업로드](ko/file/uploading-files.md)를 참고하세요. `thumbnail.s3-prefix` 아래에도 같은 권한이 필요하며, 버킷에 대한 `s3:ListBucket`도 필요합니다. 시작할 때의 버킷 확인(`HeadBucket`)과 썸네일 삭제에 사용합니다.
 
 ## 관련 문서
 
