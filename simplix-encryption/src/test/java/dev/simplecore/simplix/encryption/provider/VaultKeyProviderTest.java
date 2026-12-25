@@ -195,6 +195,38 @@ class VaultKeyProviderTest {
     }
 
     @Nested
+    @DisplayName("current()")
+    class CurrentTests {
+
+        @Test
+        @DisplayName("Should return the version changed in Vault together with its key")
+        void shouldReturnChangedVersionWithItsKey() throws NoSuchAlgorithmException {
+            SecretKey oldKey = generateTestKey();
+            SecretKey newKey = generateTestKey();
+            ReflectionTestUtils.setField(provider, "currentVersion", "v1");
+
+            @SuppressWarnings("unchecked")
+            Map<String, SecretKey> cache = (Map<String, SecretKey>)
+                ReflectionTestUtils.getField(provider, "permanentKeyCache");
+            cache.put("v1", oldKey);
+
+            VaultResponse currentResponse = new VaultResponse();
+            currentResponse.setData(new HashMap<>(Map.of("version", "v2")));
+            when(vaultTemplate.read(CURRENT_KEY_PATH)).thenReturn(currentResponse);
+
+            VaultResponse keyResponse = new VaultResponse();
+            keyResponse.setData(new HashMap<>(Map.of(
+                "key", Base64.getEncoder().encodeToString(newKey.getEncoded()))));
+            when(vaultTemplate.read(KEY_PATH_PREFIX + "/v2")).thenReturn(keyResponse);
+
+            VersionedKey current = provider.current();
+
+            assertThat(current.version()).isEqualTo("v2");
+            assertThat(current.key().getEncoded()).isEqualTo(newKey.getEncoded());
+        }
+    }
+
+    @Nested
     @DisplayName("getKey()")
     class GetKeyTests {
 
