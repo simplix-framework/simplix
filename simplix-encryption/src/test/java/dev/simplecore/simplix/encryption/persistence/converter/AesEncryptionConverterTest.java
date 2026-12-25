@@ -1,5 +1,6 @@
 package dev.simplecore.simplix.encryption.persistence.converter;
 
+import dev.simplecore.simplix.encryption.provider.SimpleKeyProvider;
 import dev.simplecore.simplix.encryption.service.EncryptionService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -8,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -26,6 +28,13 @@ class AesEncryptionConverterTest {
     void setUp() {
         converter = new AesEncryptionConverter();
         converter.setEncryptionService(encryptionService);
+    }
+
+    private static EncryptionService realEncryptionService() {
+        SimpleKeyProvider keyProvider = new SimpleKeyProvider();
+        ReflectionTestUtils.setField(keyProvider, "staticKey", "converter-test-static-key");
+        keyProvider.initialize();
+        return new EncryptionService(keyProvider);
     }
 
     @Nested
@@ -51,7 +60,6 @@ class AesEncryptionConverterTest {
         @Test
         @DisplayName("Should encrypt plain text and return encrypted data")
         void shouldEncryptPlainText() {
-            when(encryptionService.isEncrypted("plain text")).thenReturn(false);
             EncryptionService.EncryptedData encryptedData =
                 new EncryptionService.EncryptedData("v1:iv:cipher", "v1");
             when(encryptionService.encrypt("plain text")).thenReturn(encryptedData);
@@ -63,15 +71,17 @@ class AesEncryptionConverterTest {
         }
 
         @Test
-        @DisplayName("Should skip encryption for already encrypted data")
-        void shouldSkipEncryptionForAlreadyEncrypted() {
-            String alreadyEncrypted = "v1:iv:cipher";
-            when(encryptionService.isEncrypted(alreadyEncrypted)).thenReturn(true);
+        @DisplayName("Should encrypt a value that looks like ciphertext and read it back unchanged")
+        void aValueThatLooksLikeCiphertextIsEncrypted() {
+            AesEncryptionConverter real = new AesEncryptionConverter();
+            real.setEncryptionService(realEncryptionService());
 
-            String result = converter.convertToDatabaseColumn(alreadyEncrypted);
+            for (String typed : new String[] {"v9:a:b", "v1:a:b"}) {
+                String column = real.convertToDatabaseColumn(typed);
 
-            assertThat(result).isEqualTo(alreadyEncrypted);
-            verify(encryptionService, never()).encrypt(anyString());
+                assertThat(column).isNotEqualTo(typed);
+                assertThat(real.convertToEntityAttribute(column)).isEqualTo(typed);
+            }
         }
 
         @Test
@@ -87,7 +97,6 @@ class AesEncryptionConverterTest {
         @Test
         @DisplayName("Should throw when encryption returns null")
         void shouldThrowWhenEncryptionReturnsNull() {
-            when(encryptionService.isEncrypted("text")).thenReturn(false);
             when(encryptionService.encrypt("text")).thenReturn(null);
 
             assertThatThrownBy(() -> converter.convertToDatabaseColumn("text"))
@@ -97,7 +106,6 @@ class AesEncryptionConverterTest {
         @Test
         @DisplayName("Should throw when encryption returns EncryptedData with null data")
         void shouldThrowWhenEncryptedDataIsNull() {
-            when(encryptionService.isEncrypted("text")).thenReturn(false);
             EncryptionService.EncryptedData nullData =
                 new EncryptionService.EncryptedData(null, "v1");
             when(encryptionService.encrypt("text")).thenReturn(nullData);
@@ -110,23 +118,8 @@ class AesEncryptionConverterTest {
         }
 
         @Test
-        @DisplayName("Should attempt encryption when isEncrypted check throws exception")
-        void shouldAttemptEncryptionWhenIsEncryptedCheckFails() {
-            when(encryptionService.isEncrypted("text"))
-                .thenThrow(new RuntimeException("Check failed"));
-            EncryptionService.EncryptedData encryptedData =
-                new EncryptionService.EncryptedData("v1:iv:cipher", "v1");
-            when(encryptionService.encrypt("text")).thenReturn(encryptedData);
-
-            String result = converter.convertToDatabaseColumn("text");
-
-            assertThat(result).isEqualTo("v1:iv:cipher");
-        }
-
-        @Test
         @DisplayName("Should wrap encryption failure in RuntimeException")
         void shouldWrapEncryptionFailure() {
-            when(encryptionService.isEncrypted("text")).thenReturn(false);
             when(encryptionService.encrypt("text"))
                 .thenThrow(new RuntimeException("Encryption failed"));
 
