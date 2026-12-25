@@ -159,11 +159,11 @@ public class DatabaseJweKeyStore implements JweKeyStore {
 
 - `findCurrent`는 활성 키 중에서 `createdAt`이 가장 최근인 키를 반환합니다. 교체가 중간에 중단되면 활성 키가 두 개 남을 수 있습니다. 이때 더 오래된 키를 반환하면 이후의 모든 교체를 다른 인스턴스에서 이미 실행한 것으로 판단합니다.
 - `expireAt`은 교체된 키의 만료 시각을 지정하고, 활성 키에 만료 시각이 있으면 제거합니다. 기본 구현은 키를 읽어 `save`에 전달하므로, `save`가 행을 추가하기만 한다면 이 메서드를 재정의하세요. 위 예제처럼 `expires_at`만 갱신하면 같은 시각에 변경된 다른 값을 되돌리지 않습니다.
-- `expires_at` 컬럼은 `null`을 허용해야 합니다. 데이터베이스가 `null`을 SQLState 23000으로 거부하면 `initialization_marker`의 유일 제약 위반과 구분할 수 없습니다. 이때는 다른 인스턴스에서 먼저 교체했다는 로그가 기록되고 키는 생성되지 않습니다.
+- `expires_at` 컬럼은 `null`을 허용해야 합니다. 데이터베이스가 `null`을 거부하면 `rotateKey()`에서 `JweKeyException`이 발생하고 키는 생성되지 않습니다.
 - 교체할 때 기록하는 `initialization_marker` 값은 33자 이상입니다. 컬럼이 이보다 짧으면 키를 교체할 수 없습니다.
 - `findExpired`는 삭제할 수 있는 키를 반환합니다. 위 저장소 메서드처럼 활성 상태가 아니면서 `expiresAt`이 지난 키만 반환하세요. 만료 시각이 없는 키는 만료되지 않은 키입니다.
 - `deleteByVersion`과 `findExpired`의 기본 구현은 아무것도 삭제하지 않습니다. 이 메서드를 구현하지 않은 저장소는 모든 키를 계속 보관합니다. `cleanupExpiredKeys()`가 호출하는 `deleteExpired()`에도 기본 구현이 있습니다. 기본 구현은 `findExpired()`가 반환한 키를 `deleteByVersion`으로 하나씩 삭제하고 삭제한 키의 수를 반환합니다. 저장소에서 SQL 문 하나로 삭제할 수 있으면 이 메서드를 재정의하세요.
-- `initialization_marker`에 유일 제약을 지정하면 여러 인스턴스가 동시에 시작하거나 키를 교체해도 한 인스턴스만 키를 저장합니다. 나머지 인스턴스는 저장된 키를 읽습니다.
+- `initialization_marker`에 유일 제약을 지정하면 여러 인스턴스가 동시에 시작하거나 키를 교체해도 한 인스턴스만 키를 저장합니다. 나머지 인스턴스는 저장된 키를 읽습니다. 저장이 거부되었을 때는 저장소에 `initialization_marker` 값이 같은 키가 있거나 교체 대상이 아닌 다른 키가 현재 키일 때만 다른 인스턴스에서 먼저 교체한 것으로 판단합니다. 그 밖의 이유로 거부되면 예외가 발생합니다.
 
 ## 2단계. 키 교체 모드 설정
 
@@ -214,7 +214,7 @@ public class JweKeyRotationJob {
 }
 ```
 
-`rotateKey()`는 키를 생성해 활성 키로 지정하고, 교체된 키의 만료 시각을 지정한 뒤 새 버전을 반환합니다. 같은 시각에 다른 인스턴스에서 먼저 새 키를 만들었으면 `null`을 반환합니다. 새 키를 저장한 뒤에 예외가 발생하면 새 키는 이미 사용 중이며, 끝나지 않은 처리는 다음 교체에서 완료합니다. 정리에 실패하면 로그에만 기록합니다.
+`rotateKey()`는 키를 생성해 활성 키로 지정하고, 교체된 키의 만료 시각을 지정한 뒤 새 버전을 반환합니다. 같은 시각에 다른 인스턴스에서 먼저 새 키를 만든 것이 저장소에서 확인되면 `null`을 반환합니다. 새 키를 저장한 뒤에 예외가 발생하면 새 키는 이미 사용 중이며, 끝나지 않은 처리는 다음 교체에서 완료합니다. 정리에 실패하면 로그에만 기록합니다.
 
 `cleanupExpiredKeys()`는 `expiresAt`이 지난 키를 삭제하고 삭제한 수를 반환합니다. 활성 키는 삭제하지 않습니다. 잠금을 사용하면 여러 인스턴스가 동시에 교체하지 않습니다. [simplix-scheduler](../../../simplix-scheduler/README.ko.md)를 참고하세요.
 
@@ -250,13 +250,61 @@ public class JweKeyRotationJob {
 
 키 쌍은 simplix-encryption의 현재 키로 암호화해 저장합니다. [rotating 프로바이더](../../../simplix-encryption/docs/ko/rotating-keys.md)를 사용하면 이 암호화 키도 교체되므로, 저장된 키 쌍을 새 키로 변환해야 합니다.
 
-> ⚠ `jwe_keys` 테이블에 용도가 `encryption`인 `KeyUsage`를 등록하세요. 등록하지 않으면 로그인 키에 필요한 암호화 키를 유지 관리 작업에서 삭제합니다. 그러면 다음에 시작할 때부터 토큰을 읽거나 발급할 수 없습니다.
+> ⚠ `jwe_keys` 테이블에 용도가 `encryption`인 `KeyUsage`를 등록하세요. 키 저장소를 함께 사용하는 모든 애플리케이션과 모든 릴리스에 등록해야 합니다. 등록하지 않으면 다음 전환 시각에서 하루(기본값)가 지난 뒤 유지 관리 작업에서 로그인 키에 필요한 암호화 키를 삭제합니다. 그러면 다음에 시작할 때부터 토큰을 읽거나 발급할 수 없습니다.
 
-그 문서에 있는 암호화한 컬럼의 예제를 바탕으로 작성하고 두 메서드를 다음과 같이 바꾸세요. `countByVersion`은 `encrypted_public_key`와 `encrypted_private_key`에 기록된 버전을 모두 집계합니다. `convert`는 한 행의 두 컬럼을 새로 암호화해 `UPDATE` 하나로 저장합니다.
+그 문서에 있는 암호화한 컬럼의 예제를 바탕으로 작성하고 두 메서드를 다음과 같이 바꾸세요.
 
-활성 로그인 키를 암호화한 키를 복원할 수 없다면, 애플리케이션을 시작한 뒤 `rotateKey()`를 호출하세요. 이전 로그인 키를 읽지 않고 새 로그인 키를 생성합니다. 모든 사용자는 다시 로그인해야 합니다.
+- `countByVersion`은 `encrypted_public_key`와 `encrypted_private_key`에 기록된 버전을 모두 집계합니다.
+- `convert`는 한 행의 두 컬럼을 새로 암호화해 `UPDATE` 하나로 저장하고, 두 컬럼의 이전 값을 조건으로 비교합니다. `allow-missing`에 지정한 유실된 키로 암호화한 행은 그대로 두고 `Failure`로 보고합니다.
 
-암호화 키를 일시적으로 사용할 수 없는 동안에도 인스턴스는 메모리에 있는 로그인 키로 토큰을 계속 읽고 암호화합니다. 메모리에 없는 키가 필요한 요청에는 503으로 응답합니다. [토큰 발급과 갱신](./issuing-and-refreshing-tokens.md)을 참고하세요.
+키 저장소에서 현재 암호화 키가 유실되면 유지 관리 작업에서 사유가 `current`인 `KEY_MISSING` 이벤트를 발행합니다. 이때는 용도 `encryption`의 키를 즉시 교체하고, 유지 관리 작업에서 행을 모두 변환할 때까지 인스턴스를 재시작하지 마세요. 유실된 키는 실행 중인 인스턴스의 메모리에만 남아 있습니다.
+
+### 암호화 키가 유실된 뒤의 조치
+
+암호화 키가 유실되면 simplix-encryption의 `allow-missing` 설정을 지정해야 애플리케이션이 시작되며, 그 키로 암호화한 로그인 키는 읽을 수 없습니다. 로그에 다음 내용이 기록됩니다.
+
+```text
+None of the 1 stored JWE keys can be loaded. When the key they are encrypted with is lost for good, call JweKeyRotationService.rotateKey() once: it makes a new JWE key, and everybody has to sign in again
+```
+
+시작한 뒤 `rotateKey()`를 한 번 호출하세요. 이전 로그인 키를 읽지 않고 새 로그인 키를 생성합니다. 모든 사용자는 다시 로그인해야 합니다.
+
+### 암호화 키가 노출된 뒤의 조치
+
+노출된 암호화 키와 백업 등에서 얻은 `jwe_keys`의 사본이 있으면 로그인 키를 복호화할 수 있습니다. 로그인 키를 확보한 사람은 토큰을 읽을 수 있고, 애플리케이션이 유효한 것으로 처리하는 토큰을 임의의 사용자로 만들 수 있습니다. 암호화 키를 교체해도 유지 관리 작업은 같은 로그인 키를 새로 암호화할 뿐이므로 이 문제가 해결되지 않습니다. `rotateKey()`만 호출해도 마찬가지입니다. 애플리케이션은 활성 여부와 관계없이 저장소에 있는 모든 로그인 키로 토큰을 복호화합니다. 인스턴스의 메모리에 있는 로그인 키도 `refresh()`가 저장소에서 삭제된 것을 확인할 때까지 계속 사용합니다.
+
+1. 암호화 키를 교체하고 전환 시각까지 기다립니다. 새 로그인 키를 새 암호화 키로 저장하기 위해서입니다.
+2. 새 로그인 키를 생성하고 교체된 로그인 키를 삭제합니다. 이 단계를 실행하려면 `JweKeyStore`에 `deleteByVersion`이 구현되어 있어야 합니다.
+3. 모든 인스턴스에서 `refresh()`를 호출하거나 인스턴스를 재시작합니다. 그 전까지는 인스턴스가 교체된 로그인 키의 토큰을 계속 허용합니다.
+
+```java
+@Component
+@RequiredArgsConstructor
+public class LoginKeyReplacement {
+
+    private final JweKeyRotationService rotationService;
+    private final JweKeyStore keyStore;
+    private final DatabaseJweKeyProvider keyProvider;
+
+    // Signs everybody out: no token of an earlier key is accepted afterwards
+    public void replaceAll() {
+        rotationService.rotateKey();
+        String current = keyStore.findCurrent().orElseThrow().getVersion();
+        for (JweKeyData key : keyStore.findAll()) {
+            if (!key.getVersion().equals(current)) {
+                keyStore.deleteByVersion(key.getVersion());
+            }
+        }
+        keyProvider.refresh();
+    }
+}
+```
+
+이 클래스는 2단계를 처리하고, 이 코드를 실행한 인스턴스의 3단계도 처리합니다. 다른 인스턴스는 위의 작업에서 `refresh()`를 호출할 때, 늦어도 5분 안에 반영합니다. 모든 사용자는 다시 로그인해야 합니다.
+
+### 암호화 키를 일시적으로 사용할 수 없을 때
+
+이때도 인스턴스는 메모리에 있는 로그인 키로 토큰을 계속 읽고 암호화합니다. 메모리에 없는 키가 필요한 요청에는 503으로 응답합니다. [토큰 발급과 갱신](./issuing-and-refreshing-tokens.md)을 참고하세요.
 
 ## 관련 문서
 
