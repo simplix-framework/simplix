@@ -8,6 +8,7 @@ import dev.simplecore.simplix.auth.exception.UnavailableCause;
 import dev.simplecore.simplix.auth.properties.SimpliXAuthProperties;
 import dev.simplecore.simplix.auth.security.SimpliXJweTokenProvider;
 import dev.simplecore.simplix.auth.security.SimpliXUserDetailsService;
+import dev.simplecore.simplix.core.exception.ErrorCode;
 import dev.simplecore.simplix.core.exception.SimpliXGeneralException;
 import dev.simplecore.simplix.core.model.SimpliXApiResponse;
 import io.swagger.v3.oas.annotations.Operation;
@@ -126,9 +127,11 @@ public class SimpliXAuthTokenController {
             Authentication authRequest = new UsernamePasswordAuthenticationToken(credentials[0], credentials[1]);
             Authentication authentication = authenticationManager.authenticate(authRequest);
 
-            // Set authentication in SecurityContextHolder
-            SecurityContext context = SecurityContextHolder.getContext();
+            // Set authentication in SecurityContextHolder. The context it holds may be the one an
+            // existing session stores, and that session keeps its identity unless it is replaced below
+            SecurityContext context = SecurityContextHolder.createEmptyContext();
             context.setAuthentication(authentication);
+            SecurityContextHolder.setContext(context);
 
             // Call success handler for logging/auditing
             tokenAuthenticationSuccessHandler.onAuthenticationSuccess(request, null, authentication);
@@ -158,10 +161,15 @@ public class SimpliXAuthTokenController {
 
             return ResponseEntity.ok(tokens);
         } catch (AuthenticationException e) {
-            passOnIfUnavailable(e);
+            throwIfUnavailable(e);
 
             // Call failure handler for logging/auditing (works for ALL authentication failures)
-            tokenAuthenticationFailureHandler.onAuthenticationFailure(request, null, e);
+            try {
+                tokenAuthenticationFailureHandler.onAuthenticationFailure(request, null, e);
+            } catch (Exception handlerError) {
+                throwIfUnavailable(handlerError);
+                throw handlerError;
+            }
 
             throw new BadCredentialsException(
                     messageSource.getMessage("auth.credentials.invalid", null,
@@ -169,7 +177,7 @@ public class SimpliXAuthTokenController {
                             LocaleContextHolder.getLocale())
             );
         } catch (Exception e) {
-            passOnIfUnavailable(e);
+            throwIfUnavailable(e);
             throw e;
         }
     }
@@ -273,7 +281,7 @@ public class SimpliXAuthTokenController {
         } catch (TokenValidationException e) {
             throw e; // Preserve specific error code and audit trail
         } catch (Exception e) {
-            passOnIfUnavailable(e);
+            throwIfUnavailable(e);
 
             throw new TokenValidationException(
                     messageSource.getMessage("token.refresh.failed", null,
@@ -387,15 +395,17 @@ public class SimpliXAuthTokenController {
     //--------------------------------
 
     /**
-     * Throws the cause of an error when it says that a service is unavailable, such as the key of an
+     * Refuses the request with 503 when an error says that a service is unavailable, such as the key of an
      * encrypted column. Neither the credentials nor the token are at fault then.
      */
-    private void passOnIfUnavailable(Exception error) {
+    private void throwIfUnavailable(Exception error) {
         Optional<SimpliXGeneralException> unavailable = UnavailableCause.of(error);
         if (unavailable.isPresent()) {
             log.warn("Token request is unavailable: {}", unavailable.get().getMessage());
             SecurityContextHolder.clearContext();
-            throw unavailable.get();
+            // The message is sent to the caller, and the reason may name a key purpose
+            throw new SimpliXGeneralException(ErrorCode.EXT_SERVICE_UNAVAILABLE,
+                    ErrorCode.EXT_SERVICE_UNAVAILABLE.getDefaultMessage(), unavailable.get(), null);
         }
     }
 
