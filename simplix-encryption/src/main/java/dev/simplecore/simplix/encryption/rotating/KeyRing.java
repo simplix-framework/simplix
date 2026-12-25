@@ -13,6 +13,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
@@ -248,6 +249,7 @@ public final class KeyRing implements AutoCloseable {
         purpose.reading.lock();
         try {
             purpose.state = nextState(purpose);
+            logChange(purpose);
         } finally {
             purpose.reading.unlock();
         }
@@ -267,7 +269,8 @@ public final class KeyRing implements AutoCloseable {
                 throw new KeyStoreException("The version record of purpose '" + purpose.name + "' is gone");
             }
             return new State(start, null, null, Map.of(), null);
-        } catch (RuntimeException e) {
+        } catch (Throwable e) {
+            // An Error too: it must neither go unreported nor end the round of the other purposes
             return before.failed(e);
         }
     }
@@ -300,30 +303,39 @@ public final class KeyRing implements AutoCloseable {
         return new State(start, stored, record, Collections.unmodifiableMap(keys), null);
     }
 
+    /** Logs what is wrong with a purpose when a read finds it, and that it is available again. */
+    private void logChange(Purpose purpose) {
+        String error = error(purpose.state);
+        if (Objects.equals(error, purpose.loggedError) || closed.getCount() == 0) {
+            return;
+        }
+        if (error != null) {
+            log.warn("⚠ The keys of purpose '{}' are unavailable: {}", purpose.name, error, purpose.state.failure());
+        } else if (!purpose.state.withoutRecord()) {
+            log.info("✔ The keys of purpose '{}' are available again", purpose.name);
+        }
+        purpose.loggedError = error;
+    }
+
     /**
-     * Logs that a purpose is in error or no longer is, and reports it once when it has been so for long.
+     * Reports a purpose once when it has been in error for long.
      *
      * @param round Start of the poll
      * @return whether the purpose is in error
      */
     private boolean reportError(Purpose purpose, Instant round) {
-        State state = purpose.state;
-        String problem = state.withoutRecord() ? null : problem(state, clock.instant());
-        if (problem == null) {
-            if (purpose.errorSince != null) {
-                log.info("✔ The keys of purpose '{}' are available again", purpose.name);
-                purpose.errorSince = null;
-                purpose.errorReported = false;
-            }
+        String error = error(purpose.state);
+        if (error == null) {
+            purpose.errorSince = null;
+            purpose.errorReported = false;
             return false;
         }
         if (purpose.errorSince == null) {
             purpose.errorSince = round;
-            log.warn("⚠ The keys of purpose '{}' are unavailable: {}", purpose.name, problem, state.failure());
         }
         if (!purpose.errorReported && !round.isBefore(purpose.errorSince.plus(timings.unavailableNotice()))) {
             purpose.errorReported = true;
-            send(new KeyEvent(KeyEvent.Type.STORE_UNAVAILABLE, purpose.name, null, null, problem, false));
+            send(new KeyEvent(KeyEvent.Type.STORE_UNAVAILABLE, purpose.name, null, null, error, false));
         }
         return true;
     }
@@ -355,6 +367,11 @@ public final class KeyRing implements AutoCloseable {
         if (problem != null) {
             throw new KeyUnavailableException(purpose.name, problem);
         }
+    }
+
+    /** @return why the purpose is in error; null when it is not, also while it has no version record yet */
+    private String error(State state) {
+        return state.withoutRecord() ? null : problem(state, clock.instant());
     }
 
     /** @return why no key is given out, without details of the store; null when nothing is wrong */
@@ -397,6 +414,9 @@ public final class KeyRing implements AutoCloseable {
         /** Whether the store has ever shown a record, a readable one or not; used under {@link #reading} only. */
         private boolean recordSeen;
 
+        /** The error last logged; null when the purpose was not in error. Used under {@link #reading} only. */
+        private String loggedError;
+
         /** Start of the first poll that found the purpose in error; used by {@link KeyRing#poll()} only. */
         private Instant errorSince;
         private boolean errorReported;
@@ -416,14 +436,14 @@ public final class KeyRing implements AutoCloseable {
      * @param failure   Why the last poll failed; null when it was good
      */
     private record State(Instant pollStart, StoredRecord stored, VersionRecord record,
-                         Map<String, SecretKey> keys, RuntimeException failure) {
+                         Map<String, SecretKey> keys, Throwable failure) {
 
         /** The store has been read and has never shown a version record. */
         boolean withoutRecord() {
             return pollStart != null && record == null && failure == null;
         }
 
-        State failed(RuntimeException e) {
+        State failed(Throwable e) {
             return new State(pollStart, stored, record, keys, e);
         }
     }
