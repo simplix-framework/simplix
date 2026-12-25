@@ -131,7 +131,7 @@ public class DatabaseJweKeyProvider implements JweKeyProvider {
             log.info("DatabaseJweKeyProvider initialized with {} key(s), current version: {}",
                 state.size(), state.currentVersion());
         } else {
-            log.warn("DatabaseJweKeyProvider initialized but no keys found in storage");
+            log.warn("DatabaseJweKeyProvider initialized without a key: the storage holds none that can be loaded");
         }
     }
 
@@ -234,6 +234,12 @@ public class DatabaseJweKeyProvider implements JweKeyProvider {
                 log.error("Failed to load JWE key version '{}': {}",
                     keyData.getVersion(), e.getMessage());
             }
+        }
+
+        if (loadedKeys.isEmpty() && !allKeys.isEmpty()) {
+            log.error("None of the {} stored JWE keys can be loaded. When the key they are encrypted with is lost for "
+                + "good, call JweKeyRotationService.rotateKey() once: it makes a new JWE key, and everybody has to "
+                + "sign in again", allKeys.size());
         }
 
         // Atomic replacement - both map and version are updated together
