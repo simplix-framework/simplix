@@ -1,6 +1,7 @@
 package dev.simplecore.simplix.encryption.rotating;
 
 import dev.simplecore.simplix.encryption.rotating.KeyRestoreException.Reason;
+import dev.simplecore.simplix.encryption.rotating.KeyStore.StoredKey;
 import dev.simplecore.simplix.encryption.rotating.KeyStore.StoredRecord;
 
 import java.util.Arrays;
@@ -32,8 +33,11 @@ public final class KeyRestore {
      * record, when it can be read, is then written again as it is: running servers list the keys only
      * after a write of it.
      *
-     * @throws KeyRestoreException      when the key exists, or the store retains no value of it or
-     *                                  different ones
+     * <p>A restore that was cut off before that write is finished by calling this again: a key that
+     * equals every value retained of it counts as restored and is left as it is.
+     *
+     * @throws KeyRestoreException      when there is a key that is not the retained one, or the store
+     *                                  retains no value of a missing key or different ones
      * @throws IllegalArgumentException when the purpose has no data rule or the text is not a version
      */
     public void restore(String purpose, String version) {
@@ -42,11 +46,17 @@ public final class KeyRestore {
             // Anything can stand in the place of a version, so the text is not repeated
             throw new IllegalArgumentException("Not a key version, asked for purpose '" + purpose + "'");
         }
-        if (store.readKey(purpose, version).isPresent()) {
-            throw keyExists(purpose, version);
-        }
-        if (!store.createKey(purpose, version, retainedValue(purpose, version), rule)) {
-            throw keyExists(purpose, version);
+        Optional<StoredKey> held = store.readKey(purpose, version);
+        if (held.isPresent()) {
+            if (!restoredBefore(purpose, version, held.get().value())) {
+                throw keyExists(purpose, version);
+            }
+        } else {
+            byte[] value = retainedValue(purpose, version);
+            // Refused also when the answer of the write was lost, or another one restores the same key
+            if (!store.createKey(purpose, version, value, rule) && !holds(purpose, version, value)) {
+                throw keyExists(purpose, version);
+            }
         }
         writeRecordAgain(purpose);
     }
@@ -98,6 +108,17 @@ public final class KeyRestore {
                     + " of purpose '" + purpose + "' are not all the same");
         }
         return value;
+    }
+
+    private boolean restoredBefore(String purpose, String version, byte[] held) {
+        List<byte[]> values = store.retainedValues(purpose, version);
+        return !values.isEmpty() && values.stream().allMatch(value -> Arrays.equals(held, value));
+    }
+
+    private boolean holds(String purpose, String version, byte[] value) {
+        return store.readKey(purpose, version)
+                .map(key -> Arrays.equals(value, key.value()))
+                .orElse(false);
     }
 
     /** Leaves a record that is missing or cannot be read, which {@link #restoreRecord} is for. */
