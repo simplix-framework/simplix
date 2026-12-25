@@ -36,8 +36,11 @@ public int reencryptReaders(int batchSize) {
         "SELECT reader_id, email FROM readers WHERE email NOT LIKE ? LIMIT ?", current + ":%", batchSize);
 
     for (Map<String, Object> row : rows) {
-        String renewed = encryptionService.reencrypt((String) row.get("email")).getData();
-        jdbcTemplate.update("UPDATE readers SET email = ? WHERE reader_id = ?", renewed, row.get("reader_id"));
+        String stored = (String) row.get("email");
+        String renewed = encryptionService.reencrypt(stored).getData();
+        // Changes nothing when the application has written the value in the meantime
+        jdbcTemplate.update("UPDATE readers SET email = ? WHERE reader_id = ? AND email = ?",
+            renewed, row.get("reader_id"), stored);
     }
     return rows.size();
 }
@@ -102,11 +105,14 @@ public class ReaderEmailKeyUsage implements KeyUsage {
             String readerId = (String) row.get("reader_id");
             String stored = (String) row.get("email");
             try {
-                String renewed = encryptionService.reencrypt(stored).getData();
+                String renewed = (encryptionService.isEncrypted(stored)
+                    ? encryptionService.reencrypt(stored)
+                    : encryptionService.encrypt(stored)).getData();
                 // Changes nothing when the application has written the value in the meantime
                 converted += jdbcTemplate.update(
                     "UPDATE readers SET email = ? WHERE reader_id = ? AND email = ?", renewed, readerId, stored);
             } catch (EncryptionService.DecryptionException | KeyDeclaredMissingException e) {
+                // Writes nothing: a key that is declared missing may still be restored
                 failures.add(new Failure(readerId, "unreadable"));
             }
         }
@@ -118,14 +124,31 @@ public class ReaderEmailKeyUsage implements KeyUsage {
 
 - `countByVersion` counts every row that needs a key, under the version it names. Text that is no version, such as an empty text, is reported as the version `invalid`. The application does not start with such a row, and no key is deleted while there is one.
 - `convert` takes at most `limit` rows after `afterId`, in the order of their IDs, and returns the last ID it has looked at, or `null` when no row is left. It is called until it returns `null`. A row that failed is passed over, and the next run tries it again.
-- The `UPDATE` compares the old value, so a value the application writes at the same moment is not lost.
+- The `UPDATE` compares the old value. Without the comparison the conversion overwrites what a user has saved since the row was read.
+- A value whose key is declared missing ([Keeping keys safe](./keeping-keys-safe.md)) must not be written back. `EncryptionService` refuses it with a `KeyDeclaredMissingException`, and a converter reads it as empty. Leave the row as it is and report it as a `Failure`: when the key is restored, the value can be read again.
 - A `Failure` carries the ID of the row and a code of your own, such as `unreadable`. The code is written to the log and to an event, so it must hold neither the value nor the message of an exception.
 - Let a `KeyUnavailableException` pass. It ends the run, and the next run goes on with the rows that are left.
 - A usage must not depend on a bean that encrypts while it is created. The first start of an environment asks the usages before it makes a key, and then fails with a circular reference.
 
-A table that still holds plain rows needs `AND email LIKE 'v%:%:%'` in the count, or they are reported as `invalid`. The conversion above encrypts the plain rows with its first run, and the condition can be removed after that.
+A table that still holds plain rows needs `AND email LIKE 'v%:%:%'` in the count, or they are reported as `invalid`. The conversion encrypts every value that `isEncrypted` does not take for an encrypted one, also plain text with a colon such as `note: moved` or `10:30:45`. Its first run encrypts the plain rows, and the condition can be removed after that.
 
-> ⚠ Register a usage for all data of a purpose. A key is deleted as soon as no registered data names it, and data the module was not told about can no longer be read then. This includes the `phone` column of the same table and the login keys that [simplix-auth](../../../simplix-auth/docs/en/rotating-keys.md) stores encrypted. When a purpose has no usage at all, none of its keys is deleted, but a lost key store is taken for a new one, and the application starts with a key that cannot read the rows.
+Plain text that looks like an encrypted value remains: three parts separated by colons, the first of which begins with `v` or `static`, such as `visitor:Kim:Seoul`. `isEncrypted` answers `true`, the value cannot be decrypted, and every run reports the row as `unreadable`. A value that begins with `v` is also counted as `invalid`, which stops the start, and one that begins with `static` is counted so once the condition is removed. Look for such rows before you switch to the rotating provider, and correct them by hand.
+
+> ⚠ Register a usage for all data of a purpose, in every application and in every release that shares the key store. A key that no registered data names is deleted as soon as `deletion-delay` has passed after the next switch, a day by default, and is lost for good after the recovery time. Data the module was not told about can no longer be read then.
+
+This includes the `phone` column of the same table, and the tables of SimpliX itself. No module brings a usage for its table.
+
+| Table | Encrypted columns | Used by |
+|---|---|---|
+| `jwe_keys`, or the table behind your `JweKeyStore` | `encrypted_public_key`, `encrypted_private_key` | an application with the key rolling of [simplix-auth](../../../simplix-auth/docs/en/rotating-keys.md) |
+| `license_registration` | `product_key`, `license_token`, `activation_secret` | an application with simplix-license that keeps the registration in the database |
+
+When a purpose has no usage at all, none of its keys is deleted, but a lost or wrong key store cannot be told from a new environment, and the application starts with a key that cannot read the rows. The start logs a warning for each such purpose, and a line for every first key it makes.
+
+```text
+⚠ No KeyUsage is registered for key purpose 'visitor-hash': a lost or wrong key store cannot be told from a new environment, and no key of the purpose is ever deleted
+ℹ Made the first key v1 of purpose 'visitor-hash', since the key store holds none and no row names one
+```
 
 ### Register a hash column
 
@@ -158,6 +181,11 @@ A hash made with `KeyedHasher` ([Encrypting columns](./encrypting-columns.md)) s
             String readerId = (String) row.get("reader_id");
             try {
                 String email = encryptionService.decrypt((String) row.get("email"));
+                if (email == null || email.isEmpty()) {
+                    // The hash cannot be computed again without its original
+                    failures.add(new Failure(readerId, "no-original"));
+                    continue;
+                }
                 KeyedHash hash = keyedHasher.hash("email-hash", ReaderEmails.normalise(email));
                 converted += jdbcTemplate.update("""
                     UPDATE readers SET email_hash = ?, email_hash_version = ?
@@ -171,6 +199,8 @@ A hash made with `KeyedHasher` ([Encrypting columns](./encrypting-columns.md)) s
         return new Batch(lastId, converted, failures);
     }
 ```
+
+A row without an original value fails with the code `no-original` and keeps its hash. The old key is not deleted while such a row names it, so remove the hash of the row when nobody needs it.
 
 The usage of a purpose with the rule `keep` only counts. Its `convert` is never called and throws an `UnsupportedOperationException`.
 
@@ -280,7 +310,7 @@ A run deletes a key when all of this holds:
 
 ### Rotate at once
 
-Rotate without waiting for the age when a key may have leaked, or to rehearse the steps.
+Rotate without waiting for the age when a key may have leaked, when the key store has lost the current key, or to rehearse the steps.
 
 ```java
 KeyRotation.Change change = keyRotation.next("encryption", "v1");
@@ -289,13 +319,17 @@ VersionRecord record = keyRotation.rotate(change);
 
 `next` answers what a rotation would do, here from `v1` to `v2`, and changes nothing, so an administrator can confirm it first. The second argument is the version the caller takes to be the current one; `null` accepts any. The `VersionRecord` names the new key as `current`, the earlier one as `previous` and the time of the switch as `switchAt`.
 
+> ⚠ The maintenance sends `KEY_MISSING` with the reason `current` when the key store has lost the current key. Rotate the purpose now, and restart no instance until the maintenance has moved the data: the running instances hold the last copy of the key. [Keeping keys safe](./keeping-keys-safe.md#when-no-key-is-available) has the steps.
+
+After a `KeyStoreException` of `rotate` the rotation may have been published all the same, when only the answer of the store was lost. Call `next` again to find out, since it reads the version record. When its `from()` is still the old version, the key was not replaced, and the new change can be carried out. `SWITCH_PENDING` says that the rotation was published.
+
 Both methods, and `due`, refuse with a `KeyRotationException`, whose `reason()` says why.
 
 | Reason | Meaning |
 |---|---|
 | `SWITCH_PENDING` | the last rotation has not switched yet; `switchAt()` says when it will |
 | `UNEXPECTED_VERSION` | the current version is not the expected one |
-| `CHANGED_BY_ANOTHER` | another rotation got ahead; nothing is left to do |
+| `CHANGED_BY_ANOTHER` | another rotation got ahead, or an earlier attempt stored the new key and stopped before it was published. Call `next` again: when the current version has not changed, the key was not replaced, and you have to rotate with the new change. After a leak this decides whether the leaked key is still in use |
 | `READ_BACK_DIFFERS` | the store returned another key than was written; the current key stays in use |
 | `NO_RECORD` | the purpose has no version record: see [Keeping keys safe](./keeping-keys-safe.md) |
 

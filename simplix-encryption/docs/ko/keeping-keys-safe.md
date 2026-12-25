@@ -45,7 +45,7 @@ rotating 프로바이더는 조치가 필요한 상황을 `KeyEvent`로 보고�
 | `type()` | 발생 조건 | `purpose` 외의 내용 | 조치 |
 |---|---|---|---|
 | `STORE_UNAVAILABLE` | 용도에서 사용할 키가 없는 상태가 `unavailable-notice-after`(기본값 60초) 동안 계속되었습니다. 장애마다 한 번만 발생합니다 | `reason` | 키 저장소를 복구하세요. 복구할 때까지 키가 필요한 요청은 실패합니다 |
-| `KEY_MISSING` | 행에 기록된 버전의 키가 키 저장소에 없습니다. 시작할 때와 유지 관리 작업을 실행할 때마다 확인합니다 | `version`. 행에 기록된 값이 버전이 아니면 `invalid`입니다. `allow-missing`에 지정한 버전이면 `forced`가 `true`입니다 | 키를 복원하세요 |
+| `KEY_MISSING` | 행에 기록된 버전의 키가 키 저장소에 없습니다. 시작할 때와 유지 관리 작업을 실행할 때마다 확인합니다. 유지 관리 작업에서는 현재 키가 없을 때도 행의 사용 여부와 관계없이 발생합니다 | `version`. 행에 기록된 값이 버전이 아니면 `invalid`입니다. 유지 관리 작업에서 현재 키가 없으면 `reason`이 `current`입니다. `forced`는 `allow-missing`에 지정한 버전으로 시작할 때만 `true`입니다 | 키를 복원하세요. `reason`이 `current`이면 먼저 용도의 키를 교체하고, 인스턴스를 재시작하지 마세요. [사용할 수 있는 키가 없을 때](#사용할-수-있는-키가-없을-때)에서 설명합니다 |
 | `JOB_FAILED` | 변환이나 삭제가 오류로 끝났거나 처리하지 못한 행이 있습니다 | `job`은 `conversion` 또는 `deletion`입니다. `reason`은 실패한 행의 코드, 예외의 클래스 이름, 저장된 규칙이 설정과 다른 키를 나타내는 `data-rule` 중 하나입니다. 키 하나에 대한 이벤트이면 `version`이 있습니다 | 해당 실행의 로그를 확인하고 행이나 설정을 바로잡으세요 |
 | `KEY_REPLACED` | 유실된 키 없이 시작하면서 새 키를 생성했습니다 | `version`은 새 키의 버전이고, `forced`는 `true`입니다 | 감사 기록으로 남기세요 |
 | `KEY_DELETED` | 사용하는 행이 없는 키를 삭제했습니다 | `version` | 감사 기록으로 남기세요 |
@@ -73,7 +73,7 @@ public class KeyEventListener {
 
 ## 사용할 수 있는 키가 없을 때
 
-rotating 프로바이더를 사용하는 인스턴스는 용도별 버전 기록을 30초마다 조회합니다. 마지막 조회에 실패했거나, 마지막으로 성공한 조회에서 `reference-time`(기본값 35초)이 지났거나, 기록에 사용할 키가 저장소에 없으면 그 용도의 키를 제공하지 않습니다. 이때는 다른 인스턴스가 더 새로운 키로 전환했는지 확인할 수 없고, 잘못된 키로 기록한 값은 나중에 읽지 못할 수 있기 때문입니다.
+rotating 프로바이더를 사용하는 인스턴스는 용도별 버전 기록을 30초마다 조회합니다. 마지막 조회에 실패했거나, 마지막으로 성공한 조회에서 `reference-time`(기본값 35초)이 지났거나, 기록에 사용할 키가 인스턴스의 메모리와 저장소에 모두 없으면 그 용도의 키를 제공하지 않습니다. 조회에 실패하면 다른 인스턴스가 더 새로운 키로 전환했는지 확인할 수 없고, 잘못된 키로 기록한 값은 나중에 읽지 못할 수 있기 때문입니다.
 
 이 상태에서 암호화한 컬럼을 읽거나 기록하면 `KeyUnavailableException`이 발생합니다. 암호화한 컬럼을 사용하지 않는 요청은 계속 처리합니다. 인스턴스는 `retry-interval`(기본값 10초)마다 다시 조회하고, 조회에 성공하면 키를 다시 제공합니다. 재시작할 필요는 없습니다.
 
@@ -82,7 +82,13 @@ rotating 프로바이더를 사용하는 인스턴스는 용도별 버전 기록
 ✔ The keys of purpose 'encryption' are available again
 ```
 
-클라이언트가 나중에 다시 요청할 수 있도록 이런 요청에는 503으로 응답하세요. 예외의 오류 코드는 503에 해당하지만, 변환기에서 발생한 예외는 Hibernate와 Spring Data가 다른 예외로 감싸므로 스타터의 예외 핸들러는 500으로 응답합니다. 다음 핸들러는 감싼 예외 안에서 원인을 찾습니다.
+현재 키를 이미 읽은 인스턴스는 저장소에서 그 키가 유실된 뒤에도 계속 사용하므로 요청이 실패하지 않습니다. 이때 키는 실행 중인 인스턴스의 메모리에만 있으며, 재시작한 인스턴스는 키를 다시 읽을 수 없습니다. 다음 유지 관리 작업은 사유가 `current`인 `KEY_MISSING` 이벤트로 유실을 보고하고, 데이터와 키를 변경하지 않습니다.
+
+1. 용도의 키를 즉시 교체합니다([키 교체](./rotating-keys.md)). 새 값은 저장소에 있는 키로 기록합니다.
+2. 유지 관리 작업에서 데이터를 모두 변환할 때까지 인스턴스를 재시작하지 않습니다. 모두 변환하면 보고서의 `state`가 `ENDED`이고 `error`가 없으며 `remaining`이 비어 있습니다. 전환 시각 전에 실행한 작업도 `remaining`이 비어 있지만 `state`가 `NOT_STARTED`이므로, 변환이 끝난 것으로 판단하면 안 됩니다.
+3. 저장소에 유실된 키의 값이 남아 있는 동안 키를 복원합니다. 규칙이 `keep`인 용도에서는 인스턴스를 재시작하기 전에 복원하세요. 이 용도의 행은 변환하지 않으므로 유실된 키가 계속 필요합니다.
+
+키가 없어 실패한 요청에는 클라이언트가 나중에 다시 요청할 수 있도록 503으로 응답하세요. 예외의 오류 코드는 503에 해당하지만, 변환기에서 발생한 예외는 Hibernate와 Spring Data가 다른 예외로 감싸므로 스타터의 예외 핸들러는 500으로 응답합니다. 다음 핸들러는 감싼 예외 안에서 원인을 찾습니다.
 
 ```java
 @RestControllerAdvice
@@ -124,11 +130,13 @@ public class UnavailableKeyHandler {
 
 rotating 프로바이더에서는 예약 작업이 대부분을 처리합니다.
 
-1. [키 교체](./rotating-keys.md)의 방법으로 키를 즉시 교체합니다. `switch-delay`(기본값 60초)가 지나면 모든 인스턴스가 새 키로 기록합니다.
+1. [키 교체](./rotating-keys.md)의 방법으로 키를 즉시 교체합니다. `switch-delay`(기본값 60초)가 지나면 모든 인스턴스가 새 키로 기록합니다. 교체에 실패하면 `next`를 다시 호출하세요. 현재 버전이 여전히 노출된 버전이면 그 키를 계속 사용하고 있는 것입니다. 사유가 `CHANGED_BY_ANOTHER`일 때도 확인해야 합니다.
 2. 다음 유지 관리 작업에서 데이터를 변환합니다. `remaining`이 빌 때까지 보고서를 확인하세요.
 3. 노출된 키는 전환한 뒤 `deletion-delay`(기본값 24시간)가 지나고 처음 실행하는 작업에서 삭제합니다. 삭제한 키의 값은 `recovery` 기간 동안, S3에서는 버킷이 최신이 아닌 객체 버전을 보관하는 동안 복원할 수 있습니다.
 4. 노출된 키로 계속 읽을 수 있는 데이터를 확인합니다. 규칙이 `keep`인 용도의 데이터는 변환하지 않으므로 이전 키를 계속 사용합니다. 변환하기 전에 만든 데이터베이스 백업도 마찬가지입니다.
 5. 버킷의 자격 증명이 노출되었다면 자격 증명을 교체하고, 모든 용도의 키를 교체하세요. 그 자격 증명으로 모든 키를 읽을 수 있었기 때문입니다.
+
+> ⚠ 용도 `encryption`의 키가 노출되었고 simplix-auth의 키 교체 모드를 사용한다면, 프로바이더와 관계없이 로그인 키도 교체해야 합니다. 노출된 키와 `jwe_keys`의 사본을 확보한 사람은 로그인 키를 복호화해 토큰을 읽고 유효한 토큰을 만들 수 있습니다. 변환 작업은 같은 로그인 키를 새로 암호화할 뿐입니다. simplix-auth의 [키 교체](../../../simplix-auth/docs/ko/rotating-keys.md#암호화-키가-노출된-뒤의-조치)에서 설명하는 방법으로 로그인 키를 교체하세요. 모든 사용자는 다시 로그인해야 합니다.
 
 ## 키 복원
 
@@ -158,27 +166,44 @@ keyRestore.restore("encryption", "v2");
 | `VALUES_DIFFER` | 이 버전으로 삭제한 키가 여러 개이고 값이 서로 다릅니다 |
 | `CHANGED_BY_ANOTHER` | 다른 프로세스가 같은 시각에 버전 기록을 저장했습니다 |
 
-애플리케이션이 시작되지 않으면 이 메서드를 호출할 수 없습니다. 다음 클래스는 애플리케이션을 시작하지 않고 같은 설정을 읽습니다.
+애플리케이션이 시작되지 않으면 이 메서드를 호출할 수 없습니다. 다음 클래스는 애플리케이션을 시작하지 않고 같은 설정을 읽습니다. 장애가 발생하기 전에 배포한 jar에 들어 있어야 하므로 미리 추가하세요.
 
 ```java
 /** Reads the configuration of the application without starting it: no database, no web server, no other bean. */
 public class KeyCommand {
 
-    public static void main(String[] args) {
+    // <purpose> <version> restores a key, <purpose> alone the version record
+    public static void main(String[] args) throws Exception {
         SpringApplication command = new SpringApplication(KeyCommand.class);
         command.setWebApplicationType(WebApplicationType.NONE);
         try (ConfigurableApplicationContext context = command.run()) {
             Rotating settings = KeyStores.settings(context.getEnvironment());
             KeyStore store = KeyStores.create(settings);
-            KeyRestore.create(settings, store).restore(args[0], args[1]);
+            try {
+                KeyRestore restore = KeyRestore.create(settings, store);
+                if (args.length == 1) {
+                    restore.restoreRecord(args[0]);
+                } else {
+                    restore.restore(args[0], args[1]);
+                }
+            } finally {
+                if (store instanceof AutoCloseable closeable) {
+                    closeable.close();
+                }
+            }
         }
     }
 }
 ```
 
 ```bash
+# The key v2 of the purpose encryption
 java -Dloader.main=com.example.library.KeyCommand -cp library.jar \
   org.springframework.boot.loader.launch.PropertiesLauncher encryption v2
+
+# The version record of the purpose encryption
+java -Dloader.main=com.example.library.KeyCommand -cp library.jar \
+  org.springframework.boot.loader.launch.PropertiesLauncher encryption
 ```
 
 ## 유실된 키 없이 시작
@@ -186,11 +211,11 @@ java -Dloader.main=com.example.library.KeyCommand -cp library.jar \
 행에 기록된 버전의 키가 저장소에 없거나 기록에 사용할 키가 없으면 애플리케이션이 시작되지 않습니다. 메시지에는 버전, 행의 수, 그 키 없이 시작하는 설정이 표시됩니다.
 
 ```text
-Rows name key versions that the key store does not hold. Bring the bucket or directory of the key store back with these keys. To start without one, which leaves the data made with it unreadable, set what is named with it, several separated by commas:
+Rows name key versions that the key store does not hold. Restore a key that was deleted within the recovery time (KeyRestore.restore). Otherwise bring the bucket or directory of the key store back that holds it. When neither is possible, start without the key: the data made with it stays unreadable. For that, set what is named with it, several separated by commas:
   purpose 'encryption' version v1 (1 rows, setting simplix.encryption.rotating.allow-missing=encryption:v1)
 ```
 
-가능하면 버킷이나 디렉터리를 복구하거나 키를 복원하세요. 키를 복원할 방법이 없을 때만 메시지에 표시된 설정으로 애플리케이션을 시작하세요.
+키를 삭제한 지 복원할 수 있는 기간이 지나지 않았으면 키를 복원하세요. 복원할 수 없으면 그 키가 있는 버킷이나 디렉터리를 복구하세요. 두 방법이 모두 불가능할 때만 메시지에 표시된 설정으로 애플리케이션을 시작하세요.
 
 ```bash
 java -jar library.jar --simplix.encryption.rotating.allow-missing=encryption:v1
@@ -199,9 +224,9 @@ java -jar library.jar --simplix.encryption.rotating.allow-missing=encryption:v1
 - 유실된 키로 만든 데이터는 계속 읽을 수 없습니다. 변환기는 이 데이터를 빈 값으로 읽고, `EncryptionService.decrypt`는 `KeyDeclaredMissingException`을 발생시키며, 유지 관리 작업은 해당 행을 실패한 행이나 남은 행으로 보고합니다.
 - 유실된 키가 현재 키이면 시작할 때 새 키를 생성하고 `KEY_REPLACED` 이벤트를 발행합니다. 다른 인스턴스가 메모리에 있는 유실된 키로 계속 기록하고 있을 수 있으므로, 전환 시각까지(기본값 60초) 기다린 뒤 시작을 마칩니다. 기다리는 동안 애플리케이션을 종료하면 전환 시각이 되어야 종료됩니다.
 - 유실된 키 없이 실행 중인 다른 인스턴스에서 전환 시각 직전에 `STORE_UNAVAILABLE` 이벤트가 발생할 수 있습니다.
-- 저장소 전체가 유실되었다면 행에 기록된 모든 버전을 `encryption:v1,encryption:v2`처럼 쉼표로 구분해 지정하세요. 메시지에 전체 설정이 표시됩니다. 행에서 사용한 키가 없는 용도에는 새 환경과 같이 첫 키를 생성합니다.
+- 저장소 전체가 유실되었다면 행에 기록된 모든 버전을 `encryption:v1,encryption:v2`처럼 쉼표로 구분해 지정하세요. 메시지에는 용도 하나의 설정만 표시되고, 그 설정으로 시작하면 다음 용도에서 다시 거부됩니다. `encryption:v1,encryption:v2,email-hash:v1`처럼 모든 용도의 값을 설정 하나에 모으세요. 행에서 사용한 키가 없는 용도에는 새 환경과 같이 첫 키를 생성합니다.
 - `@DynamicUpdate`가 없는 엔티티를 다시 저장하면 암호문을 빈 값으로 덮어씁니다. 이후에 키를 찾아도 값을 되돌릴 수 없습니다. [컬럼 암호화](./encrypting-columns.md)를 참고하세요. simplix-license의 `LicenseRegistration` 엔티티는 모든 컬럼을 기록합니다.
-- simplix-auth의 로그인 키도 암호화되어 있습니다. 로그인 키를 암호화한 키가 유실되었다면 `JweKeyRotationService.rotateKey()`로 로그인 키를 새로 생성해야 토큰을 발급할 수 있습니다. 모든 사용자는 다시 로그인해야 합니다.
+- simplix-auth의 로그인 키는 용도 `encryption`의 키로 암호화해 저장합니다. 이 키 없이 시작하면 로그인 키를 읽을 수 없어 토큰을 발급하지 못합니다. `JweKeyRotationService.rotateKey()`를 한 번 호출해 로그인 키를 새로 생성하세요. 모든 사용자는 다시 로그인해야 합니다.
 - 키를 복원했거나 그 키를 사용하는 행이 없어지면 설정을 제거하세요.
 
 `invalid`로 보고된 행에는 버전 위치에 다른 값이 있습니다. 이런 행이 있을 때 시작하는 설정은 없습니다. 행을 바로잡거나 `KeyUsage`의 집계 조건을 수정하세요.
@@ -211,7 +236,7 @@ java -jar library.jar --simplix.encryption.rotating.allow-missing=encryption:v1
 - 운영 프로파일에서 `simple` 프로바이더를 사용하지 않습니다.
 - 키, 마스터 키, salt가 저장소나 이미지에 포함되어 있지 않습니다.
 - 저장된 행에서 사용 중인 키 버전이 모두 설정되어 있습니다.
-- rotating 프로바이더를 사용한다면 버킷에 버전 관리, 기본 암호화, 수명 주기 규칙이 설정되어 있고, 암호화하거나 해싱한 모든 컬럼에 `KeyUsage`가 있으며, 두 작업이 예약되어 있고, 이벤트를 받을 담당자가 지정되어 있습니다.
+- rotating 프로바이더를 사용한다면 버킷에 버전 관리, 기본 암호화, 수명 주기 규칙이 설정되어 있고, SimpliX 모듈의 테이블을 포함해 암호화하거나 해싱한 모든 컬럼에 `KeyUsage`가 있으며, 두 작업이 예약되어 있고, 이벤트를 받을 담당자가 지정되어 있고, jar에 `KeyCommand` 같은 운영 명령이 들어 있습니다.
 - Vault 연결에 TLS를 사용합니다.
 - 키 교체 담당자가 지정되어 있고, 운영 환경 밖에서 절차를 미리 수행해 보았습니다.
 

@@ -36,8 +36,11 @@ public int reencryptReaders(int batchSize) {
         "SELECT reader_id, email FROM readers WHERE email NOT LIKE ? LIMIT ?", current + ":%", batchSize);
 
     for (Map<String, Object> row : rows) {
-        String renewed = encryptionService.reencrypt((String) row.get("email")).getData();
-        jdbcTemplate.update("UPDATE readers SET email = ? WHERE reader_id = ?", renewed, row.get("reader_id"));
+        String stored = (String) row.get("email");
+        String renewed = encryptionService.reencrypt(stored).getData();
+        // Changes nothing when the application has written the value in the meantime
+        jdbcTemplate.update("UPDATE readers SET email = ? WHERE reader_id = ? AND email = ?",
+            renewed, row.get("reader_id"), stored);
     }
     return rows.size();
 }
@@ -102,11 +105,14 @@ public class ReaderEmailKeyUsage implements KeyUsage {
             String readerId = (String) row.get("reader_id");
             String stored = (String) row.get("email");
             try {
-                String renewed = encryptionService.reencrypt(stored).getData();
+                String renewed = (encryptionService.isEncrypted(stored)
+                    ? encryptionService.reencrypt(stored)
+                    : encryptionService.encrypt(stored)).getData();
                 // Changes nothing when the application has written the value in the meantime
                 converted += jdbcTemplate.update(
                     "UPDATE readers SET email = ? WHERE reader_id = ? AND email = ?", renewed, readerId, stored);
             } catch (EncryptionService.DecryptionException | KeyDeclaredMissingException e) {
+                // Writes nothing: a key that is declared missing may still be restored
                 failures.add(new Failure(readerId, "unreadable"));
             }
         }
@@ -118,14 +124,31 @@ public class ReaderEmailKeyUsage implements KeyUsage {
 
 - `countByVersion`은 키가 필요한 모든 행을 값에 기록된 버전별로 집계합니다. 빈 문자열처럼 버전이 아닌 값은 `invalid` 버전으로 보고됩니다. 이런 행이 있으면 애플리케이션이 시작되지 않고, 키도 삭제하지 않습니다.
 - `convert`는 `afterId` 다음 행부터 ID 순서로 최대 `limit`개를 처리하고, 마지막으로 확인한 ID를 반환합니다. 남은 행이 없으면 `null`을 반환합니다. 모듈은 `null`을 받을 때까지 이 메서드를 호출합니다. 실패한 행은 건너뛰고 다음 실행에서 다시 처리합니다.
-- `UPDATE`는 이전 값을 조건으로 비교하므로, 같은 시각에 애플리케이션이 기록한 값을 덮어쓰지 않습니다.
+- `UPDATE`에서는 이전 값을 조건으로 비교하세요. 비교하지 않으면 행을 읽은 뒤에 사용자가 저장한 값을 변환한 값으로 덮어씁니다.
+- `allow-missing`에 지정한 유실된 키로 만든 값은([키 안전하게 운영하기](./keeping-keys-safe.md)) 다시 기록하면 안 됩니다. `EncryptionService`는 이 값을 복호화할 때 `KeyDeclaredMissingException`을 발생시키고, 변환기는 빈 값으로 읽습니다. 행을 그대로 두고 `Failure`로 보고하세요. 나중에 키를 복원하면 값을 다시 읽을 수 있습니다.
 - `Failure`에는 행의 ID와 `unreadable`처럼 직접 정한 코드를 넣습니다. 코드는 로그와 이벤트에 기록되므로, 저장된 값이나 예외 메시지를 넣지 마세요.
 - `KeyUnavailableException`은 처리하지 말고 그대로 전달하세요. 이 예외가 발생하면 실행을 끝내고, 남은 행은 다음 실행에서 처리합니다.
 - 키 사용처는 생성되는 동안 암호화를 실행하는 빈에 의존하면 안 됩니다. 새 환경에서 처음 시작할 때는 키를 생성하기 전에 키 사용처를 호출하므로, 이런 의존성이 있으면 순환 참조 오류로 시작에 실패합니다.
 
-평문 행이 남아 있는 테이블에서는 집계 조건에 `AND email LIKE 'v%:%:%'`를 추가하세요. 추가하지 않으면 평문 행이 `invalid`로 보고됩니다. 위의 변환은 첫 실행에서 평문 행도 암호화하므로, 그 뒤에는 이 조건을 제거해도 됩니다.
+평문 행이 남아 있는 테이블에서는 집계 조건에 `AND email LIKE 'v%:%:%'`를 추가하세요. 추가하지 않으면 평문 행이 `invalid`로 보고됩니다. 변환할 때는 `isEncrypted`가 `false`를 반환하는 값을 모두 암호화하며, `note: moved`나 `10:30:45`처럼 콜론이 있는 평문도 암호화합니다. 첫 실행에서 평문 행을 암호화하므로, 그 뒤에는 이 조건을 제거해도 됩니다.
 
-> ⚠ 한 용도의 데이터는 빠짐없이 키 사용처로 등록하세요. 등록한 데이터에서 사용하지 않는 키는 삭제하며, 그 키로 만든 데이터 중 등록하지 않은 데이터는 더 이상 읽을 수 없습니다. 같은 테이블의 `phone` 컬럼과 [simplix-auth](../../../simplix-auth/docs/ko/rotating-keys.md)가 암호화해 저장하는 로그인 키도 등록 대상입니다. 용도에 키 사용처가 하나도 없으면 그 용도의 키는 삭제하지 않습니다. 하지만 키 저장소가 유실되면 새 환경으로 판단하고, 기존 행을 읽을 수 없는 새 키로 시작합니다.
+암호화한 값과 형식이 같은 평문은 변환할 수 없습니다. `visitor:Kim:Seoul`처럼 콜론으로 구분한 세 부분으로 되어 있고, 첫 부분이 `v`나 `static`으로 시작하는 값입니다. `isEncrypted`는 이 값에 `true`를 반환하지만 복호화할 수는 없으므로, 실행할 때마다 이 행을 `unreadable`로 보고합니다. `v`로 시작하는 값은 `invalid`로도 집계되어 애플리케이션이 시작되지 않습니다. `static`으로 시작하는 값도 집계 조건을 제거하면 `invalid`로 집계됩니다. rotating 프로바이더로 전환하기 전에 이런 행을 찾아 직접 수정하세요.
+
+> ⚠ 한 용도의 데이터는 빠짐없이 키 사용처로 등록하세요. 키 저장소를 함께 사용하는 모든 애플리케이션과 모든 릴리스에 등록해야 합니다. 등록한 데이터에서 사용하지 않는 키는 다음 전환 시각에서 `deletion-delay`(기본값 24시간)가 지나면 삭제하며, 복원할 수 있는 기간이 지나면 완전히 없어집니다. 그 키로 만든 데이터 중 등록하지 않은 데이터는 더 이상 읽을 수 없습니다.
+
+같은 테이블의 `phone` 컬럼과 SimpliX 모듈의 테이블도 등록 대상입니다. 모듈에는 이 테이블의 키 사용처가 포함되어 있지 않습니다.
+
+| 테이블 | 암호화한 컬럼 | 등록이 필요한 애플리케이션 |
+|---|---|---|
+| `jwe_keys` 또는 직접 구현한 `JweKeyStore`의 테이블 | `encrypted_public_key`, `encrypted_private_key` | [simplix-auth](../../../simplix-auth/docs/ko/rotating-keys.md)의 키 교체 모드를 사용하는 애플리케이션 |
+| `license_registration` | `product_key`, `license_token`, `activation_secret` | simplix-license의 등록 정보를 데이터베이스에 보관하는 애플리케이션 |
+
+용도에 키 사용처가 하나도 없으면 그 용도의 키는 삭제하지 않습니다. 하지만 키 저장소가 유실되었거나 다른 저장소가 설정되어 있어도 새 환경과 구분할 수 없으므로, 기존 행을 읽을 수 없는 새 키로 애플리케이션이 시작됩니다. 시작할 때 이런 용도마다 경고를 로그에 기록하고, 첫 키를 생성할 때마다 로그를 한 줄 기록합니다.
+
+```text
+⚠ No KeyUsage is registered for key purpose 'visitor-hash': a lost or wrong key store cannot be told from a new environment, and no key of the purpose is ever deleted
+ℹ Made the first key v1 of purpose 'visitor-hash', since the key store holds none and no row names one
+```
 
 ### 해시 컬럼 등록
 
@@ -158,6 +181,11 @@ public class ReaderEmailKeyUsage implements KeyUsage {
             String readerId = (String) row.get("reader_id");
             try {
                 String email = encryptionService.decrypt((String) row.get("email"));
+                if (email == null || email.isEmpty()) {
+                    // The hash cannot be computed again without its original
+                    failures.add(new Failure(readerId, "no-original"));
+                    continue;
+                }
                 KeyedHash hash = keyedHasher.hash("email-hash", ReaderEmails.normalise(email));
                 converted += jdbcTemplate.update("""
                     UPDATE readers SET email_hash = ?, email_hash_version = ?
@@ -171,6 +199,8 @@ public class ReaderEmailKeyUsage implements KeyUsage {
         return new Batch(lastId, converted, failures);
     }
 ```
+
+원본 값이 없는 행은 코드 `no-original`로 실패하고, 기존 해시는 그대로 남습니다. 이런 행이 있는 동안에는 이전 키를 삭제하지 않으므로, 더 이상 필요 없는 행에서는 해시를 제거하세요.
 
 규칙이 `keep`인 용도의 키 사용처는 집계만 합니다. `convert`는 호출되지 않으므로 `UnsupportedOperationException`을 발생시키도록 작성하세요.
 
@@ -280,7 +310,7 @@ Report[purpose=encryption, state=ENDED, toVersion=v2, remaining={v1=1}, converte
 
 ### 즉시 교체
 
-키 노출이 의심되거나 절차를 연습할 때는 기간이 지나기 전에 교체하세요.
+키 노출이 의심되거나, 키 저장소에서 현재 키가 유실되었거나, 절차를 연습할 때는 기간이 지나기 전에 교체하세요.
 
 ```java
 KeyRotation.Change change = keyRotation.next("encryption", "v1");
@@ -289,13 +319,17 @@ VersionRecord record = keyRotation.rotate(change);
 
 `next`는 교체할 내용을 반환하며 아무것도 변경하지 않습니다. 예제에서는 `v1`에서 `v2`로 교체하는 내용입니다. 관리자가 먼저 확인한 뒤 실행하도록 만들 수 있습니다. 두 번째 인자는 호출하는 쪽에서 현재 버전으로 알고 있는 버전이며, `null`이면 현재 버전을 확인하지 않습니다. `VersionRecord`의 `current`는 새 키의 버전, `previous`는 이전 키의 버전, `switchAt`은 전환 시각입니다.
 
+> ⚠ 키 저장소에서 현재 키가 유실되면 유지 관리 작업에서 사유가 `current`인 `KEY_MISSING` 이벤트를 발행합니다. 용도의 키를 바로 교체하고, 유지 관리 작업에서 데이터를 모두 변환할 때까지 인스턴스를 재시작하지 마세요. 유실된 키는 실행 중인 인스턴스의 메모리에만 남아 있습니다. 자세한 절차는 [키 안전하게 운영하기](./keeping-keys-safe.md#사용할-수-있는-키가-없을-때)에서 설명합니다.
+
+`rotate`에서 `KeyStoreException`이 발생해도 키가 이미 교체되었을 수 있습니다. 저장소에 기록한 뒤 응답만 받지 못한 경우입니다. 교체 여부는 버전 기록으로 확인하므로 `next`를 다시 호출하세요. `from()`이 여전히 이전 버전이면 키가 교체되지 않았으므로, 새로 받은 내용으로 교체하면 됩니다. `SWITCH_PENDING`이 발생하면 새 키가 게시된 것입니다.
+
 두 메서드와 `due`는 교체할 수 없을 때 `KeyRotationException`을 발생시킵니다. 사유는 `reason()`으로 확인합니다.
 
 | 사유 | 의미 |
 |---|---|
 | `SWITCH_PENDING` | 직전에 교체한 키의 전환 시각이 지나지 않았습니다. 전환 시각은 `switchAt()`이 반환합니다 |
 | `UNEXPECTED_VERSION` | 현재 버전이 예상한 버전과 다릅니다 |
-| `CHANGED_BY_ANOTHER` | 다른 인스턴스에서 먼저 교체했습니다. 추가로 할 일은 없습니다 |
+| `CHANGED_BY_ANOTHER` | 다른 인스턴스에서 먼저 교체했거나, 이전 시도가 새 키를 저장한 뒤 게시하기 전에 중단되었습니다. `next`를 다시 호출하세요. 현재 버전이 그대로이면 키가 교체되지 않았으므로 새로 받은 내용으로 교체해야 합니다. 키가 노출되었을 때는 노출된 키를 계속 사용하고 있지 않은지 반드시 확인하세요 |
 | `READ_BACK_DIFFERS` | 저장소에서 다시 읽은 키가 기록한 키와 다릅니다. 현재 키를 계속 사용합니다 |
 | `NO_RECORD` | 용도에 버전 기록이 없습니다. [키 안전하게 운영하기](./keeping-keys-safe.md)를 참고하세요 |
 

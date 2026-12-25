@@ -38,7 +38,7 @@ The key store holds a folder per purpose, with a key per version (`v1`, `v2`) an
 
 Every write to the key store has a condition: a key is stored under a free name only, and a version record is replaced only when nobody has changed it since it was read. Of several instances that start or rotate at the same moment one succeeds, without a lock between them.
 
-The keys are checked before the web server accepts requests. In a new environment the start makes the key `v1` of each purpose. It refuses to go on when rows name a key the store does not have, and when a purpose has data or several keys but no version record. A bean that encrypts while it is created gets its key at that moment.
+The keys are checked before the web server accepts requests. In a new environment the start makes the key `v1` of each purpose. It refuses to go on when rows name a key the store does not have. It also refuses when a purpose has no version record while rows name a key of it, or while the store holds a key of it other than `v1` alone. A bean that encrypts while it is created gets its key at that moment.
 
 No key value is written to a log, an exception or an event. When a key arrives altered from S3, the message of the AWS SDK may contain its checksum (CRC32), from which the key cannot be computed.
 

@@ -134,6 +134,7 @@ public class ReaderEmails {
 }
 ```
 
+- [필드 지정](#필드-지정)의 엔티티에서 `setEmail` 메서드를 제거하세요. 키를 사용하지 않는 해시를 setter에서 저장하면 안 되기 때문입니다. 메서드를 제거하면 Lombok이 주소만 저장하는 setter를 생성합니다. 주소는 `change`에서만 저장하고, 이때 두 해시 컬럼도 함께 저장합니다.
 - `email-hash`는 애플리케이션에서 정한 용도입니다. `simplix.encryption.rotating.purposes` 아래에 `convert`로 선언합니다.
 - `hash(purpose, text)`는 새 데이터를 기록하는 키로 해시를 계산해 16진수 64자리와 키 버전을 반환합니다. `null`이나 빈 문자열에는 `null`을 반환하므로, 필수가 아닌 값은 먼저 확인하세요.
 - `candidates(purpose, text)`는 애플리케이션에 있는 키마다 해시를 하나씩 반환합니다. 키를 교체한 뒤 모든 행을 변환할 때까지는 이전 키의 해시와 새 키의 해시가 테이블에 함께 있으므로, 모든 후보를 `IN` 조건으로 검색하세요. 빈 문자열에는 후보가 없습니다.
@@ -172,10 +173,30 @@ public class Reader extends SimpliXBaseEntity<String> {
 ## 기존 데이터가 있는 테이블 암호화
 
 1. 컬럼 너비를 늘린 뒤 변환기를 추가합니다. 아직 평문인 행은 그대로 읽습니다. 변환기는 암호화 형식이 아닌 값을 변경하지 않고 반환합니다.
-2. 이후 저장하는 행은 모두 암호화해 기록하므로, 행이 갱신되면서 테이블이 암호화한 값으로 채워집니다.
-3. 갱신되지 않는 행은 평문이 남지 않을 때까지 배치 단위로 읽어 다시 저장합니다.
+2. 이후에는 값이 바뀔 때 암호화해 기록합니다. 값을 바꾸지 않고 저장하면 암호화하지 않습니다. `@DynamicUpdate`를 지정하면 바뀌지 않은 컬럼은 갱신에서 제외하고, 바뀐 내용이 없는 엔티티는 기록하지 않기 때문입니다. 이런 행의 평문은 테이블에 그대로 남습니다.
+3. 남은 행은 `EncryptionService.encrypt`로 암호화하고, 이전 값을 비교하는 `UPDATE`로 배치 단위로 저장합니다.
 
-같은 행을 여러 번 저장해도 안전합니다. 읽어 온 엔티티에는 평문이 있고, 저장할 때마다 이 평문을 새로 암호화합니다.
+```java
+@Transactional
+public String encryptPlainRows(String afterId, int batchSize) {
+    List<Map<String, Object>> rows = jdbcTemplate.queryForList("""
+        SELECT reader_id, email FROM readers
+        WHERE email <> '' AND reader_id > ? ORDER BY reader_id LIMIT ?
+        """, afterId, batchSize);
+
+    for (Map<String, Object> row : rows) {
+        String stored = (String) row.get("email");
+        if (!encryptionService.isEncrypted(stored)) {
+            // Changes nothing when the application has written the value in the meantime
+            jdbcTemplate.update("UPDATE readers SET email = ? WHERE reader_id = ? AND email = ?",
+                encryptionService.encrypt(stored).getData(), row.get("reader_id"), stored);
+        }
+    }
+    return rows.isEmpty() ? null : (String) rows.get(rows.size() - 1).get("reader_id");
+}
+```
+
+처음에는 빈 문자열을 전달하고, 그다음부터는 반환된 ID를 전달해 `null`이 반환될 때까지 호출하세요. `visitor:Kim:Seoul`처럼 콜론으로 구분한 세 부분으로 되어 있고 `v`나 `static`으로 시작하는 평문은 암호화한 값으로 판단해 건너뜁니다. 이런 행은 직접 수정하세요. rotating 프로바이더에서는 유지 관리 작업에서 평문 행을 암호화합니다. [키 교체](./rotating-keys.md)에서 설명합니다.
 
 ## 저장된 값 확인
 

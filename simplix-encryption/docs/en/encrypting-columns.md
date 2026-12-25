@@ -134,6 +134,7 @@ public class ReaderEmails {
 }
 ```
 
+- Remove the method `setEmail` from the entity of [Mark the fields](#mark-the-fields), since a setter must no longer write the hash without a key. Lombok then generates one that sets the address alone. `change` is the only place that writes the address, and it writes both hash columns with it.
 - `email-hash` is a purpose of the application, declared as `convert` under `simplix.encryption.rotating.purposes`.
 - `hash(purpose, text)` uses the key that new data is written with and returns 64 hexadecimal digits with the version of the key. For a `null` or empty text it returns `null`, so check an optional value first.
 - `candidates(purpose, text)` returns one hash for every key the application holds. After a rotation the rows carry hashes of the old and of the new key until all of them are converted, so search with `IN` over all candidates. An empty text has no candidates.
@@ -172,10 +173,30 @@ It matters in two cases.
 ## Encrypt a table that already has data
 
 1. Widen the column, then add the converter. A row that still holds plain text is read as it is: the converter returns a value that is not in the encrypted format unchanged.
-2. Every row that is saved after that is written encrypted, so the table fills with encrypted values as rows are updated.
-3. For the rows nobody updates, read and save them in batches until no plain value is left.
+2. From then on a value is written encrypted when it changes. A save that leaves it as it was does not encrypt it: with `@DynamicUpdate` the column is not part of the update, and an entity without any change is not written at all. The plain text of these rows stays in the table.
+3. Encrypt the rows that are left with `EncryptionService.encrypt` and an `UPDATE` that compares the old value, in batches.
 
-Saving a row twice is safe: an entity that was read holds the plain text, and each save encrypts that text anew.
+```java
+@Transactional
+public String encryptPlainRows(String afterId, int batchSize) {
+    List<Map<String, Object>> rows = jdbcTemplate.queryForList("""
+        SELECT reader_id, email FROM readers
+        WHERE email <> '' AND reader_id > ? ORDER BY reader_id LIMIT ?
+        """, afterId, batchSize);
+
+    for (Map<String, Object> row : rows) {
+        String stored = (String) row.get("email");
+        if (!encryptionService.isEncrypted(stored)) {
+            // Changes nothing when the application has written the value in the meantime
+            jdbcTemplate.update("UPDATE readers SET email = ? WHERE reader_id = ? AND email = ?",
+                encryptionService.encrypt(stored).getData(), row.get("reader_id"), stored);
+        }
+    }
+    return rows.isEmpty() ? null : (String) rows.get(rows.size() - 1).get("reader_id");
+}
+```
+
+Call it with an empty text first and then with the ID it returned, until it returns `null`. Plain text of three parts separated by colons that begins with `v` or `static`, such as `visitor:Kim:Seoul`, looks encrypted and is passed over: correct such a row by hand. With the rotating provider the maintenance encrypts the plain rows, as [Rotating keys](./rotating-keys.md) describes.
 
 ## Check what is stored
 
