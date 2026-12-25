@@ -44,6 +44,12 @@ The notable changes of SimpliX. An entry that links a GitHub commit shows the ch
   - The local store ignores the value. The record `FileProcessingRequest` has an eighth component, and its seven-argument constructor still builds a request without a `Cache-Control`
 
 #### Fixes
+- **A generated controller answers a missing record with 404 (`@simplix-boot/cli`)**
+  - The read, the edit form, the update and the delete of a record that does not exist were answered with status 200 and `type` `FAILURE`, without a code, so a client could not tell a record that is gone from a request it may repeat. They now throw `SimpliXGeneralException` with `GEN_NOT_FOUND`, which is answered with status 404 and `type` `ERROR`. The edit page of a generated web controller answers the same instead of an internal server error
+  - A refusal of a generated tree service, such as the delete of a node that has children, reaches the exception handler with its own code and status. The controller turned it into a failure with status 200
+  - `notFoundMessageKey` of the entity yml is thrown as `{key}`, which the exception handler reads in the language of the request, so it no longer needs `supportClasses.messages`; no built-in template reads that key now, and a configuration that still sets it generates as before
+  - Upgrading: run `generate --force` and `promote` for each entity. A client that read `type` `FAILURE` of these requests reads the status 404 or `errorCode` instead
+
 - **Deleting a file deletes its thumbnails in S3 too (simplix-file)**
   - `S3FileStorageService.delete` removed the object alone, so every thumbnail `getThumbnail` had stored under `simplix.file.thumbnail.s3-prefix` stayed in the bucket after its image was deleted
   - `delete` lists the size folders under the thumbnail prefix once, deletes the file's key in every folder in one `DeleteObjects` request without asking whether it exists, and deletes the file last. The key layout `<s3-prefix>/<width>x<height>/<stored path>` is unchanged, so thumbnails stored before the upgrade are found

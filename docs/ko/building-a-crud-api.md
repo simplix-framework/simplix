@@ -175,6 +175,17 @@ public class ApiPathConfig implements WebMvcConfigurer {
 }
 ```
 
+없는 레코드를 조회, 수정, 삭제하면 상태 코드 404로 응답합니다. 엔티티 yml의 `notFoundMessageKey`에 메시지 번들의 키를 지정하면 `Author not found` 대신 그 메시지로 응답합니다.
+
+```json
+{
+  "type" : "ERROR",
+  "message" : "Author not found",
+  "timestamp" : "<time with zone>",
+  "errorCode" : "GEN_NOT_FOUND"
+}
+```
+
 ### 권한
 
 엔드포인트마다 `@PreAuthorize("hasPermission('CATALOG', '<동작>')")` 검사가 적용됩니다. Spring Security는 `hasPermission`을 `PermissionEvaluator` 빈으로 판정하며, 이 빈은 애플리케이션이 제공합니다. 현재 사용자가 해당 그룹에서 그 동작을 수행할 수 있는지를 여기서 결정합니다. 이 빈이 없으면 모든 호출에 403으로 응답합니다. 예제는 [애플리케이션 보안 적용](./securing-an-application.md)에 있습니다.

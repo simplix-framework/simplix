@@ -123,7 +123,7 @@ fields:
 | `aggregates` | a list of `{ field, op }` computed under the list's search condition; needs `supportClasses.searchFigures` |
 | `figureScope` | `{ method, mayMatchNothing }`: the method that restricts the counts to what the caller may see |
 | `timeAxisField` | the time field counts per period are taken on |
-| `notFoundMessageKey` | the message key answered when a record does not exist; needs `supportClasses.messages` |
+| `notFoundMessageKey` | the message key of the 404 a record that does not exist is answered with; `<Entity> not found` when absent |
 | `sortOrderConfig` | `{ autoIncrement, field, scopeFields }`: generates a repository method that reads the highest order value |
 | `fields` | the settings of each field (below) |
 
