@@ -87,6 +87,10 @@ class KeyRestoreTest {
         twoKeys();
 
         assertRefused(() -> restore.restore(PURPOSE, "v1"), Reason.KEY_EXISTS);
+
+        store.deleteKey(PURPOSE, "v1");
+        store.createKey(PURPOSE, "v1", value(9), DataRule.CONVERT);
+        assertRefused(() -> restore.restore(PURPOSE, "v1"), Reason.KEY_EXISTS);
     }
 
     @Test
@@ -96,12 +100,61 @@ class KeyRestoreTest {
         KeyStore late = new FileKeyStore(directory(), RECOVERY, clock) {
             @Override
             public boolean createKey(String purpose, String version, byte[] value, DataRule rule) {
-                store.createKey(purpose, version, value, rule);
+                store.createKey(purpose, version, value(9), rule);
                 return super.createKey(purpose, version, value, rule);
             }
         };
 
         assertThat(refusal(() -> new KeyRestore(late, RULES).restore(PURPOSE, "v1"))).isEqualTo(Reason.KEY_EXISTS);
+    }
+
+    @Test
+    void aRestoreCutOffBeforeTheRecordCanBeRepeated() {
+        twoKeys();
+        store.deleteKey(PURPOSE, "v1");
+        KeyStore failingOnce = new FileKeyStore(directory(), RECOVERY, clock) {
+            private boolean failed;
+
+            @Override
+            public boolean replaceRecord(String purpose, VersionRecord record, String etag) {
+                if (!failed) {
+                    failed = true;
+                    throw new KeyStoreException("The store does not answer");
+                }
+                return super.replaceRecord(purpose, record, etag);
+            }
+        };
+        KeyRestore cutOff = new KeyRestore(failingOnce, RULES);
+        assertThatThrownBy(() -> cutOff.restore(PURPOSE, "v1")).isInstanceOf(KeyStoreException.class);
+        Instant madeAt = store.readKey(PURPOSE, "v1").orElseThrow().createdAt();
+        clock.advance(Duration.ofHours(1));
+
+        cutOff.restore(PURPOSE, "v1");
+
+        KeyStore.StoredRecord stored = store.readRecord(PURPOSE).orElseThrow();
+        assertThat(stored.parsed()).isEqualTo(SECOND);
+        assertThat(stored.writtenAt()).isEqualTo(START.plus(Duration.ofHours(1)));
+        assertThat(store.readKey(PURPOSE, "v1").orElseThrow().createdAt()).isEqualTo(madeAt);
+    }
+
+    @Test
+    void aLostAnswerOfTheKeyWriteIsNoRefusal() {
+        twoKeys();
+        store.deleteKey(PURPOSE, "v1");
+        clock.advance(Duration.ofHours(1));
+        KeyStore answerLost = new FileKeyStore(directory(), RECOVERY, clock) {
+            @Override
+            public boolean createKey(String purpose, String version, byte[] value, DataRule rule) {
+                super.createKey(purpose, version, value, rule);
+                return false;
+            }
+        };
+
+        new KeyRestore(answerLost, RULES).restore(PURPOSE, "v1");
+
+        assertThat(store.readKey(PURPOSE, "v1").orElseThrow().value()).isEqualTo(value(1));
+        assertThat(store.readRecord(PURPOSE).orElseThrow().writtenAt())
+                .isEqualTo(START.plus(Duration.ofHours(1)));
     }
 
     @Test
