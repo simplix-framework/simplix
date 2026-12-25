@@ -45,6 +45,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -116,6 +119,13 @@ class RotatingKeyConfigurationTest {
                 assertThat(context).hasSingleBean(loader.loadClass(RotatingKeyProvider.class.getName()));
             });
         }
+    }
+
+    /** Spring Cloud Stream binds a lone bean of these types to a message channel. */
+    @ParameterizedTest
+    @ValueSource(classes = {Supplier.class, Function.class, Consumer.class})
+    void noBeanIsAFunction(Class<?> type) {
+        rotating().run(context -> assertThat(context).hasNotFailed().doesNotHaveBean(type));
     }
 
     // --- start

@@ -28,7 +28,6 @@ import org.springframework.core.env.Environment;
 
 import java.util.List;
 import java.util.Map;
-import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
@@ -69,13 +68,13 @@ public class RotatingKeyConfiguration {
     @Bean
     public KeyBootstrap simplixKeyBootstrap(KeyStore simplixKeyStore, ObjectProvider<KeyUsage> usages,
                                             KeyEventPublisher events) {
-        return KeyBootstrap.create(settings, simplixKeyStore, registered(usages), events);
+        return KeyBootstrap.create(settings, simplixKeyStore, registered(usages), events::publish);
     }
 
     @Bean
     public KeyRing simplixKeyRing(KeyStore simplixKeyStore, KeyBootstrap simplixKeyBootstrap,
                                   KeyEventPublisher events) {
-        return KeyRing.create(settings, simplixKeyStore, simplixKeyBootstrap, events);
+        return KeyRing.create(settings, simplixKeyStore, simplixKeyBootstrap, events::publish);
     }
 
     @Bean
@@ -102,7 +101,7 @@ public class RotatingKeyConfiguration {
     @Bean
     public KeyMaintenance simplixKeyMaintenance(KeyStore simplixKeyStore, ObjectProvider<KeyUsage> usages,
                                                 KeyEventPublisher events) {
-        return KeyMaintenance.create(settings, simplixKeyStore, registered(usages), events);
+        return KeyMaintenance.create(settings, simplixKeyStore, registered(usages), events::publish);
     }
 
     @Bean
@@ -125,12 +124,11 @@ public class RotatingKeyConfiguration {
      */
     @Slf4j
     @RequiredArgsConstructor
-    public static class KeyEventPublisher implements Consumer<KeyEvent> {
+    public static class KeyEventPublisher {
 
         private final ApplicationEventPublisher events;
 
-        @Override
-        public void accept(KeyEvent event) {
+        public void publish(KeyEvent event) {
             log.warn("⚠ {}", event);
             events.publishEvent(event);
         }
