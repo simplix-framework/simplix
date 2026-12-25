@@ -1,0 +1,430 @@
+package dev.simplecore.simplix.encryption.rotating;
+
+import dev.simplecore.simplix.encryption.provider.VersionedKey;
+import dev.simplecore.simplix.encryption.rotating.KeyStore.StoredRecord;
+import lombok.extern.slf4j.Slf4j;
+
+import javax.crypto.SecretKey;
+import javax.crypto.spec.SecretKeySpec;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.Lock;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
+
+/**
+ * Keys of a server and the version it writes with, kept in memory and brought up to date by polling
+ * the version records of a {@link KeyStore}.
+ *
+ * <p>A purpose is in error when its last poll failed, when its last good poll began longer ago than
+ * the reference time, or when the key to write with is not held. It then gives out no key at all: a
+ * server that may have missed a rotation must not write with the version it knows.
+ *
+ * <p>Only {@link #poll()} asks the store, so a caller of the other methods never waits for it. The one
+ * exception is {@link #current} of a purpose that has no version record yet. The store has to limit
+ * the time its requests take.
+ */
+@Slf4j
+public final class KeyRing implements AutoCloseable {
+
+    private static final String THREAD_PREFIX = "simplix-key-";
+
+    private final KeyStore store;
+    private final KeyTimings timings;
+    private final Clock clock;
+    private final Map<String, Purpose> purposes = new LinkedHashMap<>();
+    private final ExecutorService readers;
+    private final Thread poller;
+    private final CountDownLatch closed = new CountDownLatch(1);
+
+    private volatile Consumer<String> bootstrap;
+    private volatile Consumer<KeyEvent> listener = event -> { };
+
+    /**
+     * Asks the store for nothing yet: every purpose is in error until the first {@link #poll()}.
+     *
+     * @param store    Store of the keys
+     * @param purposes Purposes to hold the keys of
+     * @param timings  Poll intervals and time limits
+     * @param clock    Decides on the switch and on the age of a poll
+     */
+    public KeyRing(KeyStore store, List<String> purposes, KeyTimings timings, Clock clock) {
+        this.store = store;
+        this.timings = timings;
+        this.clock = clock;
+        purposes.forEach(name -> this.purposes.put(name, new Purpose(name)));
+        AtomicInteger readerNumber = new AtomicInteger();
+        this.readers = Executors.newCachedThreadPool(
+                task -> daemon(task, "read-" + readerNumber.incrementAndGet()));
+        this.poller = daemon(this::pollUntilClosed, "poll");
+    }
+
+    /**
+     * Reads the version records of all purposes at the same time, and the keys that are new. A purpose
+     * that cannot be read is in error at once and leaves the others alone.
+     *
+     * @return the time to wait until the next call
+     */
+    public synchronized Duration poll() {
+        Instant start = clock.instant();
+        readAll();
+        boolean error = false;
+        for (Purpose purpose : purposes.values()) {
+            error |= reportError(purpose, start);
+        }
+        Duration interval = error ? timings.retry() : timings.poll();
+        Duration elapsed = Duration.between(start, clock.instant());
+        if (elapsed.isNegative()) {
+            // The clock was set back meanwhile, which must not put the next poll off
+            return interval;
+        }
+        return elapsed.compareTo(interval) < 0 ? interval.minus(elapsed) : Duration.ZERO;
+    }
+
+    /** Polls in a daemon thread from now on until {@link #close()}. Called once. */
+    public void start() {
+        poller.start();
+    }
+
+    /** Ends the polling, also a poll under way. */
+    @Override
+    public void close() {
+        closed.countDown();
+        poller.interrupt();
+        readers.shutdownNow();
+    }
+
+    /**
+     * The version to write with now and its key. While the purpose has no version record, the hook that
+     * makes the first key runs in this call, and what it throws is passed on.
+     *
+     * @throws KeyUnavailableException while the purpose is in error or has no version record
+     */
+    public VersionedKey current(String purpose) {
+        Purpose target = purpose(purpose);
+        // A hook that asks for the key it is to make gets the error below
+        if (bootstrap != null && target.state.withoutRecord() && !target.bootstrapping.isHeldByCurrentThread()) {
+            makeFirstKey(target);
+        }
+        State state = target.state;
+        Instant now = clock.instant();
+        requireAvailable(target, state, now);
+        String version = state.record().writeVersion(now);
+        return new VersionedKey(version, state.keys().get(version));
+    }
+
+    /**
+     * A key by its version. A version that may exist without being held, since it was restored, is
+     * asked for in the next poll.
+     *
+     * @throws IllegalArgumentException when the version is not held
+     * @throws KeyUnavailableException  while the purpose is in error or has no version record
+     */
+    public SecretKey key(String purpose, String version) {
+        Purpose target = purpose(purpose);
+        State state = availableState(target);
+        SecretKey key = state.keys().get(version);
+        if (key != null) {
+            return key;
+        }
+        if (!VersionRecord.VERSION.matcher(version).matches()) {
+            // Anything can stand in the place of a version, so the text is not repeated
+            throw new IllegalArgumentException("Not a key version, asked for purpose '" + purpose + "'");
+        }
+        if (VersionRecord.BY_NUMBER.compare(version, state.record().current()) <= 0) {
+            target.missing.add(version);
+        }
+        throw new IllegalArgumentException("No key " + version + " for purpose '" + purpose + "'");
+    }
+
+    /**
+     * Every key held, by version and ascending by number.
+     *
+     * @throws KeyUnavailableException while the purpose is in error or has no version record
+     */
+    public Map<String, SecretKey> retained(String purpose) {
+        return availableState(purpose(purpose)).keys();
+    }
+
+    /** @return the version record as last read, also while the purpose is in error */
+    public Optional<VersionRecord> record(String purpose) {
+        return Optional.ofNullable(purpose(purpose).state.record());
+    }
+
+    /** @return false while the purpose is in error or has no version record */
+    public boolean available(String purpose) {
+        return problem(purpose(purpose).state, clock.instant()) == null;
+    }
+
+    /**
+     * @param bootstrap Makes the first key and the version record of the purpose it is given. Called by
+     *                  {@link #current} as long as the store has shown no record of the purpose, by one
+     *                  thread at a time per purpose
+     */
+    void onMissingRecord(Consumer<String> bootstrap) {
+        this.bootstrap = bootstrap;
+    }
+
+    /** @param listener Called by {@link #poll()}, which waits for it */
+    void onEvent(Consumer<KeyEvent> listener) {
+        this.listener = listener;
+    }
+
+    private void pollUntilClosed() {
+        try {
+            Duration wait = Duration.ZERO;
+            while (!closed.await(wait.toNanos(), TimeUnit.NANOSECONDS)) {
+                wait = pollLogged();
+            }
+        } catch (InterruptedException e) {
+            // close() interrupts the wait
+        }
+    }
+
+    private Duration pollLogged() {
+        try {
+            return poll();
+        } catch (RuntimeException | Error e) {
+            // Without this thread every purpose would stay in error until a restart
+            if (closed.getCount() > 0) {
+                log.error("✖ A poll of the key store ended with an error", e);
+            }
+            return timings.retry();
+        }
+    }
+
+    private void readAll() {
+        List<Callable<Object>> reads = purposes.values().stream()
+                .map(purpose -> Executors.callable(() -> read(purpose)))
+                .toList();
+        try {
+            for (Future<Object> read : readers.invokeAll(reads)) {
+                read.get();
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new KeyStoreException("The poll of the key store was interrupted", e);
+        } catch (ExecutionException e) {
+            throw new KeyStoreException("The poll of the key store ended with an error", e.getCause());
+        }
+    }
+
+    /**
+     * Runs the hook and reads the purpose. The lock is another one than that of a read, so a poll of the
+     * purpose does not wait for the hook.
+     */
+    private void makeFirstKey(Purpose purpose) {
+        purpose.bootstrapping.lock();
+        try {
+            if (purpose.state.withoutRecord()) {
+                bootstrap.accept(purpose.name);
+                read(purpose);
+            }
+        } finally {
+            purpose.bootstrapping.unlock();
+        }
+    }
+
+    /** The reads of a purpose follow each other, so an older answer never replaces a newer one. */
+    private void read(Purpose purpose) {
+        purpose.reading.lock();
+        try {
+            purpose.state = nextState(purpose);
+        } finally {
+            purpose.reading.unlock();
+        }
+    }
+
+    private State nextState(Purpose purpose) {
+        State before = purpose.state;
+        // Taken before the request, since the answer may be as old as that
+        Instant start = clock.instant();
+        try {
+            Optional<StoredRecord> stored = store.readRecord(purpose.name);
+            if (stored.isPresent()) {
+                purpose.recordSeen = true;
+                return loaded(purpose, before, stored.get(), start);
+            }
+            if (purpose.recordSeen) {
+                throw new KeyStoreException("The version record of purpose '" + purpose.name + "' is gone");
+            }
+            return new State(start, null, null, Map.of(), null);
+        } catch (RuntimeException e) {
+            return before.failed(e);
+        }
+    }
+
+    private State loaded(Purpose purpose, State before, StoredRecord stored, Instant start) {
+        boolean written = !stored.equals(before.stored());
+        VersionRecord record = written ? stored.parsed() : before.record();
+        Map<String, SecretKey> keys = new TreeMap<>(VersionRecord.BY_NUMBER);
+        keys.putAll(before.keys());
+
+        Set<String> missing = Set.copyOf(purpose.missing);
+        Set<String> wanted = new TreeSet<>(missing);
+        // Asked for in every poll until it is there. key() cannot remember it, since it gives no answer
+        // once the purpose is in error for lack of this key
+        wanted.add(record.current());
+        if (written) {
+            List<String> listed = store.listVersions(purpose.name);
+            wanted.addAll(listed);
+            // A server that holds a key the store has lost goes on with it as long as the record names it
+            keys.keySet().removeIf(version -> !listed.contains(version)
+                    && !version.equals(record.current()) && !version.equals(record.previous()));
+        }
+        for (String version : wanted) {
+            if (!keys.containsKey(version)) {
+                store.readKey(purpose.name, version)
+                        .ifPresent(key -> keys.put(version, new SecretKeySpec(key.value(), "AES")));
+            }
+        }
+        purpose.missing.removeAll(missing);
+        return new State(start, stored, record, Collections.unmodifiableMap(keys), null);
+    }
+
+    /**
+     * Logs that a purpose is in error or no longer is, and reports it once when it has been so for long.
+     *
+     * @param round Start of the poll
+     * @return whether the purpose is in error
+     */
+    private boolean reportError(Purpose purpose, Instant round) {
+        State state = purpose.state;
+        String problem = state.withoutRecord() ? null : problem(state, clock.instant());
+        if (problem == null) {
+            if (purpose.errorSince != null) {
+                log.info("✔ The keys of purpose '{}' are available again", purpose.name);
+                purpose.errorSince = null;
+                purpose.errorReported = false;
+            }
+            return false;
+        }
+        if (purpose.errorSince == null) {
+            purpose.errorSince = round;
+            log.warn("⚠ The keys of purpose '{}' are unavailable: {}", purpose.name, problem, state.failure());
+        }
+        if (!purpose.errorReported && !round.isBefore(purpose.errorSince.plus(timings.unavailableNotice()))) {
+            purpose.errorReported = true;
+            send(new KeyEvent(KeyEvent.Type.STORE_UNAVAILABLE, purpose.name, null, null, problem, false));
+        }
+        return true;
+    }
+
+    private void send(KeyEvent event) {
+        try {
+            listener.accept(event);
+        } catch (RuntimeException e) {
+            log.error("✖ The listener failed for {}", event, e);
+        }
+    }
+
+    private Purpose purpose(String name) {
+        Purpose purpose = purposes.get(name);
+        if (purpose == null) {
+            throw new IllegalArgumentException("Unknown key purpose '" + name + "'");
+        }
+        return purpose;
+    }
+
+    private State availableState(Purpose purpose) {
+        State state = purpose.state;
+        requireAvailable(purpose, state, clock.instant());
+        return state;
+    }
+
+    private void requireAvailable(Purpose purpose, State state, Instant now) {
+        String problem = problem(state, now);
+        if (problem != null) {
+            throw new KeyUnavailableException(purpose.name, problem);
+        }
+    }
+
+    /** @return why no key is given out, without details of the store; null when nothing is wrong */
+    private String problem(State state, Instant now) {
+        if (state.failure() != null) {
+            return "the last poll of the key store failed";
+        }
+        if (state.pollStart() == null) {
+            return "the key store has not been polled yet";
+        }
+        if (state.record() == null) {
+            return "it has no version record yet";
+        }
+        if (now.isAfter(state.pollStart().plus(timings.reference()))) {
+            return "the last good poll of the key store is too long ago";
+        }
+        String version = state.record().writeVersion(now);
+        return state.keys().containsKey(version) ? null : "the key " + version + " is not in the key store";
+    }
+
+    private static Thread daemon(Runnable task, String name) {
+        Thread thread = new Thread(task, THREAD_PREFIX + name);
+        thread.setDaemon(true);
+        return thread;
+    }
+
+    /** What the ring knows of one purpose. */
+    private static final class Purpose {
+
+        private final String name;
+        private final Lock reading = new ReentrantLock();
+        private final ReentrantLock bootstrapping = new ReentrantLock();
+
+        /** Versions asked for in vain since the last good poll. */
+        private final Set<String> missing = ConcurrentHashMap.newKeySet();
+
+        /** Written under {@link #reading} only. */
+        private volatile State state = new State(null, null, null, Map.of(), null);
+
+        /** Whether the store has ever shown a record, a readable one or not; used under {@link #reading} only. */
+        private boolean recordSeen;
+
+        /** Start of the first poll that found the purpose in error; used by {@link KeyRing#poll()} only. */
+        private Instant errorSince;
+        private boolean errorReported;
+
+        private Purpose(String name) {
+            this.name = name;
+        }
+    }
+
+    /**
+     * Result of the polls so far, replaced as a whole.
+     *
+     * @param pollStart Start of the last good poll; null before the first
+     * @param stored    Version record of the last good poll as stored; null when there was none
+     * @param record    The same, parsed
+     * @param keys      Keys held, by version
+     * @param failure   Why the last poll failed; null when it was good
+     */
+    private record State(Instant pollStart, StoredRecord stored, VersionRecord record,
+                         Map<String, SecretKey> keys, RuntimeException failure) {
+
+        /** The store has been read and has never shown a version record. */
+        boolean withoutRecord() {
+            return pollStart != null && record == null && failure == null;
+        }
+
+        State failed(RuntimeException e) {
+            return new State(pollStart, stored, record, keys, e);
+        }
+    }
+}
