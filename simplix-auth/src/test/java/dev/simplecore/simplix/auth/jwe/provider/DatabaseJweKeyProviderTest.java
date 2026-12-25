@@ -12,6 +12,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 
 import java.lang.reflect.Field;
 import java.security.KeyPair;
@@ -31,7 +33,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
 
 @DisplayName("DatabaseJweKeyProvider")
-@ExtendWith(MockitoExtension.class)
+@ExtendWith({MockitoExtension.class, OutputCaptureExtension.class})
 class DatabaseJweKeyProviderTest {
 
     @Mock
@@ -105,13 +107,14 @@ class DatabaseJweKeyProviderTest {
 
         @Test
         @DisplayName("should handle empty key store")
-        void shouldHandleEmptyKeyStore() {
+        void shouldHandleEmptyKeyStore(CapturedOutput output) {
             when(keyStore.findAll()).thenReturn(Collections.emptyList());
 
             provider.initialize();
 
             assertThat(provider.isConfigured()).isFalse();
             assertThat(provider.getCurrentVersion()).isNull();
+            assertThat(output).doesNotContain("rotateKey()");
         }
 
         @Test
@@ -420,7 +423,7 @@ class DatabaseJweKeyProviderTest {
 
         @Test
         @DisplayName("should skip keys with decryption errors during initialization")
-        void shouldSkipKeysWithDecryptionErrors() {
+        void shouldSkipKeysWithDecryptionErrors(CapturedOutput output) {
             JweKeyData goodKey = createKeyData("v1", true);
             JweKeyData badKey = createKeyData("v2", false);
 
@@ -437,6 +440,25 @@ class DatabaseJweKeyProviderTest {
 
             assertThat(provider.isConfigured()).isTrue();
             assertThat(provider.getAvailableVersions()).containsExactly("v1");
+            assertThat(output).doesNotContain("rotateKey()");
+        }
+
+        @Test
+        @DisplayName("should say once what to do when none of the stored keys can be loaded")
+        void shouldNameTheWayOutWhenNoStoredKeyCanBeLoaded(CapturedOutput output) {
+            when(keyStore.findAll()).thenReturn(List.of(createKeyData("v1", false), createKeyData("v2", true)));
+            stubNoDecryption();
+
+            provider.initialize();
+
+            assertThat(provider.isConfigured()).isFalse();
+            assertThat(output.getAll().lines().filter(line -> line.contains("rotateKey()"))).singleElement()
+                    .satisfies(line -> assertThat(line).contains("ERROR")
+                            .contains("None of the 2 stored JWE keys can be loaded")
+                            .contains("JweKeyRotationService.rotateKey()")
+                            .contains("lost for good"));
+            // The storage does hold keys
+            assertThat(output).doesNotContain("no keys found in storage");
         }
 
         @Test
