@@ -184,6 +184,9 @@ public class JweKeyRotationService {
      * instead of throwing an exception. A key that the store refuses although it shows no rotation
      * of another server is an error and is thrown.</p>
      *
+     * <p>Call it outside a transaction, since the check after a refused save has to see what another
+     * server has written.</p>
+     *
      * @return The new key version identifier, or null if another server already rotated
      */
     public String rotateKey() {
@@ -410,6 +413,9 @@ public class JweKeyRotationService {
      *
      * <p>This method never throws exceptions - all errors are logged and handled gracefully
      * to prevent application startup failures in distributed environments.</p>
+     *
+     * <p>Call it outside a transaction, since the check after a refused save has to see what another
+     * server has written.</p>
      *
      * @return true if initial key was created, false if keys already exist or another server created it
      */
