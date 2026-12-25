@@ -8,8 +8,10 @@ package dev.simplecore.simplix.encryption.rotating;
  * @param purpose Purpose of the key
  * @param version Version of the key; null when the event is about no single one
  * @param job     Job that failed; null for the other types
- * @param reason  Why; null when the type says it all
- * @param forced  Whether it happened because the operator had declared a key missing
+ * @param reason  Why; null when the type says it all. {@code current} for a {@link Type#KEY_MISSING} of the
+ *                maintenance whose key is the one the servers write with: only their memory holds it then
+ * @param forced  True only in the events of a start about a key that the operator has declared missing in
+ *                {@code allow-missing}; the maintenance always sends false
  */
 public record KeyEvent(Type type, String purpose, String version, String job, String reason, boolean forced) {
 
@@ -18,7 +20,7 @@ public record KeyEvent(Type type, String purpose, String version, String job, St
         /** A purpose has been in error for the time after which this is reported. */
         STORE_UNAVAILABLE,
 
-        /** Data names a version that has no key in the store. */
+        /** The store has no key of a version that data names, or that is the current one. */
         KEY_MISSING,
 
         /**
@@ -27,7 +29,10 @@ public record KeyEvent(Type type, String purpose, String version, String job, St
          */
         KEY_REPLACED,
 
-        /** A rotation, conversion or deletion ended with an error or left data behind. */
+        /**
+         * A conversion or a deletion ended with an error or left data behind. A rotation that fails sends no
+         * event: {@link KeyRotation} throws.
+         */
         JOB_FAILED,
 
         /** A key was deleted because nothing uses it. */
