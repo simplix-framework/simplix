@@ -163,7 +163,7 @@ public class SimpliXAuthProperties {
             public static class KeyRetention {
                 /**
                  * Buffer period in seconds added to token lifetime for key expiration.
-                 * Key expiration = creation time + max token lifetime + buffer.
+                 * Key expiration = replacement by a new key + max token lifetime + buffer.
                  * Default: 86400 (1 day)
                  */
                 private int bufferSeconds = 86400;

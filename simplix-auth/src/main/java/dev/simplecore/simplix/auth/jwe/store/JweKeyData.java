@@ -61,10 +61,10 @@ public class JweKeyData {
     private Instant createdAt;
 
     /**
-     * Key expiration timestamp (optional).
-     * Can be used for cleanup of old keys that are no longer needed.
-     * Tokens encrypted with expired keys may still need decryption
-     * until they naturally expire.
+     * Key expiration timestamp, after which the key may be deleted.
+     * Null for the active key. For a replaced key the instant from which no token
+     * encrypted with it is valid any more: its replacement plus the longest token
+     * lifetime plus the buffer.
      */
     private Instant expiresAt;
 

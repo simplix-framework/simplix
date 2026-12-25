@@ -16,6 +16,7 @@ import java.lang.reflect.Field;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.List;
@@ -25,6 +26,7 @@ import java.util.concurrent.locks.ReentrantLock;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
 
 @DisplayName("DatabaseJweKeyProvider")
@@ -65,13 +67,21 @@ class DatabaseJweKeyProviderTest {
     }
 
     private void stubDecryption(String version) {
-        String publicKeyBase64 = Base64.getEncoder().encodeToString(
-                testKeyPair.getPublic().getEncoded());
-        String privateKeyBase64 = Base64.getEncoder().encodeToString(
-                testKeyPair.getPrivate().getEncoded());
+        when(encryptionService.decrypt("enc-pub-" + version)).thenReturn(encodedPublicKey());
+        when(encryptionService.decrypt("enc-priv-" + version)).thenReturn(encodedPrivateKey());
+    }
 
-        when(encryptionService.decrypt("enc-pub-" + version)).thenReturn(publicKeyBase64);
-        when(encryptionService.decrypt("enc-priv-" + version)).thenReturn(privateKeyBase64);
+    private void stubNoDecryption() {
+        reset(encryptionService);
+        when(encryptionService.decrypt(anyString())).thenThrow(new RuntimeException("Key unavailable"));
+    }
+
+    private String encodedPublicKey() {
+        return Base64.getEncoder().encodeToString(testKeyPair.getPublic().getEncoded());
+    }
+
+    private String encodedPrivateKey() {
+        return Base64.getEncoder().encodeToString(testKeyPair.getPrivate().getEncoded());
     }
 
     @Nested
@@ -128,6 +138,43 @@ class DatabaseJweKeyProviderTest {
             provider.initialize();
 
             assertThat(provider.getCurrentVersion()).isNotNull();
+            assertThat(provider.isConfigured()).isTrue();
+        }
+
+        @Test
+        @DisplayName("should fallback to the newest key that can be decrypted when no active key exists")
+        void shouldFallbackToTheNewestKey() {
+            Instant now = Instant.now();
+            List<JweKeyData> keys = new ArrayList<>();
+            for (int number : new int[]{0, 4, 2, 5, 3, 1}) {
+                JweKeyData key = createKeyData("v" + number, false);
+                key.setCreatedAt(now.plusSeconds(number));
+                keys.add(key);
+                if (number < 5) {
+                    stubDecryption("v" + number);
+                }
+            }
+            when(encryptionService.decrypt("enc-pub-v5")).thenThrow(new RuntimeException("Key unavailable"));
+            when(keyStore.findAll()).thenReturn(keys);
+
+            provider.initialize();
+
+            assertThat(provider.getCurrentVersion()).isEqualTo("v4");
+        }
+
+        @Test
+        @DisplayName("should fallback also when the store returns no creation times")
+        void shouldFallbackWithoutCreationTimes() {
+            JweKeyData key1 = createKeyData("v1", false);
+            JweKeyData key2 = createKeyData("v2", false);
+            key1.setCreatedAt(null);
+            key2.setCreatedAt(null);
+            when(keyStore.findAll()).thenReturn(List.of(key1, key2));
+            stubDecryption("v1");
+            stubDecryption("v2");
+
+            provider.initialize();
+
             assertThat(provider.isConfigured()).isTrue();
         }
     }
@@ -228,6 +275,115 @@ class DatabaseJweKeyProviderTest {
 
             assertThat(provider.isConfigured()).isTrue();
             assertThat(provider.getCurrentVersion()).isEqualTo("v1");
+        }
+
+        @Test
+        @DisplayName("should keep the held keys while none can be decrypted and load them at the next refresh")
+        void refreshKeepsTheHeldKeysWhenNoneCanBeDecrypted() {
+            when(keyStore.findAll()).thenReturn(List.of(createKeyData("v1", false), createKeyData("v2", true)));
+            stubDecryption("v1");
+            stubDecryption("v2");
+            provider.initialize();
+            KeyPair held = provider.getKeyPair("v1");
+
+            // Another server has rotated to v3 meanwhile
+            when(keyStore.findAll()).thenReturn(List.of(
+                    createKeyData("v1", false), createKeyData("v2", false), createKeyData("v3", true)));
+            stubNoDecryption();
+
+            provider.refresh();
+
+            assertThat(provider.getAvailableVersions()).containsExactlyInAnyOrder("v1", "v2");
+            assertThat(provider.getKeyPair("v1")).isSameAs(held);
+            assertThat(provider.getCurrentVersion()).isEqualTo("v2");
+
+            reset(encryptionService);
+            stubDecryption("v1");
+            stubDecryption("v2");
+            stubDecryption("v3");
+
+            provider.refresh();
+
+            assertThat(provider.getAvailableVersions()).containsExactlyInAnyOrder("v1", "v2", "v3");
+            assertThat(provider.getCurrentVersion()).isEqualTo("v3");
+        }
+
+        @Test
+        @DisplayName("should drop a key that is no longer stored, whether the others can be decrypted or not")
+        void refreshDropsAKeyThatIsNoLongerStored() {
+            when(keyStore.findAll()).thenReturn(List.of(
+                    createKeyData("v1", false), createKeyData("v2", false), createKeyData("v3", true)));
+            stubDecryption("v1");
+            stubDecryption("v2");
+            stubDecryption("v3");
+            provider.initialize();
+
+            when(keyStore.findAll()).thenReturn(List.of(createKeyData("v2", false), createKeyData("v3", true)));
+            provider.refresh();
+            assertThat(provider.getAvailableVersions()).containsExactlyInAnyOrder("v2", "v3");
+
+            when(keyStore.findAll()).thenReturn(List.of(createKeyData("v3", true)));
+            stubNoDecryption();
+            provider.refresh();
+            assertThat(provider.getAvailableVersions()).containsExactly("v3");
+            assertThatThrownBy(() -> provider.getKeyPair("v2")).isInstanceOf(JweKeyException.class);
+        }
+
+        @Test
+        @DisplayName("should stay with the current key while no stored key is active")
+        void refreshStaysWithTheCurrentKeyWhileNoneIsActive() {
+            when(keyStore.findAll()).thenReturn(List.of(createKeyData("v2", true)));
+            stubDecryption("v2");
+            provider.initialize();
+
+            JweKeyData newer = createKeyData("v1", false);
+            newer.setCreatedAt(Instant.now().plusSeconds(60));
+            when(keyStore.findAll()).thenReturn(List.of(newer, createKeyData("v2", false)));
+            stubDecryption("v1");
+            provider.refresh();
+
+            assertThat(provider.getCurrentVersion()).isEqualTo("v2");
+        }
+
+        @Test
+        @DisplayName("should keep a key that was loaded on demand after the store was read")
+        void refreshKeepsAKeyLoadedOnDemandMeanwhile() {
+            when(keyStore.findAll()).thenReturn(List.of(createKeyData("v1", true)));
+            stubDecryption("v1");
+            provider.initialize();
+
+            // v2 is stored after findAll, and a token encrypted with it arrives while v1 is decrypted
+            when(keyStore.findByVersion("v2")).thenReturn(Optional.of(createKeyData("v2", true)));
+            stubDecryption("v2");
+            when(encryptionService.decrypt("enc-pub-v1")).thenAnswer(invocation -> {
+                provider.getKeyPair("v2");
+                return encodedPublicKey();
+            });
+            provider.refresh();
+
+            assertThat(provider.getAvailableVersions()).containsExactlyInAnyOrder("v1", "v2");
+            assertThat(provider.getCurrentVersion()).isEqualTo("v1");
+        }
+
+        @Test
+        @DisplayName("should not be undone by a key that is loaded on demand meanwhile")
+        void aKeyLoadedOnDemandDoesNotUndoARefresh() {
+            when(keyStore.findAll()).thenReturn(List.of(createKeyData("v1", true)));
+            stubDecryption("v1");
+            provider.initialize();
+
+            when(keyStore.findAll()).thenReturn(List.of(createKeyData("v1", false), createKeyData("v2", true)));
+            stubDecryption("v2");
+            when(keyStore.findByVersion("v0")).thenReturn(Optional.of(createKeyData("v0", false)));
+            when(encryptionService.decrypt("enc-pub-v0")).thenAnswer(invocation -> {
+                provider.refresh();
+                return encodedPublicKey();
+            });
+            when(encryptionService.decrypt("enc-priv-v0")).thenReturn(encodedPrivateKey());
+            provider.getKeyPair("v0");
+
+            assertThat(provider.getAvailableVersions()).containsExactlyInAnyOrder("v0", "v1", "v2");
+            assertThat(provider.getCurrentVersion()).isEqualTo("v2");
         }
     }
 

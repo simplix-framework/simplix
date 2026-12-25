@@ -65,6 +65,7 @@ public class SimpliXJweTokenProvider {
     private final TokenBlacklistService blacklistService;
     private final JweKeyProvider jweKeyProvider;
     private final ObjectProvider<TokenAuditEventPublisher> auditPublisherProvider;
+    /** The static key of the properties. Null when the keys come from the provider alone. */
     private RSAEncrypter encrypter;
     private RSADecrypter decrypter;
 
@@ -198,9 +199,6 @@ public class SimpliXJweTokenProvider {
     public void init() throws JOSEException, ParseException {
         // Check if JweKeyProvider is available and configured (key-rolling mode)
         if (jweKeyProvider != null && jweKeyProvider.isConfigured()) {
-            KeyPair keyPair = jweKeyProvider.getCurrentKeyPair();
-            this.encrypter = new RSAEncrypter((RSAPublicKey) keyPair.getPublic());
-            this.decrypter = new RSADecrypter((RSAPrivateKey) keyPair.getPrivate());
             log.info("JweTokenProvider initialized with {} (version: {})",
                 jweKeyProvider.getName(), jweKeyProvider.getCurrentVersion());
             return;
@@ -267,14 +265,15 @@ public class SimpliXJweTokenProvider {
     }
 
     private String createToken(String subject, Date expirationTime, String clientIp, String userAgent, String tokenType) throws JOSEException {
-        // Ensure encrypter is available (may be initialized lazily in key-rolling mode)
-        if (encrypter == null && jweKeyProvider != null && jweKeyProvider.isConfigured()) {
-            KeyPair keyPair = jweKeyProvider.getCurrentKeyPair();
-            this.encrypter = new RSAEncrypter((RSAPublicKey) keyPair.getPublic());
-            this.decrypter = new RSADecrypter((RSAPrivateKey) keyPair.getPrivate());
+        String kid = null;
+        RSAEncrypter tokenEncrypter = encrypter;
+        if (jweKeyProvider != null && jweKeyProvider.isConfigured()) {
+            // The current version can change at any time, so the key is taken by the version read here
+            kid = jweKeyProvider.getCurrentVersion();
+            tokenEncrypter = new RSAEncrypter((RSAPublicKey) jweKeyProvider.getKeyPair(kid).getPublic());
         }
 
-        if (encrypter == null) {
+        if (tokenEncrypter == null) {
             throw new IllegalStateException("JWE encrypter not initialized. Check key configuration.");
         }
 
@@ -289,8 +288,6 @@ public class SimpliXJweTokenProvider {
             .build();
 
         // Build header with kid (Key ID) for multi-key support
-        String kid = jweKeyProvider != null ? jweKeyProvider.getCurrentVersion() : null;
-
         JWEHeader.Builder headerBuilder = new JWEHeader.Builder(
             JWEAlgorithm.parse(properties.getJwe().getAlgorithm()),
             EncryptionMethod.parse(properties.getJwe().getEncryptionMethod()));
@@ -302,7 +299,7 @@ public class SimpliXJweTokenProvider {
         JWEHeader header = headerBuilder.build();
 
         EncryptedJWT jwt = new EncryptedJWT(header, claims);
-        jwt.encrypt(encrypter);
+        jwt.encrypt(tokenEncrypter);
 
         return jwt.serialize();
     }
@@ -423,8 +420,11 @@ public class SimpliXJweTokenProvider {
             KeyPair keyPair = jweKeyProvider.getKeyPair(kid);
             tokenDecrypter = new RSADecrypter((RSAPrivateKey) keyPair.getPrivate());
         } else {
-            // Fall back to default decrypter (legacy tokens without kid)
+            // Fall back to the static key (legacy tokens without kid)
             if (decrypter == null) {
+                if (jweKeyProvider != null && jweKeyProvider.isConfigured()) {
+                    throw new JOSEException("Token has no key ID");
+                }
                 throw new IllegalStateException("JWE decrypter not initialized. Check key configuration.");
             }
             tokenDecrypter = this.decrypter;
