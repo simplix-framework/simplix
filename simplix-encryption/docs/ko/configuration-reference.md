@@ -38,7 +38,7 @@
 | `rotating.allow-missing` | 없음 | 유실된 키 없이 시작할 때 지정하는 키. `<purpose>:v<number>` 형식이며 여러 개는 쉼표로 구분합니다 |
 | `rotating.poll-interval` | `30s` | 키 저장소를 조회하는 주기 |
 | `rotating.retry-interval` | `10s` | 사용할 수 있는 키가 없는 동안 다시 조회하는 주기 |
-| `rotating.poll-timeout` | `3s` | 버킷에 보내는 요청의 최대 시간. 재시도하는 시간을 포함합니다. 응답이 없는 읽기 요청은 이 시간의 3분의 1이 지나면 다시 보냅니다 |
+| `rotating.poll-timeout` | `3s` | 버킷에 보내는 요청의 최대 시간. 재시도하는 시간을 포함합니다. 응답이 없는 읽기 요청은 이 시간의 3분의 1이 지나면 다시 보내므로, 버킷에서 가장 오래 걸리는 읽기 시간의 3배 이상으로 지정하세요. 나머지가 기본값일 때 `5s`보다 길게 지정하려면 `reference-time`과 `switch-delay`도 늘려야 합니다. [시간 속성 사이의 규칙](#시간-속성-사이의-규칙)에서 설명합니다 |
 | `rotating.reference-time` | `35s` | 마지막으로 성공한 조회 이후 인스턴스가 보유한 키를 사용하는 시간 |
 | `rotating.clock-margin` | `25s` | 두 인스턴스 사이에 허용하는 시계 차이. 버전 기록을 저장하는 요청이 지연되면 최대 `poll-timeout`만큼 줄어듭니다 |
 | `rotating.switch-delay` | `60s` | 새 키를 게시한 뒤 처음 사용할 때까지의 시간 |

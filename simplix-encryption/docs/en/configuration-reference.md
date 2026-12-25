@@ -38,7 +38,7 @@ These properties are read with `provider: rotating` only. A wrong value stops th
 | `rotating.allow-missing` | none | lost keys to start without, as `<purpose>:v<number>`, several separated by commas |
 | `rotating.poll-interval` | `30s` | the time from one poll of the key store to the next |
 | `rotating.retry-interval` | `10s` | the time to the next poll while a key is unavailable |
-| `rotating.poll-timeout` | `3s` | the longest a request to the bucket may take, repetitions included; a read without an answer is repeated after a third of it |
+| `rotating.poll-timeout` | `3s` | the longest a request to the bucket may take, repetitions included. A read without an answer is repeated after a third of it, so it has to be at least three times the slowest read of the bucket. Above `5s`, with the other defaults, `reference-time` and `switch-delay` have to be higher too: see [Rules between the times](#rules-between-the-times) |
 | `rotating.reference-time` | `35s` | how long an instance uses its keys after the last good poll |
 | `rotating.clock-margin` | `25s` | how far the clocks of two instances may be apart. A slow write of the version record takes up to the `poll-timeout` of it |
 | `rotating.switch-delay` | `60s` | the time from the publication of a new key to its first use |

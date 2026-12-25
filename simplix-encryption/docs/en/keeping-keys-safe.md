@@ -84,9 +84,9 @@ Reading and writing an encrypted column then fails with a `KeyUnavailableExcepti
 
 An instance that has already read the current key goes on with it after the store has lost it, and no request fails. This key is then in the memory of the running instances only, and a restarted instance does not get it back. The next maintenance run reports the loss as `KEY_MISSING` with the reason `current`, and changes nothing.
 
-1. Rotate the purpose at once ([Rotating keys](./rotating-keys.md)). New values use a key that is in the store.
-2. Restart no instance until a maintenance run has moved the data. Its report then has the state `ENDED`, no `error` and an empty `remaining`. A run before the switch says nothing yet: its `remaining` is empty too, but its state is `NOT_STARTED`.
-3. Restore the lost key while the store still has its value. For a purpose with the rule `keep` do this before any restart, since its rows never move and go on needing the key.
+1. Rotate the purpose once now ([Rotating keys](./rotating-keys.md)), so that new values use a key that is in the store. Name the lost version as the expected one, such as `next("encryption", "v1")`: it refuses a second rotation by itself.
+2. Restart no instance and do not rotate again until a maintenance run has moved the data. An instance keeps the current and the previous key only, so a second rotation would drop the lost one. The report of the run then has the state `ENDED`, no `error` and an empty `remaining`. A run before the switch says nothing yet: its `remaining` is empty too, but its state is `NOT_STARTED`.
+3. Restore the lost key while the store still has its value. For a purpose with the rule `keep` do this before any restart and before another rotation, since its rows never move and go on needing the key.
 
 Answer a request that fails for lack of a key with 503, so that a client repeats it later. The error code of the exception stands for 503, but Hibernate and Spring Data wrap an exception a converter throws, and the exception handler of the starter then answers 500. This handler finds it inside the wrapping exception.
 
@@ -131,7 +131,7 @@ In an application with [simplix-auth](../../../simplix-auth/docs/en/issuing-and-
 With the rotating provider the jobs do most of this:
 
 1. Rotate at once, as [Rotating keys](./rotating-keys.md) shows. All instances write with the new key after `switch-delay`, 60 seconds by default. When the rotation fails, call `next` again: while it still names the leaked version as the current one, that key is in use, also after the reason `CHANGED_BY_ANOTHER`.
-2. The next maintenance run moves the data. Watch its report until `remaining` is empty.
+2. The next maintenance run moves the data. Watch the reports until a run ends with the `state` `ENDED`, no `error` and an empty `remaining`.
 3. The leaked key is deleted by the first run after `deletion-delay`, 24 hours after the switch by default. Its value stays restorable for the time of `recovery`, or for as long as the bucket keeps noncurrent versions.
 4. What stays readable with the leaked key: the data of a purpose with the rule `keep`, whose rows never move, and every backup of the database made before the conversion.
 5. When the credentials of the bucket have leaked, replace them, and rotate every purpose. Whoever had them could read all keys.
