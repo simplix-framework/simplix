@@ -29,6 +29,7 @@ record KeySettings(Map<String, DataRule> rules, Map<String, Set<String>> allowMi
     static final String ALLOW_MISSING = PREFIX + "allow-missing";
 
     private static final Pattern PURPOSE = Pattern.compile("[a-z0-9]+(-[a-z0-9]+)*");
+    private static final Duration SHORTEST_INTERVAL = Duration.ofMillis(100);
     private static final String WITHOUT_A_UNIT = ". A number without a unit is read as milliseconds";
 
     /** @throws IllegalArgumentException when a setting is missing or wrong, also one the caller does not need */
@@ -85,8 +86,8 @@ record KeySettings(Map<String, DataRule> rules, Map<String, Set<String>> allowMi
      * delete a key that another server still writes with.
      */
     private static void requireTimes(Rotating settings) {
-        requireAboveZero("poll-interval", settings.getPollInterval());
-        requireAboveZero("retry-interval", settings.getRetryInterval());
+        requireInterval("poll-interval", settings.getPollInterval());
+        requireInterval("retry-interval", settings.getRetryInterval());
         requireAboveZero("poll-timeout", settings.getPollTimeout());
         requireAboveZero("reference-time", settings.getReferenceTime());
         requireAboveZero("switch-delay", settings.getSwitchDelay());
@@ -95,6 +96,13 @@ record KeySettings(Map<String, DataRule> rules, Map<String, Set<String>> allowMi
         requireSwitchDelay("rotation-age", settings.getRotationAge(), settings.getSwitchDelay());
         requireSwitchDelay("deletion-delay", settings.getDeletionDelay(), settings.getSwitchDelay());
         requireSwitchDelay("recovery", settings.getRecovery(), settings.getSwitchDelay());
+    }
+
+    /** An interval of 30ms, meant as 30 seconds, would ask the store without a pause. */
+    private static void requireInterval(String property, Duration value) {
+        if (value.compareTo(SHORTEST_INTERVAL) < 0) {
+            throw refused(property, value, "cannot be below " + KeyTimings.text(SHORTEST_INTERVAL));
+        }
     }
 
     private static void requireAboveZero(String property, Duration value) {

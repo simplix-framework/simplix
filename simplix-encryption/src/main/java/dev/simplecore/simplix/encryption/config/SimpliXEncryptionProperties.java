@@ -192,7 +192,8 @@ public class SimpliXEncryptionProperties {
         private List<String> allowMissing = new ArrayList<>();
 
         /**
-         * Where the keys are kept: file or s3. Required.
+         * Where the keys are kept: file or s3. Required. One bucket or directory per database, never shared
+         * between environments.
          */
         private Store store;
 
@@ -234,7 +235,8 @@ public class SimpliXEncryptionProperties {
         private Duration switchDelay = Duration.ofSeconds(60);
 
         /**
-         * How far the clocks of two servers may be apart
+         * How far the clocks of two servers may be apart. A slow write of the version record takes up to the
+         * poll-timeout of it.
          */
         private Duration clockMargin = Duration.ofSeconds(25);
 

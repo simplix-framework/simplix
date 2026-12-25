@@ -327,7 +327,18 @@ class RotatingKeyConfigurationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"poll-interval", "retry-interval", "poll-timeout", "reference-time", "switch-delay"})
+    @ValueSource(strings = {"poll-interval", "retry-interval"})
+    void anIntervalBelow100MillisecondsStopsTheStart(String name) {
+        for (String value : List.of("30", "99ms", "0", "-24")) {
+            String text = value.equals("0") ? "0s" : value.replace("ms", "") + "ms";
+            assertRefused(name + "=" + value, ROTATING + name + " is " + text, "below 100ms", WITHOUT_A_UNIT);
+        }
+        rotating().withPropertyValues(ROTATING + name + "=100ms")
+                .run(context -> assertThat(context).hasNotFailed());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"poll-timeout", "reference-time", "switch-delay"})
     void aTimeThatIsNotAboveZeroStopsTheStart(String name) {
         assertRefused(name + "=0", ROTATING + name + " is 0s", "above zero", WITHOUT_A_UNIT);
         assertRefused(name + "=-24", ROTATING + name + " is -24ms", "above zero", WITHOUT_A_UNIT);
