@@ -146,7 +146,7 @@
     {
       "name": "simplix.encryption.rotating.store",
       "type": "dev.simplecore.simplix.encryption.config.SimpliXEncryptionProperties$Rotating$Store",
-      "description": "Where the keys are kept: file or s3. Required",
+      "description": "Where the keys are kept: file or s3. Required. One bucket or directory per database, never shared between environments",
       "sourceType": "dev.simplecore.simplix.encryption.config.SimpliXEncryptionProperties$Rotating"
     },
     {
@@ -238,7 +238,7 @@
     {
       "name": "simplix.encryption.rotating.clock-margin",
       "type": "java.time.Duration",
-      "description": "How far the clocks of two servers may be apart",
+      "description": "How far the clocks of two servers may be apart. A slow write of the version record takes up to the poll-timeout of it",
       "sourceType": "dev.simplecore.simplix.encryption.config.SimpliXEncryptionProperties$Rotating",
       "defaultValue": "25s"
     },
