@@ -2,14 +2,21 @@ package dev.simplecore.simplix.encryption.rotating;
 
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import software.amazon.awssdk.auth.credentials.AnonymousCredentialsProvider;
 import software.amazon.awssdk.awscore.AwsRequest;
 import software.amazon.awssdk.awscore.exception.AwsErrorDetails;
 import software.amazon.awssdk.core.ResponseBytes;
 import software.amazon.awssdk.core.exception.ApiCallTimeoutException;
 import software.amazon.awssdk.core.sync.RequestBody;
+import software.amazon.awssdk.http.AbortableInputStream;
+import software.amazon.awssdk.http.ExecutableHttpRequest;
+import software.amazon.awssdk.http.HttpExecuteRequest;
+import software.amazon.awssdk.http.HttpExecuteResponse;
+import software.amazon.awssdk.http.SdkHttpClient;
+import software.amazon.awssdk.http.SdkHttpFullResponse;
+import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.BucketVersioningStatus;
-import software.amazon.awssdk.services.s3.model.ChecksumAlgorithm;
 import software.amazon.awssdk.services.s3.model.ChecksumMode;
 import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
 import software.amazon.awssdk.services.s3.model.GetBucketEncryptionRequest;
@@ -33,6 +40,7 @@ import software.amazon.awssdk.services.s3.model.ServerSideEncryption;
 import software.amazon.awssdk.services.s3.paginators.ListObjectVersionsIterable;
 import software.amazon.awssdk.services.s3.paginators.ListObjectsV2Iterable;
 
+import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -119,15 +127,16 @@ class S3KeyStoreTest {
     }
 
     @Test
-    void everyWriteCarriesAChecksum() {
+    void everyWriteGivesTheChecksumOfItsContent() {
         store.createRecord("encryption", VersionRecord.first());
-        store.replaceRecord("encryption", VersionRecord.first(), "\"etag\"");
+        store.replaceRecord("encryption", new VersionRecord("v1", "v2", null), "\"etag\"");
         store.createKey("encryption", "v1", new byte[32], DataRule.CONVERT);
 
         ArgumentCaptor<PutObjectRequest> requests = ArgumentCaptor.forClass(PutObjectRequest.class);
         verify(client, times(3)).putObject(requests.capture(), any(RequestBody.class));
-        assertThat(requests.getAllValues()).extracting(PutObjectRequest::checksumAlgorithm)
-                .containsOnly(ChecksumAlgorithm.CRC32);
+        // Of {"current":"v1"}, {"previous":"v1","current":"v2"} and 32 zero bytes, computed with zlib
+        assertThat(requests.getAllValues()).extracting(PutObjectRequest::checksumCRC32)
+                .containsExactly("X1GM9g==", "8SJ4MQ==", "GQpVrQ==");
     }
 
     @Test
@@ -152,6 +161,24 @@ class S3KeyStoreTest {
                 .containsExactly(null, null, "old key", "old record");
         assertThat(reads.getAllValues()).extracting(GetObjectRequest::checksumMode)
                 .containsOnly(ChecksumMode.ENABLED);
+    }
+
+    @Test
+    void contentThatDoesNotMatchItsChecksumIsAnError() {
+        String checksum = "X1GM9g==";
+        S3KeyStore intact = new S3KeyStore(answering("{\"current\":\"v1\"}", checksum), "bucket", TIMEOUT);
+        assertThat(intact.readRecord("encryption")).isPresent();
+        assertThat(intact.readKey("encryption", "v1")).isPresent();
+        assertThat(intact.retainedValues("encryption", "v1")).hasSize(1);
+
+        S3KeyStore altered = new S3KeyStore(answering("{\"current\":\"v0\"}", checksum), "bucket", TIMEOUT);
+        List<Runnable> reads = List.of(
+                () -> altered.readRecord("encryption"),
+                () -> altered.readKey("encryption", "v1"),
+                () -> altered.retainedValues("encryption", "v1"));
+        reads.forEach(read -> assertThatThrownBy(read::run)
+                .isInstanceOf(KeyStoreException.class)
+                .hasMessageContaining("different checksum"));
     }
 
     @Test
@@ -297,6 +324,41 @@ class S3KeyStoreTest {
                 .isInstanceOf(KeyStoreException.class)
                 .hasMessageContaining("bucket")
                 .hasCause(failure));
+    }
+
+    /** A client that gets this content with this checksum for every object, and one noncurrent version of v1. */
+    private static S3Client answering(String content, String checksum) {
+        String versions = "<ListVersionsResult><IsTruncated>false</IsTruncated><Version>"
+                + "<Key>keys/encryption/v1</Key><VersionId>old</VersionId><IsLatest>false</IsLatest>"
+                + "</Version></ListVersionsResult>";
+        SdkHttpClient http = new SdkHttpClient() {
+            @Override
+            public ExecutableHttpRequest prepareRequest(HttpExecuteRequest request) {
+                boolean listing = request.httpRequest().rawQueryParameters().containsKey("versions");
+                SdkHttpFullResponse.Builder response = SdkHttpFullResponse.builder().statusCode(200);
+                if (!listing) {
+                    response.putHeader("x-amz-checksum-crc32", checksum);
+                }
+                byte[] body = (listing ? versions : content).getBytes(StandardCharsets.UTF_8);
+                return new ExecutableHttpRequest() {
+                    @Override
+                    public HttpExecuteResponse call() {
+                        return HttpExecuteResponse.builder().response(response.build())
+                                .responseBody(AbortableInputStream.create(new ByteArrayInputStream(body))).build();
+                    }
+
+                    @Override
+                    public void abort() {
+                    }
+                };
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        return S3Client.builder().httpClient(http).region(Region.US_EAST_1)
+                .credentialsProvider(AnonymousCredentialsProvider.create()).build();
     }
 
     private static void assertTimeout(AwsRequest request) {
