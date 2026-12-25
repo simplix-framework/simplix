@@ -7,9 +7,12 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -21,9 +24,11 @@ import java.util.stream.Collectors;
  * current version, where the rule of the purpose asks for it, and the keys that no row uses any more are
  * deleted.
  *
- * <p>The application calls it from its jobs and holds a lock, so that one run at a time works on a
- * purpose. Rotations may start at any moment meanwhile: the version record is read again before every
+ * <p>The jobs of the application call it, each under a lock of its own: two runs may work on one purpose at
+ * once, and rotations may start at any moment. The version record is therefore read again before every
  * batch and before every deletion. No state is kept from one run to the next.
+ *
+ * <p>No message of an exception is logged: that of a database can quote a whole row.
  */
 @Slf4j
 public final class KeyMaintenance {
@@ -96,7 +101,7 @@ public final class KeyMaintenance {
     }
 
     /**
-     * Converts the data of a purpose and then deletes its unused keys. The caller holds the lock.
+     * Converts the data of a purpose and then deletes its unused keys.
      *
      * @param purpose Purpose to work on
      * @param stop    Asked before every batch of the conversion; true ends the run there
@@ -126,6 +131,28 @@ public final class KeyMaintenance {
         return rows;
     }
 
+    private void send(KeyEvent event) {
+        try {
+            events.accept(event);
+        } catch (RuntimeException e) {
+            log.error("✖ The listener failed for {}: {}", event, traceWithoutMessages(e));
+        }
+    }
+
+    /** The class names of an exception and its causes with their stack frames. */
+    private static String traceWithoutMessages(Throwable error) {
+        StringBuilder trace = new StringBuilder();
+        // A chain of causes may lead back to one of its own
+        Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (Throwable cause = error; cause != null && seen.add(cause); cause = cause.getCause()) {
+            trace.append(cause == error ? "" : "\nCaused by: ").append(cause.getClass().getName());
+            for (StackTraceElement frame : cause.getStackTrace()) {
+                trace.append("\n\tat ").append(frame);
+            }
+        }
+        return trace.toString();
+    }
+
     private static boolean below(String version, String current) {
         return VersionRecord.BY_NUMBER.compare(version, current) < 0;
     }
@@ -142,6 +169,8 @@ public final class KeyMaintenance {
         private int converted;
         /** What an exception is reported as a failure of. */
         private String job;
+        /** The version whose key is being deleted, which an exception is then about; null otherwise. */
+        private String deleting;
 
         Run(String purpose, DataRule rule) {
             this.purpose = purpose;
@@ -155,7 +184,8 @@ public final class KeyMaintenance {
             try {
                 state = maintain(stop);
             } catch (RuntimeException e) {
-                log.error("✖ The {} of the keys of purpose '{}' ended with an error", job, purpose, e);
+                log.error("✖ The {} of the keys of purpose '{}' ended with an error: {}", job, purpose,
+                        traceWithoutMessages(e));
                 // The message stays out of the report: that of a database can quote a stored value
                 error = e.getClass().getSimpleName();
             }
@@ -170,7 +200,7 @@ public final class KeyMaintenance {
                         .collect(Collectors.joining(",")));
             }
             if (error != null) {
-                jobFailed(null, job, error);
+                jobFailed(deleting, job, error);
             }
             return new Report(purpose, state, toVersion, Collections.unmodifiableMap(remaining), converted,
                     failures, error, List.copyOf(deleted));
@@ -183,7 +213,11 @@ public final class KeyMaintenance {
             if (record.switchAt() != null && clock.instant().isBefore(record.switchAt())) {
                 return State.NOT_STARTED;
             }
-            reportMissing();
+            // Data moved to a lost key would be unreadable, and the older keys are the last ones there are
+            if (!reportMissing().contains(toVersion)) {
+                throw new KeyStoreException("The key " + toVersion + " of purpose '" + purpose
+                        + "' is not in the key store");
+            }
             boolean complete = rule != DataRule.CONVERT || convert(stop);
             countRemaining();
             if (!complete) {
@@ -199,12 +233,15 @@ public final class KeyMaintenance {
                     .orElseThrow(() -> new KeyStoreException("Purpose '" + purpose + "' has no version record"));
         }
 
-        private void reportMissing() {
+        /** @return the versions the store has keys of */
+        private List<String> reportMissing() {
             Map<String, Long> rows = count(usagesOf(purpose));
             // Listed after the count: a version that rows name has its key by then
-            rows.keySet().removeAll(store.listVersions(purpose));
-            rows.keySet().forEach(version -> events.accept(
+            List<String> versions = store.listVersions(purpose);
+            rows.keySet().removeAll(versions);
+            rows.keySet().forEach(version -> send(
                     new KeyEvent(KeyEvent.Type.KEY_MISSING, purpose, version, null, null, false)));
+            return versions;
         }
 
         /** @return false when the run has to stop before all rows were looked at */
@@ -250,7 +287,13 @@ public final class KeyMaintenance {
                 if (!below(version, toVersion) || remaining.containsKey(version)) {
                     continue;
                 }
-                if (store.readRuleTag(purpose, version).filter(rule.tag()::equals).isEmpty()) {
+                deleting = version;
+                Optional<String> tag = store.readRuleTag(purpose, version);
+                // Another run may have deleted the key since it was listed
+                if (tag.isEmpty() && store.readKey(purpose, version).isEmpty()) {
+                    continue;
+                }
+                if (tag.filter(rule.tag()::equals).isEmpty()) {
                     jobFailed(version, DELETION, "data-rule");
                     continue;
                 }
@@ -267,9 +310,10 @@ public final class KeyMaintenance {
                 if (unused(version)) {
                     store.deleteKey(purpose, version);
                     deleted.add(version);
-                    events.accept(new KeyEvent(KeyEvent.Type.KEY_DELETED, purpose, version, null, null, false));
+                    send(new KeyEvent(KeyEvent.Type.KEY_DELETED, purpose, version, null, null, false));
                 }
             }
+            deleting = null;
         }
 
         /** Counts again, right before a deletion. */
@@ -280,7 +324,7 @@ public final class KeyMaintenance {
         }
 
         private void jobFailed(String version, String failedJob, String reason) {
-            events.accept(new KeyEvent(KeyEvent.Type.JOB_FAILED, purpose, version, failedJob, reason, false));
+            send(new KeyEvent(KeyEvent.Type.JOB_FAILED, purpose, version, failedJob, reason, false));
         }
     }
 
