@@ -1,13 +1,10 @@
 package dev.simplecore.simplix.encryption.rotating;
 
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
-import software.amazon.awssdk.regions.Region;
+import dev.simplecore.simplix.encryption.config.SimpliXEncryptionProperties.Rotating;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.BucketVersioningStatus;
 import software.amazon.awssdk.services.s3.model.ServerSideEncryption;
 
-import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -23,16 +20,19 @@ class EndToEndBuckets implements AutoCloseable {
     static final String SECRET_KEY = System.getenv("SIMPLIX_S3_E2E_SECRET_KEY");
 
     private final List<String> buckets = new ArrayList<>();
-    private final S3Client client = S3Client.builder()
-            .endpointOverride(URI.create(ENDPOINT))
-            .region(Region.US_EAST_1)
-            .forcePathStyle(true)
-            .credentialsProvider(StaticCredentialsProvider.create(
-                    AwsBasicCredentials.create(ACCESS_KEY, SECRET_KEY)))
-            .build();
+    private final S3Client client = S3KeyStores.client(settings());
 
+    /** @return the client that applications get */
     S3Client client() {
         return client;
+    }
+
+    private static Rotating.S3 settings() {
+        Rotating.S3 s3 = new Rotating.S3();
+        s3.setEndpoint(ENDPOINT);
+        s3.setAccessKey(ACCESS_KEY);
+        s3.setSecretKey(SECRET_KEY);
+        return s3;
     }
 
     /** @return the name of a new bucket as a {@link S3KeyStore} needs it */
