@@ -299,8 +299,9 @@ class KeyRingTest {
         clock.advance(POLL);
         ring.poll();
 
+        // Once for each write of the record, however often it is polled
         assertThat(store.calls()).filteredOn(call -> call.startsWith("readKey"))
-                .containsExactly("readKey encryption v1", "readKey encryption v2");
+                .containsExactly("readKey encryption v1", "readKey encryption v1", "readKey encryption v2");
         assertThat(store.calls()).filteredOn(call -> call.startsWith("listVersions")).hasSize(2);
     }
 
@@ -420,6 +421,44 @@ class KeyRingTest {
 
         assertCurrent(ring, 2);
         assertThat(ring.retained(PURPOSE)).containsOnlyKeys("v2", "v3");
+    }
+
+    @Test
+    void aStoreThatWasLostAndMadeAnewReplacesTheHeldKeys() {
+        createKeys(PURPOSE, 1, 2);
+        store.writeRecord(PURPOSE, new VersionRecord("v1", "v2", START));
+        KeyRing ring = polled(PURPOSE);
+
+        store.deleteKey(PURPOSE, "v1");
+        store.deleteKey(PURPOSE, "v2");
+        store.removeRecord(PURPOSE);
+        ring.poll();
+        // A forced start of another server, whose rows name v1 only, makes v2 again
+        store.createKey(PURPOSE, "v2", value(22), DataRule.CONVERT);
+        store.writeRecord(PURPOSE, new VersionRecord("v1", "v2", START.plusSeconds(60)));
+        ring.poll();
+
+        assertThat(ring.key(PURPOSE, "v2").getEncoded()).isEqualTo(value(22));
+        assertThat(ring.key(PURPOSE, "v1").getEncoded()).isEqualTo(value(1));
+        assertCurrent(ring, 1);
+        clock.set(START.plusSeconds(60));
+        ring.poll();
+        assertThat(ring.current(PURPOSE).key().getEncoded()).isEqualTo(value(22));
+    }
+
+    @Test
+    void aNewFirstKeyOfALostStoreReplacesTheHeldOne() {
+        KeyRing ring = withFirstKey(PURPOSE);
+
+        store.deleteKey(PURPOSE, "v1");
+        store.removeRecord(PURPOSE);
+        ring.poll();
+        clock.advance(POLL);
+        store.createKey(PURPOSE, "v1", value(11), DataRule.CONVERT);
+        store.writeRecord(PURPOSE, VersionRecord.first());
+        ring.poll();
+
+        assertThat(ring.current(PURPOSE).key().getEncoded()).isEqualTo(value(11));
     }
 
     @Test
