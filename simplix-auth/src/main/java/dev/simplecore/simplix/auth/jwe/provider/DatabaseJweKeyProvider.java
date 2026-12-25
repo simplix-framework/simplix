@@ -1,8 +1,11 @@
 package dev.simplecore.simplix.auth.jwe.provider;
 
+import dev.simplecore.simplix.auth.exception.UnavailableCause;
 import dev.simplecore.simplix.auth.jwe.exception.JweKeyException;
 import dev.simplecore.simplix.auth.jwe.store.JweKeyData;
 import dev.simplecore.simplix.auth.jwe.store.JweKeyStore;
+import dev.simplecore.simplix.core.exception.ErrorCode;
+import dev.simplecore.simplix.core.exception.SimpliXGeneralException;
 import dev.simplecore.simplix.encryption.service.EncryptionService;
 import lombok.extern.slf4j.Slf4j;
 
@@ -280,6 +283,9 @@ public class DatabaseJweKeyProvider implements JweKeyProvider {
      *
      * @param keyData Encrypted key data from storage
      * @return Decrypted KeyPair
+     * @throws SimpliXGeneralException with {@link ErrorCode#EXT_SERVICE_UNAVAILABLE} while the key that
+     *                                 decrypts it is unavailable
+     * @throws JweKeyException         if it cannot be decrypted for another reason
      */
     private KeyPair decryptKeyData(JweKeyData keyData) {
         try {
@@ -304,8 +310,8 @@ public class DatabaseJweKeyProvider implements JweKeyProvider {
             throw new JweKeyException(
                 "Invalid key specification for version: " + keyData.getVersion(), e);
         } catch (Exception e) {
-            throw new JweKeyException(
-                "Failed to decrypt JWE key version: " + keyData.getVersion(), e);
+            throw UnavailableCause.of(e).orElseGet(() -> new JweKeyException(
+                "Failed to decrypt JWE key version: " + keyData.getVersion(), e));
         }
     }
 

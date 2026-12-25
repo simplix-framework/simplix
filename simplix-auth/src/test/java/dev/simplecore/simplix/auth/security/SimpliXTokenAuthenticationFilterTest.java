@@ -1,9 +1,12 @@
 package dev.simplecore.simplix.auth.security;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.nimbusds.jwt.JWTClaimsSet;
 import dev.simplecore.simplix.auth.exception.TokenValidationException;
 import dev.simplecore.simplix.auth.properties.SimpliXAuthProperties;
+import dev.simplecore.simplix.core.exception.ErrorCode;
+import dev.simplecore.simplix.encryption.rotating.KeyUnavailableException;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.BeforeEach;
@@ -13,6 +16,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.slf4j.MDC;
+import org.springframework.dao.DataRetrievalFailureException;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
@@ -20,6 +25,7 @@ import org.springframework.security.authentication.UsernamePasswordAuthenticatio
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.core.userdetails.User;
 import org.springframework.security.core.userdetails.UserDetails;
+import org.springframework.web.util.ContentCachingResponseWrapper;
 
 import java.util.Collections;
 import java.util.Date;
@@ -412,6 +418,155 @@ class SimpliXTokenAuthenticationFilterTest {
             filter.doFilterInternal(request, response, filterChain);
 
             verify(filterChain).doFilter(request, response);
+        }
+    }
+
+    @Nested
+    @DisplayName("while a key is unavailable")
+    class WhileAKeyIsUnavailable {
+
+        private final KeyUnavailableException unavailable =
+                new KeyUnavailableException("encryption", "the key store cannot be read");
+
+        private MockHttpServletRequest request;
+        private MockHttpServletResponse response;
+
+        @BeforeEach
+        void setUp() {
+            request = new MockHttpServletRequest();
+            request.addHeader("Authorization", "Bearer test-token");
+            request.addHeader("User-Agent", "TestAgent");
+            response = new MockHttpServletResponse();
+        }
+
+        private void theTokenIsValid() throws Exception {
+            when(tokenProvider.parseToken("test-token"))
+                    .thenReturn(new JWTClaimsSet.Builder().subject("testuser").build());
+            when(tokenProvider.validateToken(eq("test-token"), anyString(), anyString())).thenReturn(true);
+        }
+
+        /** As Hibernate and Spring Data pass on what a converter throws. */
+        private void theAccountCannotBeRead() {
+            when(userDetailsService.loadUserByUsername("testuser")).thenThrow(
+                    new DataRetrievalFailureException("Could not read the account",
+                            new IllegalStateException("Error attempting to apply AttributeConverter", unavailable)));
+        }
+
+        private void assertAnswered503() throws Exception {
+            assertThat(response.getStatus()).isEqualTo(503);
+            assertThat(response.getContentType()).startsWith(MediaType.APPLICATION_JSON_VALUE);
+            JsonNode body = objectMapper.readTree(response.getContentAsString());
+            assertThat(body.path("type").asText()).isEqualTo("ERROR");
+            assertThat(body.path("errorCode").asText()).isEqualTo("EXT_SERVICE_UNAVAILABLE");
+            assertThat(body.path("message").asText())
+                    .isEqualTo(ErrorCode.EXT_SERVICE_UNAVAILABLE.getDefaultMessage());
+            assertThat(body.has("errorDetail")).isFalse();
+            assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
+            verifyNoInteractions(filterChain);
+        }
+
+        @Test
+        @DisplayName("should answer 503 without the reason when the account cannot be read")
+        void filterAnswers503WhenTheAccountCannotBeRead() throws Exception {
+            theTokenIsValid();
+            theAccountCannotBeRead();
+
+            MDC.put("requestId", "request-1");
+            try {
+                filter.doFilterInternal(request, response, filterChain);
+            } finally {
+                MDC.remove("requestId");
+            }
+
+            assertAnswered503();
+            assertThat(response.getHeader("X-Request-Id")).isEqualTo("request-1");
+            assertThat(response.getContentAsString()).doesNotContain("encryption", "key store");
+        }
+
+        @Test
+        @DisplayName("should answer 503 when the token cannot be decrypted or checked at the moment")
+        void filterAnswers503WhenTheTokenCannotBeRead() throws Exception {
+            when(tokenProvider.parseToken("test-token")).thenThrow(unavailable);
+            filter.doFilterInternal(request, response, filterChain);
+            assertAnswered503();
+
+            reset(tokenProvider);
+            when(tokenProvider.parseToken("test-token"))
+                    .thenReturn(new JWTClaimsSet.Builder().subject("testuser").build());
+            when(tokenProvider.validateToken(eq("test-token"), anyString(), anyString())).thenThrow(unavailable);
+            response = new MockHttpServletResponse();
+            filter.doFilterInternal(request, response, filterChain);
+            assertAnswered503();
+        }
+
+        @Test
+        @DisplayName("should not go on as the user of the session")
+        void filterDoesNotGoOnAsTheUserOfTheSession() throws Exception {
+            SecurityContextHolder.getContext().setAuthentication(
+                    new UsernamePasswordAuthenticationToken("session-user", null, Collections.emptyList()));
+            theTokenIsValid();
+            theAccountCannotBeRead();
+
+            filter.doFilterInternal(request, response, filterChain);
+
+            assertAnswered503();
+        }
+
+        @Test
+        @DisplayName("should not go on when an outer filter holds the answer back")
+        void filterDoesNotGoOnWhenTheAnswerIsBuffered() throws Exception {
+            theTokenIsValid();
+            theAccountCannotBeRead();
+            ContentCachingResponseWrapper buffered = new ContentCachingResponseWrapper(response);
+
+            filter.doFilterInternal(request, buffered, filterChain);
+            assertThat(response.isCommitted()).isFalse();
+            buffered.copyBodyToResponse();
+
+            assertAnswered503();
+        }
+
+        @Test
+        @DisplayName("should let the same request through once the key can be read again")
+        void theSameRequestSucceedsOnceTheKeyCanBeRead() throws Exception {
+            theTokenIsValid();
+            theAccountCannotBeRead();
+            filter.doFilterInternal(request, response, filterChain);
+            assertAnswered503();
+
+            UserDetails account = User.withUsername("testuser").password("pass").authorities("ROLE_USER").build();
+            doReturn(account).when(userDetailsService).loadUserByUsername("testuser");
+            response = new MockHttpServletResponse();
+            filter.doFilterInternal(request, response, filterChain);
+
+            assertThat(SecurityContextHolder.getContext().getAuthentication().getPrincipal()).isSameAs(account);
+            verify(filterChain).doFilter(request, response);
+        }
+
+        @Test
+        @DisplayName("should still answer 401 for a token that is not valid")
+        void filterStillAnswers401ForAnInvalidToken() throws Exception {
+            when(tokenProvider.parseToken("test-token")).thenThrow(new RuntimeException("parse error"));
+            filter.doFilterInternal(request, response, filterChain);
+            assertAnswered401("AUTH_TOKEN_INVALID", "Token authentication failed", "parse error");
+
+            reset(tokenProvider);
+            when(tokenProvider.parseToken("test-token"))
+                    .thenReturn(new JWTClaimsSet.Builder().subject("testuser").build());
+            when(tokenProvider.validateToken(eq("test-token"), anyString(), anyString())).thenThrow(
+                    new TokenValidationException(ErrorCode.AUTH_TOKEN_EXPIRED, "Token is expired", "It has expired"));
+            response = new MockHttpServletResponse();
+            filter.doFilterInternal(request, response, filterChain);
+            assertAnswered401("AUTH_TOKEN_EXPIRED", "Token is expired", "It has expired");
+        }
+
+        private void assertAnswered401(String code, String message, String detail) throws Exception {
+            assertThat(response.getStatus()).isEqualTo(401);
+            JsonNode body = objectMapper.readTree(response.getContentAsString());
+            assertThat(body.path("errorCode").asText()).isEqualTo(code);
+            assertThat(body.path("message").asText()).isEqualTo(message);
+            assertThat(body.path("errorDetail").asText()).isEqualTo(detail);
+            verifyNoInteractions(filterChain);
         }
     }
 }
