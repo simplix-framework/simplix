@@ -6,7 +6,6 @@ import software.amazon.awssdk.core.exception.SdkException;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.BucketVersioningStatus;
-import software.amazon.awssdk.services.s3.model.ChecksumAlgorithm;
 import software.amazon.awssdk.services.s3.model.ChecksumMode;
 import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
 import software.amazon.awssdk.services.s3.model.GetBucketEncryptionRequest;
@@ -23,11 +22,14 @@ import software.amazon.awssdk.services.s3.model.S3Exception;
 import software.amazon.awssdk.services.s3.model.S3Object;
 import software.amazon.awssdk.services.s3.model.Tag;
 
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Base64;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.Supplier;
+import java.util.zip.CRC32;
 
 /**
  * Key store in a bucket of AWS S3 or of a server compatible with it.
@@ -219,8 +221,8 @@ public class S3KeyStore implements KeyStore, AutoCloseable {
      */
     private Optional<ResponseBytes<GetObjectResponse>> read(String key, String versionId, String action) {
         try {
-            // Has the SDK check the content, since data written with a key altered on the way cannot be read
-            // again. It can only when the storage answers the checksum: RustFS 1.0.7 with SSE-S3 does not
+            // Has the SDK compare the content with the checksum kept from the write, since data written with
+            // a key altered on the way cannot be read again
             return Optional.of(client.getObjectAsBytes(GetObjectRequest.builder()
                     .bucket(bucket).key(key).versionId(versionId).checksumMode(ChecksumMode.ENABLED)
                     .overrideConfiguration(requestConfiguration).build()));
@@ -238,10 +240,11 @@ public class S3KeyStore implements KeyStore, AutoCloseable {
 
     /** @return false when the condition of the request does not hold */
     private boolean write(PutObjectRequest.Builder builder, byte[] content, String action) {
-        // For the reads to check. Without a checksum in the request, older SDK versions also compare the ETag
-        // with the MD5 of the content, which a storage that encrypts need not answer, and repeat a write
-        // that has succeeded
-        PutObjectRequest request = builder.bucket(bucket).checksumAlgorithm(ChecksumAlgorithm.CRC32)
+        // A storage may keep a checksum given as a value and not one that the SDK sends as a trailer, and only
+        // a kept one lets a read find an altered key. Without a checksum in the request, older SDK versions
+        // also compare the ETag with the MD5 of the content, which a storage that encrypts need not answer,
+        // and repeat a write that has succeeded
+        PutObjectRequest request = builder.bucket(bucket).checksumCRC32(crc32(content))
                 .overrideConfiguration(requestConfiguration).build();
         try {
             client.putObject(request, RequestBody.fromBytes(content));
@@ -257,6 +260,14 @@ public class S3KeyStore implements KeyStore, AutoCloseable {
         } catch (SdkException e) {
             throw failure(action, e);
         }
+    }
+
+    /** The CRC32 as S3 takes it: its four bytes, highest first, in Base64. */
+    private static String crc32(byte[] content) {
+        CRC32 checksum = new CRC32();
+        checksum.update(content);
+        return Base64.getEncoder().encodeToString(
+                ByteBuffer.allocate(Integer.BYTES).putInt((int) checksum.getValue()).array());
     }
 
     private <T> T call(String action, Supplier<T> request) {
