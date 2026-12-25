@@ -1,5 +1,6 @@
 package dev.simplecore.simplix.encryption.persistence.converter;
 
+import dev.simplecore.simplix.encryption.rotating.KeyDeclaredMissingException;
 import dev.simplecore.simplix.encryption.rotating.KeyUnavailableException;
 import dev.simplecore.simplix.encryption.service.EncryptionService;
 import jakarta.persistence.AttributeConverter;
@@ -103,7 +104,7 @@ public class AesEncryptionConverter implements AttributeConverter<String, String
      * If value is not encrypted, returns as-is (for backward compatibility with existing plain text data)
      *
      * @param encryptedText Encrypted value from database
-     * @return Decrypted plain text value
+     * @return Decrypted plain text value; empty when the key of the value is declared missing
      */
     @Override
     public String convertToEntityAttribute(String encryptedText) {
@@ -132,6 +133,9 @@ public class AesEncryptionConverter implements AttributeConverter<String, String
             String decrypted = encryptionService.decrypt(encryptedText);
             log.debug("Value decrypted successfully");
             return decrypted;
+        } catch (KeyDeclaredMissingException e) {
+            // Not logged: a list of rows would flood the log, and the start has reported the version
+            return "";
         } catch (KeyUnavailableException e) {
             throw e;
         } catch (Exception e) {

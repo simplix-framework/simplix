@@ -13,7 +13,9 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -828,6 +830,53 @@ class KeyRingTest {
         assertThat(log).isEmpty();
     }
 
+    @Test
+    void aDeclaredMissingVersionHasItsOwnError() {
+        createKeys(PURPOSE, 2);
+        store.writeRecord(PURPOSE, new VersionRecord("v1", "v2", START));
+        createFirstKey(OTHER);
+        KeyRing ring = declaring(Map.of(PURPOSE, Set.of("v1", "v9")), PURPOSE, OTHER);
+
+        // Below the current version and above it
+        for (String version : List.of("v1", "v9")) {
+            assertThatThrownBy(() -> ring.key(PURPOSE, version))
+                    .isExactlyInstanceOf(KeyDeclaredMissingException.class)
+                    .hasMessageContaining("'" + PURPOSE + "'")
+                    .hasMessageContaining(version);
+        }
+        // Declared for one purpose only
+        assertThatThrownBy(() -> ring.key(OTHER, "v9")).isExactlyInstanceOf(IllegalArgumentException.class);
+
+        store.fail(PURPOSE, UNREACHABLE);
+        ring.poll();
+
+        assertThatThrownBy(() -> ring.key(PURPOSE, "v1")).isInstanceOf(KeyUnavailableException.class);
+    }
+
+    @Test
+    void aDeclaredVersionThatIsBackIsReadNormally() {
+        createKeys(PURPOSE, 2);
+        store.writeRecord(PURPOSE, new VersionRecord("v1", "v2", START));
+        KeyRing ring = declaring(Map.of(PURPOSE, Set.of("v1")), PURPOSE);
+        assertThatThrownBy(() -> ring.key(PURPOSE, "v1")).isInstanceOf(KeyDeclaredMissingException.class);
+
+        createKeys(PURPOSE, 1);
+        ring.poll();
+
+        assertThat(ring.key(PURPOSE, "v1").getEncoded()).isEqualTo(value(1));
+    }
+
+    @Test
+    void anUndeclaredMissingVersionStaysAnError() {
+        createKeys(PURPOSE, 3);
+        store.writeRecord(PURPOSE, new VersionRecord("v2", "v3", START));
+        KeyRing ring = declaring(Map.of(PURPOSE, Set.of("v1")), PURPOSE);
+
+        assertThatThrownBy(() -> ring.key(PURPOSE, "v2"))
+                .isExactlyInstanceOf(IllegalArgumentException.class)
+                .hasMessage("No key v2 for purpose 'encryption'");
+    }
+
     /** What the ring logs while an action runs. */
     private static List<ILoggingEvent> logged(Runnable action) {
         Logger logger = (Logger) LoggerFactory.getLogger(KeyRing.class);
@@ -849,8 +898,15 @@ class KeyRingTest {
     }
 
     private KeyRing ring(KeyStore keyStore, KeyTimings timings, String... purposes) {
-        KeyRing ring = new KeyRing(keyStore, List.of(purposes), timings, clock);
+        KeyRing ring = new KeyRing(keyStore, List.of(purposes), timings, clock, Map.of());
         rings.add(ring);
+        return ring;
+    }
+
+    private KeyRing declaring(Map<String, Set<String>> allowMissing, String... purposes) {
+        KeyRing ring = new KeyRing(store, List.of(purposes), KeyTimings.defaults(), clock, allowMissing);
+        rings.add(ring);
+        ring.poll();
         return ring;
     }
 

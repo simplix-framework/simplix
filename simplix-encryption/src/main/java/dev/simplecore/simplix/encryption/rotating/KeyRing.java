@@ -30,6 +30,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
+import java.util.stream.Collectors;
 
 /**
  * Keys of a server and the version it writes with, kept in memory and brought up to date by polling
@@ -54,6 +55,7 @@ public final class KeyRing implements AutoCloseable {
     private final KeyStore store;
     private final KeyTimings timings;
     private final Clock clock;
+    private final Map<String, Set<String>> allowMissing;
     private final Map<String, Purpose> purposes = new LinkedHashMap<>();
     private final ExecutorService readers;
     private final Thread poller;
@@ -65,15 +67,19 @@ public final class KeyRing implements AutoCloseable {
     /**
      * Asks the store for nothing yet: every purpose is in error until the first {@link #poll()}.
      *
-     * @param store    Store of the keys
-     * @param purposes Purposes to hold the keys of
-     * @param timings  Poll intervals and time limits
-     * @param clock    Decides on the switch and on the age of a poll
+     * @param store        Store of the keys
+     * @param purposes     Purposes to hold the keys of
+     * @param timings      Poll intervals and time limits
+     * @param clock        Decides on the switch and on the age of a poll
+     * @param allowMissing Versions per purpose that the operator has declared missing
      */
-    public KeyRing(KeyStore store, List<String> purposes, KeyTimings timings, Clock clock) {
+    public KeyRing(KeyStore store, List<String> purposes, KeyTimings timings, Clock clock,
+                   Map<String, Set<String>> allowMissing) {
         this.store = store;
         this.timings = timings;
         this.clock = clock;
+        this.allowMissing = allowMissing.entrySet().stream()
+                .collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, entry -> Set.copyOf(entry.getValue())));
         purposes.forEach(name -> this.purposes.put(name, new Purpose(name)));
         AtomicInteger readerNumber = new AtomicInteger();
         this.readers = Executors.newCachedThreadPool(
@@ -140,8 +146,9 @@ public final class KeyRing implements AutoCloseable {
      * A key by its version. A version that may exist without being held, since it was restored, is
      * asked for in the next poll.
      *
-     * @throws IllegalArgumentException when the version is not held
-     * @throws KeyUnavailableException  while the purpose is in error or has no version record
+     * @throws IllegalArgumentException    when the version is not held
+     * @throws KeyDeclaredMissingException when the version is not held and declared missing
+     * @throws KeyUnavailableException     while the purpose is in error or has no version record
      */
     public SecretKey key(String purpose, String version) {
         Purpose target = purpose(purpose);
@@ -156,6 +163,9 @@ public final class KeyRing implements AutoCloseable {
         }
         if (VersionRecord.BY_NUMBER.compare(version, state.record().current()) <= 0) {
             target.missing.add(version);
+        }
+        if (allowMissing.getOrDefault(purpose, Set.of()).contains(version)) {
+            throw new KeyDeclaredMissingException(purpose, version);
         }
         throw new IllegalArgumentException("No key " + version + " for purpose '" + purpose + "'");
     }
