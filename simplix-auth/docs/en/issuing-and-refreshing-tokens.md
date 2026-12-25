@@ -55,6 +55,27 @@ A refresh answers with a new pair. With rotation on, which is the default, and t
 }
 ```
 
+## When a request is answered with 503
+
+A request can fail although its token or its credentials are right, because a key it needs is unavailable: that of an encrypted column of the user, or that of a stored login key. This happens with the rotating provider of [simplix-encryption](../../../simplix-encryption/docs/en/keeping-keys-safe.md) while the key store cannot be read. The token filter, the issue endpoint and the refresh endpoint then answer 503 and not 401.
+
+```json
+{
+  "type" : "ERROR",
+  "message" : "External service unavailable",
+  "timestamp" : "<time with zone>",
+  "errorCode" : "EXT_SERVICE_UNAVAILABLE"
+}
+```
+
+- The client keeps its tokens and repeats the same request later. It does not sign the user out.
+- The refresh token was not used up. The endpoint revokes it only after the new tokens were made, so the same one can be sent again.
+- A session that exists keeps its user until tokens were issued: an issue request that ends with 503 does not change it.
+- The failure handler of a login attempt is not called, so an application that locks an account after several failures does not count this one. The success handler runs before the tokens are made, so it may have been called.
+- The reason is in the log only, as `Token authentication is unavailable: ...` or `Token request is unavailable: ...`. The answer names no key.
+
+The module recognises this by the error code `EXT_SERVICE_UNAVAILABLE` of a `SimpliXGeneralException` anywhere in the causes of an error. A `SimpliXUserDetailsService` of yours that throws such an exception is answered the same way. Your own code finds it with `UnavailableCause.of(exception)`, for example in an exception handler, and returns the default message as well: the message of the exception may name the purpose and the version of a key.
+
 ## Options
 
 | Property | Default | Meaning |
@@ -91,7 +112,7 @@ public class LoginAuditConfig {
 ```
 
 - The `response` argument is `null`. The controller writes the answer, so a handler only records.
-- The failure handler receives the `AuthenticationException` of the attempt: a `BadCredentialsException` for a wrong password and for a request without the Basic header.
+- The failure handler receives the `AuthenticationException` of the attempt: a `BadCredentialsException` for a wrong password and for a request without the Basic header. It is not called when the request is answered with 503.
 - Only the issue endpoint calls these beans. The refresh and revoke endpoints do not.
 - Without beans of your own, `SimpliXTokenAuthenticationSuccessHandler` and `SimpliXTokenAuthenticationFailureHandler` log the user name, the address and the user agent of the attempt.
 - The form login of the web chain uses other beans, named `authenticationSuccessHandler` and `authenticationFailureHandler`; see [Securing paths](./securing-paths.md).

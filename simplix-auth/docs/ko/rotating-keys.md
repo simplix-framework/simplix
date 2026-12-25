@@ -37,10 +37,11 @@ public class JweKeyEntity {
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
 
+    // Null while the key is the active one
     @Column(name = "expires_at")
     private Instant expiresAt;
 
-    @Column(name = "initialization_marker", length = 20)
+    @Column(name = "initialization_marker", length = 80)
     private String initializationMarker;
 }
 ```
@@ -55,6 +56,10 @@ public interface JweKeyRepository extends JpaRepository<JweKeyEntity, String> {
     @Modifying
     @Query("update JweKeyEntity k set k.active = false where k.version <> :version")
     void deactivateAllExcept(@Param("version") String version);
+
+    @Modifying
+    @Query("update JweKeyEntity k set k.expiresAt = :expiresAt where k.version = :version")
+    void expireAt(@Param("version") String version, @Param("expiresAt") Instant expiresAt);
 }
 ```
 
@@ -93,6 +98,12 @@ public class DatabaseJweKeyStore implements JweKeyStore {
     @Transactional
     public void deactivateAllExcept(String exceptVersion) {
         repository.deactivateAllExcept(exceptVersion);
+    }
+
+    @Override
+    @Transactional
+    public void expireAt(String version, Instant expiresAt) {
+        repository.expireAt(version, expiresAt);
     }
 
     @Override
@@ -142,12 +153,17 @@ public class DatabaseJweKeyStore implements JweKeyStore {
 | `version` | `jwe-v1795531864917-a1dc1bfc` 같은 키 식별자. 토큰의 `kid`로 사용합니다 |
 | `encryptedPublicKey`, `encryptedPrivateKey` | 암호화한 키 쌍 |
 | `active` | 새 토큰을 암호화하는 키인지 여부 |
-| `createdAt`, `expiresAt` | 키의 생성 시각과 삭제할 수 있는 시각 |
-| `initializationMarker` | 여러 인스턴스가 동시에 첫 키를 만들지 않도록 하는 표시. 이 컬럼에 유니크 제약을 지정하세요 |
+| `createdAt` | 키의 생성 시각 |
+| `expiresAt` | 키를 삭제할 수 있는 시각. 활성 키이면 `null`입니다 |
+| `initializationMarker` | 여러 인스턴스가 동시에 같은 키를 만들지 않도록 하는 표시. 첫 키는 `INITIAL`, 다른 키를 교체한 키는 `AFTER-<version>`입니다. 이 컬럼에 유일 제약을 지정하세요 |
 
-- `findExpired`는 삭제할 수 있는 키를 반환합니다. 위 저장소 메서드처럼 활성 상태가 아니면서 `expiresAt`이 지난 키만 반환하세요.
+- `findCurrent`는 활성 키 중에서 `createdAt`이 가장 최근인 키를 반환합니다. 교체가 중간에 중단되면 활성 키가 두 개 남을 수 있습니다. 이때 더 오래된 키를 반환하면 이후의 모든 교체를 다른 인스턴스에서 이미 실행한 것으로 판단합니다.
+- `expireAt`은 교체된 키의 만료 시각을 지정하고, 활성 키에 만료 시각이 있으면 제거합니다. 기본 구현은 키를 읽어 `save`에 전달하므로, `save`가 행을 추가하기만 한다면 이 메서드를 재정의하세요. 위 예제처럼 `expires_at`만 갱신하면 같은 시각에 변경된 다른 값을 되돌리지 않습니다.
+- `expires_at` 컬럼은 `null`을 허용해야 합니다. 데이터베이스가 `null`을 SQLState 23000으로 거부하면 `initialization_marker`의 유일 제약 위반과 구분할 수 없습니다. 이때는 다른 인스턴스에서 먼저 교체했다는 로그가 기록되고 키는 생성되지 않습니다.
+- 교체할 때 기록하는 `initialization_marker` 값은 33자 이상입니다. 컬럼이 이보다 짧으면 키를 교체할 수 없습니다.
+- `findExpired`는 삭제할 수 있는 키를 반환합니다. 위 저장소 메서드처럼 활성 상태가 아니면서 `expiresAt`이 지난 키만 반환하세요. 만료 시각이 없는 키는 만료되지 않은 키입니다.
 - `deleteByVersion`과 `findExpired`의 기본 구현은 아무것도 삭제하지 않습니다. 이 메서드를 구현하지 않은 저장소는 모든 키를 계속 보관합니다. `cleanupExpiredKeys()`가 호출하는 `deleteExpired()`에도 기본 구현이 있습니다. 기본 구현은 `findExpired()`가 반환한 키를 `deleteByVersion`으로 하나씩 삭제하고 삭제한 키의 수를 반환합니다. 저장소에서 SQL 문 하나로 삭제할 수 있으면 이 메서드를 재정의하세요.
-- `initialization_marker`에 유일 제약을 지정하면 여러 인스턴스가 동시에 시작해도 한 인스턴스만 첫 키를 저장합니다. 나머지 인스턴스는 저장된 키를 읽습니다.
+- `initialization_marker`에 유일 제약을 지정하면 여러 인스턴스가 동시에 시작하거나 키를 교체해도 한 인스턴스만 키를 저장합니다. 나머지 인스턴스는 저장된 키를 읽습니다.
 
 ## 2단계. 키 교체 모드 설정
 
@@ -164,12 +180,12 @@ simplix:
           auto-cleanup: false
 ```
 
-> ⚠ 키 교체 모드를 켤 때 `encryption-key`와 `encryption-key-location`을 제거하세요. 둘 다 설정되어 있으면 토큰이 발급되지만 검증에서 거부됩니다.
+키 교체 모드를 켤 때 `encryption-key`와 `encryption-key-location`을 제거하세요. 키 교체 모드의 키가 생성되면 정적 키는 더 이상 사용하지 않으며, 정적 키로 암호화한 토큰은 거부됩니다.
 
 `auto-initialize`가 켜져 있으면 애플리케이션을 시작할 때 저장소가 비어 있는 경우 첫 키를 생성합니다. 로그에서 확인할 수 있습니다.
 
 ```
-JWE key rotation completed, new version: jwe-v1795531864917-a1dc1bfc, expires at: 2026-12-02T14:51:04.920433Z
+JWE key rotation completed, new version: jwe-v1795531864917-a1dc1bfc
 JweKeyRotationService configured - keySize: 2048 bits, retention: 604800 + 86400 seconds, autoCleanup: false
 ```
 
@@ -181,6 +197,7 @@ JweKeyRotationService configured - keySize: 2048 bits, retention: 604800 + 86400
 public class JweKeyRotationJob {
 
     private final JweKeyRotationService rotationService;
+    private final DatabaseJweKeyProvider keyProvider;
 
     @Scheduled(cron = "0 0 3 1 * *")
     @SchedulerLock(name = "jwe-key-rotation")
@@ -188,18 +205,30 @@ public class JweKeyRotationJob {
         rotationService.rotateKey();
         rotationService.cleanupExpiredKeys();
     }
+
+    // Runs on every instance, so it has no lock
+    @Scheduled(fixedDelay = 5, timeUnit = TimeUnit.MINUTES)
+    public void refresh() {
+        keyProvider.refresh();
+    }
 }
 ```
 
-`rotateKey()`는 키를 생성해 활성 키로 지정하고 버전을 반환합니다. `cleanupExpiredKeys()`는 `expiresAt`이 지난 키를 삭제합니다. 잠금을 사용하면 여러 인스턴스가 동시에 교체하지 않습니다. [simplix-scheduler](../../../simplix-scheduler/README.ko.md)를 참고하세요.
+`rotateKey()`는 키를 생성해 활성 키로 지정하고, 교체된 키의 만료 시각을 지정한 뒤 새 버전을 반환합니다. 같은 시각에 다른 인스턴스에서 먼저 새 키를 만들었으면 `null`을 반환합니다. 새 키를 저장한 뒤에 예외가 발생하면 새 키는 이미 사용 중이며, 끝나지 않은 처리는 다음 교체에서 완료합니다. 정리에 실패하면 로그에만 기록합니다.
+
+`cleanupExpiredKeys()`는 `expiresAt`이 지난 키를 삭제하고 삭제한 수를 반환합니다. 활성 키는 삭제하지 않습니다. 잠금을 사용하면 여러 인스턴스가 동시에 교체하지 않습니다. [simplix-scheduler](../../../simplix-scheduler/README.ko.md)를 참고하세요.
+
+`refresh()`는 저장소에서 키를 다시 읽습니다. 모든 인스턴스에서 주기적으로 호출하고, 주기는 `buffer-seconds`보다 짧게 지정하세요. 교체를 실행하지 않은 인스턴스는 이 메서드를 호출할 때까지 교체된 키로 토큰을 암호화합니다. 이 기간이 버퍼보다 길어지면 마지막 토큰이 아직 유효한데도 교체된 키를 삭제하게 되고, 그 토큰은 거부됩니다.
 
 ## 키 보관 기간
 
-`expiresAt`은 키를 생성할 때 정해집니다. 생성 시각에 리프레시 토큰 유효 시간과 `buffer-seconds`를 더한 값이며, 기본값으로는 8일 뒤입니다. `cleanupExpiredKeys()`는 저장소의 `findExpired()`가 반환한 키를 삭제하므로, 활성 키가 아니면서 `expiresAt`이 지난 키만 반환하도록 구현하세요. 어떤 키로 암호화한 토큰은 그 키가 활성 키에서 제외된 뒤에도 리프레시 토큰 유효 시간만큼 유효할 수 있습니다. `auto-cleanup: true`를 지정하면 교체할 때 정리도 함께 실행합니다.
+활성 키에는 생성된 지 얼마나 지났는지와 관계없이 만료 시각이 없습니다. 키를 교체하면 교체된 키의 `expiresAt`을 교체 시각에 리프레시 토큰 유효 시간과 `buffer-seconds`를 더한 시각으로 지정합니다. 기본값으로는 8일 뒤입니다. 교체 직전에 암호화한 토큰은 리프레시 토큰 유효 시간 동안 유효하고, 버퍼는 모든 인스턴스가 새 키를 사용할 때까지 걸리는 시간을 고려한 여유입니다.
+
+`cleanupExpiredKeys()`는 저장소의 `findExpired()`가 반환한 키를 삭제합니다. `auto-cleanup: true`를 지정하면 교체가 끝날 때 정리도 함께 실행합니다.
 
 ## 교체 주기 선택
 
-교체 주기는 키 하나로 보호하는 범위를 줄이고, 보존 기간은 보관하는 키의 수를 결정합니다. 키는 생성된 뒤 리프레시 토큰 수명에 버퍼를 더한 시간 동안 유지되므로, 테이블의 키 수는 이 시간을 교체 주기로 나눈 값에 1을 더한 정도입니다.
+교체 주기는 키 하나로 보호하는 범위를 줄이고, 보존 기간은 보관하는 키의 수를 결정합니다. 키는 교체된 뒤 리프레시 토큰 수명에 버퍼를 더한 시간 동안 유지되므로, 테이블의 키 수는 이 시간을 교체 주기로 나눈 값에 1을 더한 정도입니다.
 
 | 교체 주기 | 기본 수명(7일, 버퍼 1일)을 사용할 때 |
 |---|---|
@@ -215,7 +244,19 @@ public class JweKeyRotationJob {
 
 ## 여러 인스턴스
 
-모든 인스턴스가 같은 저장소에서 키를 읽습니다. 교체를 실행하지 않은 인스턴스는 모르는 `kid`의 토큰을 받았을 때나 `DatabaseJweKeyProvider.refresh()`를 호출했을 때 새 키를 불러옵니다.
+모든 인스턴스가 같은 저장소에서 키를 읽습니다. 인스턴스가 보유하지 않은 `kid`의 토큰을 받으면 그 키를 불러와 토큰을 읽을 수 있지만, 새 토큰은 계속 기존 키로 암호화합니다. 새 키를 현재 키로 바꾸는 메서드는 `DatabaseJweKeyProvider.refresh()`뿐이므로, 위의 작업에서는 모든 인스턴스가 이 메서드를 호출합니다.
+
+## 암호화 키도 교체하는 환경
+
+키 쌍은 simplix-encryption의 현재 키로 암호화해 저장합니다. [rotating 프로바이더](../../../simplix-encryption/docs/ko/rotating-keys.md)를 사용하면 이 암호화 키도 교체되므로, 저장된 키 쌍을 새 키로 변환해야 합니다.
+
+> ⚠ `jwe_keys` 테이블에 용도가 `encryption`인 `KeyUsage`를 등록하세요. 등록하지 않으면 로그인 키에 필요한 암호화 키를 유지 관리 작업에서 삭제합니다. 그러면 다음에 시작할 때부터 토큰을 읽거나 발급할 수 없습니다.
+
+그 문서에 있는 암호화한 컬럼의 예제를 바탕으로 작성하고 두 메서드를 다음과 같이 바꾸세요. `countByVersion`은 `encrypted_public_key`와 `encrypted_private_key`에 기록된 버전을 모두 집계합니다. `convert`는 한 행의 두 컬럼을 새로 암호화해 `UPDATE` 하나로 저장합니다.
+
+활성 로그인 키를 암호화한 키를 복원할 수 없다면, 애플리케이션을 시작한 뒤 `rotateKey()`를 호출하세요. 이전 로그인 키를 읽지 않고 새 로그인 키를 생성합니다. 모든 사용자는 다시 로그인해야 합니다.
+
+암호화 키를 일시적으로 사용할 수 없는 동안에도 인스턴스는 메모리에 있는 로그인 키로 토큰을 계속 읽고 암호화합니다. 메모리에 없는 키가 필요한 요청에는 503으로 응답합니다. [토큰 발급과 갱신](./issuing-and-refreshing-tokens.md)을 참고하세요.
 
 ## 관련 문서
 

@@ -18,8 +18,12 @@ Failures of a login or a token, by what you see.
 | every path answers 401 with an empty body | no `SimpliXUserDetailsService` bean, so the module is not active | register the bean |
 | issue answers 401 with `AUTH_INVALID_CREDENTIALS` | wrong credentials, or a hash the `PasswordEncoder` bean did not make | store hashes made by the registered encoder |
 | an API call with a valid token is redirected to `/login` | the path is outside `/api/` | serve the controller under `/api` |
-| 401 with `AUTH_TOKEN_INVALID` and "Token authentication failed" | the token is malformed, or was encrypted with a key this instance does not have | check that every instance uses the same key; in key rolling mode remove the static key |
+| 401 with `AUTH_TOKEN_INVALID` and "Token authentication failed" | the token is malformed, or was encrypted with a key this instance does not have | check that every instance uses the same key; in key rolling mode call `DatabaseJweKeyProvider.refresh()` on every instance more often than `retention.buffer-seconds`. Tokens of a static key are refused after the change to key rolling |
 | 401 with `AUTH_TOKEN_INVALID` and "You have been logged out" | the token was revoked, or a refresh token was used a second time | sign in again; keep only the newest refresh token |
+| 503 with `EXT_SERVICE_UNAVAILABLE` | a key of simplix-encryption is unavailable; the log names it after `Token authentication is unavailable` or `Token request is unavailable` | bring the key store back. The client keeps its tokens and repeats the request |
+| `rotateKey()` returns `null` on every call, with `JWE key rotation skipped - another server already completed rotation` in the log | the table refuses the new row: `expires_at` does not accept `null` | allow `null` in `expires_at` |
+| `rotateKey()` fails because a value is too long | the column `initialization_marker` is shorter than `AFTER-` and a version | make the column longer, such as 80 characters |
+| no token can be issued after an encryption key was deleted or lost: `JWE encrypter not initialized. Check key configuration.` | the active login key was encrypted with that key | restore the key, or call `rotateKey()`; register a `KeyUsage` for the table, see [Rotating keys](./rotating-keys.md) |
 | 403 with `AUTHZ_INSUFFICIENT_PERMISSIONS` for every user | no `PermissionEvaluator` bean | register one |
 | a token stops working when the user changes network | `enable-ip-validation` is on | switch it off for mobile clients |
 
