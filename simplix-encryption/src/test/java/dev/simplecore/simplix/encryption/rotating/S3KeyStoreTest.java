@@ -41,10 +41,14 @@ import software.amazon.awssdk.services.s3.paginators.ListObjectVersionsIterable;
 import software.amazon.awssdk.services.s3.paginators.ListObjectsV2Iterable;
 
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
@@ -127,6 +131,22 @@ class S3KeyStoreTest {
     }
 
     @Test
+    void aReadThatStallsIsRepeatedInTheTimeOfTheCall() {
+        AtomicInteger requests = new AtomicInteger();
+        S3KeyStore stalling = new S3KeyStore(client(request -> {
+            if (requests.incrementAndGet() == 1) {
+                // No answer until the client gives this attempt up
+                new CountDownLatch(1).await();
+            }
+            return answer("{\"current\":\"v1\"}", "X1GM9g==");
+        }), "bucket", TIMEOUT);
+
+        assertThat(stalling.readRecord("encryption").orElseThrow().parsed()).isEqualTo(VersionRecord.first());
+
+        assertThat(requests).hasValue(2);
+    }
+
+    @Test
     void everyWriteGivesTheChecksumOfItsContent() {
         store.createRecord("encryption", VersionRecord.first());
         store.replaceRecord("encryption", new VersionRecord("v1", "v2", null), "\"etag\"");
@@ -191,6 +211,10 @@ class S3KeyStoreTest {
         assertThat(store.readRecord("encryption")).isEmpty();
         assertThat(store.readKey("encryption", "v1")).isEmpty();
         assertThat(store.readRuleTag("encryption", "v1")).isEmpty();
+
+        ArgumentCaptor<GetObjectTaggingRequest> tagging = ArgumentCaptor.forClass(GetObjectTaggingRequest.class);
+        verify(client).getObjectTagging(tagging.capture());
+        assertTimeoutOfARead(tagging.getValue());
     }
 
     @Test
@@ -232,7 +256,7 @@ class S3KeyStoreTest {
         verify(client, times(2)).listObjectsV2(requests.capture());
         assertThat(requests.getAllValues()).extracting(ListObjectsV2Request::prefix)
                 .containsOnly("keys/encryption/");
-        requests.getAllValues().forEach(S3KeyStoreTest::assertTimeout);
+        requests.getAllValues().forEach(S3KeyStoreTest::assertTimeoutOfARead);
     }
 
     @Test
@@ -260,10 +284,10 @@ class S3KeyStoreTest {
         ArgumentCaptor<GetObjectRequest> reads = ArgumentCaptor.forClass(GetObjectRequest.class);
         verify(client, times(2)).getObjectAsBytes(reads.capture());
         assertThat(reads.getAllValues()).extracting(GetObjectRequest::versionId).containsExactly("old", "expired");
-        reads.getAllValues().forEach(S3KeyStoreTest::assertTimeout);
+        reads.getAllValues().forEach(S3KeyStoreTest::assertTimeoutOfARead);
         ArgumentCaptor<ListObjectVersionsRequest> pages = ArgumentCaptor.forClass(ListObjectVersionsRequest.class);
         verify(client, times(2)).listObjectVersions(pages.capture());
-        pages.getAllValues().forEach(S3KeyStoreTest::assertTimeout);
+        pages.getAllValues().forEach(S3KeyStoreTest::assertTimeoutOfARead);
     }
 
     @Test
@@ -279,7 +303,7 @@ class S3KeyStoreTest {
 
         ArgumentCaptor<ListObjectsV2Request> listing = ArgumentCaptor.forClass(ListObjectsV2Request.class);
         verify(client).listObjectsV2(listing.capture());
-        assertTimeout(listing.getValue());
+        assertTimeoutOfARead(listing.getValue());
         ArgumentCaptor<GetBucketVersioningRequest> versioning =
                 ArgumentCaptor.forClass(GetBucketVersioningRequest.class);
         verify(client).getBucketVersioning(versioning.capture());
@@ -331,20 +355,39 @@ class S3KeyStoreTest {
         String versions = "<ListVersionsResult><IsTruncated>false</IsTruncated><Version>"
                 + "<Key>keys/encryption/v1</Key><VersionId>old</VersionId><IsLatest>false</IsLatest>"
                 + "</Version></ListVersionsResult>";
+        return client(request -> request.httpRequest().rawQueryParameters().containsKey("versions")
+                ? answer(versions, null) : answer(content, checksum));
+    }
+
+    /** @param checksum CRC32 the server has kept of the content; null when there is none */
+    private static HttpExecuteResponse answer(String content, String checksum) {
+        SdkHttpFullResponse.Builder response = SdkHttpFullResponse.builder().statusCode(200);
+        if (checksum != null) {
+            response.putHeader("x-amz-checksum-crc32", checksum);
+        }
+        return HttpExecuteResponse.builder().response(response.build()).responseBody(AbortableInputStream.create(
+                new ByteArrayInputStream(content.getBytes(StandardCharsets.UTF_8)))).build();
+    }
+
+    private interface Server {
+
+        HttpExecuteResponse answer(HttpExecuteRequest request) throws InterruptedException;
+    }
+
+    /** A real client whose requests are answered here. */
+    private static S3Client client(Server server) {
         SdkHttpClient http = new SdkHttpClient() {
             @Override
             public ExecutableHttpRequest prepareRequest(HttpExecuteRequest request) {
-                boolean listing = request.httpRequest().rawQueryParameters().containsKey("versions");
-                SdkHttpFullResponse.Builder response = SdkHttpFullResponse.builder().statusCode(200);
-                if (!listing) {
-                    response.putHeader("x-amz-checksum-crc32", checksum);
-                }
-                byte[] body = (listing ? versions : content).getBytes(StandardCharsets.UTF_8);
                 return new ExecutableHttpRequest() {
                     @Override
-                    public HttpExecuteResponse call() {
-                        return HttpExecuteResponse.builder().response(response.build())
-                                .responseBody(AbortableInputStream.create(new ByteArrayInputStream(body))).build();
+                    public HttpExecuteResponse call() throws IOException {
+                        try {
+                            return server.answer(request);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            throw new InterruptedIOException();
+                        }
                     }
 
                     @Override
@@ -361,8 +404,16 @@ class S3KeyStoreTest {
                 .credentialsProvider(AnonymousCredentialsProvider.create()).build();
     }
 
+    /** A write that stalls is not repeated early: it may have gone through. */
     private static void assertTimeout(AwsRequest request) {
         assertThat(request.overrideConfiguration().orElseThrow().apiCallTimeout()).contains(TIMEOUT);
+        assertThat(request.overrideConfiguration().orElseThrow().apiCallAttemptTimeout()).isEmpty();
+    }
+
+    private static void assertTimeoutOfARead(AwsRequest request) {
+        assertThat(request.overrideConfiguration().orElseThrow().apiCallTimeout()).contains(TIMEOUT);
+        assertThat(request.overrideConfiguration().orElseThrow().apiCallAttemptTimeout())
+                .contains(Duration.ofSeconds(1));
     }
 
     private static RuntimeException failure(int status, String code) {
