@@ -59,7 +59,8 @@ class KeyedHasherTest {
     void textIsHashedAsUtf8AsGiven() throws GeneralSecurityException {
         createKey(PURPOSE, "v1", bytes(32, 1));
         store.createRecord(PURPOSE, VersionRecord.first());
-        String text = "  J\u00fcrgen@Example.org ";
+        // The same letter as one character and as a letter with a combining mark
+        String text = "  J\u00fcrgen.Mu\u0308ller@Example.org ";
 
         assertThat(hasher(PURPOSE).hash(PURPOSE, text).value()).isEqualTo(hmac(bytes(32, 1), text));
     }
