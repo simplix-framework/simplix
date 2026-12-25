@@ -303,6 +303,67 @@ describe('a template that fails to render', () => {
   });
 });
 
+describe('the answer for a record that does not exist', () => {
+  const thrown = message => `new SimpliXGeneralException(ErrorCode.GEN_NOT_FOUND, "${message}", null)`;
+  const occurrences = (source, text) => source.split(text).length - 1;
+  let root;
+
+  before(() => {
+    root = copyFixture('library');
+    for (const entity of ['Author', 'Shelf']) {
+      const yml = `.simplix/entity/${entity}.yml`;
+      write(root, yml, `notFoundMessageKey: error.catalog.${entity.toLowerCase()}NotFound\n${read(root, yml)}`);
+    }
+    editConfig(root, config => {
+      config.target.targetPath.controllerWeb = '{modulePath}/controller';
+    });
+    for (const entity of ENTITIES) {
+      const result = runCli(['generate', entity], root);
+      assert.strictEqual(result.status, 0, result.stdout + result.stderr);
+    }
+  });
+
+  after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  it('is thrown by the update, the delete and both reads, with the key the exception handler resolves', () => {
+    for (const entity of ['Author', 'Shelf']) {
+      const controller = read(root, `${WEB}/controller/${entity}RestController.java`);
+      const missing = thrown(`{error.catalog.${entity.toLowerCase()}NotFound}`);
+
+      assert.strictEqual(occurrences(controller, `.orElseThrow(() -> ${missing});`), 3, entity);
+      assert.strictEqual(occurrences(controller, `throw ${missing};`), 1, entity);
+      assert.ok(controller.includes('import dev.simplecore.simplix.core.exception.ErrorCode;'));
+      assert.strictEqual(occurrences(controller, 'import dev.simplecore.simplix.core.exception.SimpliXGeneralException;'), 1);
+    }
+  });
+
+  it('names the entity in plain text while the yml sets no key', () => {
+    const controller = read(root, `${WEB}/controller/BookRestController.java`);
+
+    assert.strictEqual(occurrences(controller, thrown('Book not found')), 4);
+  });
+
+  it('is never a failure envelope, which a client receives with status 200', () => {
+    for (const entity of ENTITIES) {
+      assert.ok(!read(root, `${WEB}/controller/${entity}RestController.java`).includes('SimpliXApiResponse.failure('), entity);
+    }
+  });
+
+  it('leaves a refusal of the tree service to the exception handler, with its own code', () => {
+    const controller = read(root, `${WEB}/controller/ShelfRestController.java`);
+
+    assert.doesNotMatch(controller, /\bcatch \(/);
+    for (const call of ['treeService.deleteNode(shelfId);', 'treeService.batchDeleteNodes(shelfIds);', 'treeService.updateOrders(parentId, orderUpdateDtos);']) {
+      assert.strictEqual(occurrences(controller, call), 1, call);
+    }
+  });
+
+  it('is thrown by the edit page of the web controller too', () => {
+    assert.ok(read(root, `${WEB}/controller/AuthorController.java`).includes(thrown('{error.catalog.authorNotFound}')));
+    assert.ok(read(root, `${WEB}/controller/BookController.java`).includes(thrown('Book not found')));
+  });
+});
+
 describe('a yml that asks for a member only an application class can answer', () => {
   let root;
 

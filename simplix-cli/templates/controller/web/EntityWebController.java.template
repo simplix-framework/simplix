@@ -50,6 +50,8 @@ import <%= dtoPath %>.*;<%
 // Set template base path
 const templatePath = ymlConfig?.thymeleafBaseDir ? ymlConfig.thymeleafBaseDir : _.kebabCase(entityName.replace(/([a-z])([A-Z])/g, '$1-$2').toLowerCase());
 %>
+import dev.simplecore.simplix.core.exception.ErrorCode;
+import dev.simplecore.simplix.core.exception.SimpliXGeneralException;
 import dev.simplecore.simplix.web.controller.SimpliXBaseController;
 import dev.simplecore.searchable.core.condition.SearchCondition;
 import dev.simplecore.searchable.core.condition.SearchConditionBuilder;
@@ -162,7 +164,7 @@ if (ymlConfig && ymlConfig.fields) {
     public String edit(<% if (hasEmbeddedId) { %><% embeddedIdFields.forEach(function(field, index) { %>@PathVariable String <%= field.name %><%= index < embeddedIdFields.length - 1 ? ',' : '' %><% }); %><% } else { %>@PathVariable <%= idType %> <%= ymlConfig.idField %><% } %>, Model model) {
         <% if (hasEmbeddedId) { %><%= idType %> <%= ymlConfig.idField %> = (new <%= embeddedIdType %>()).fromPathVariables(<%= embeddedIdFields.map(f => f.name).join(', ') %>);<% }%>
         <%= classPrefix %>DetailDTO item = service.findById(<%= ymlConfig.idField %>, <%= classPrefix %>DetailDTO.class)
-            .orElseThrow(() -> new RuntimeException("<%= entityName %> not found"));
+            .orElseThrow(() -> new SimpliXGeneralException(ErrorCode.GEN_NOT_FOUND, "<%- ymlConfig.notFoundMessageKey ? `{${ymlConfig.notFoundMessageKey}}` : `${entityName} not found` %>", null));
 
         model.addAttribute("item", item);
         model.addAttribute("pageTitle", "<%= entityComment.split(':')[0] %> Edit");

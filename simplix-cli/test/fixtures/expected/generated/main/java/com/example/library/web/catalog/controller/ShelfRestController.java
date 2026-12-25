@@ -2,6 +2,8 @@ package com.example.library.web.catalog.controller;
 
 import dev.simplecore.simplix.web.controller.SimpliXBaseController;
 import dev.simplecore.simplix.web.controller.SimpliXStandardApi;
+import dev.simplecore.simplix.core.exception.ErrorCode;
+import dev.simplecore.simplix.core.exception.SimpliXGeneralException;
 import dev.simplecore.simplix.core.model.SimpliXApiResponse;
 import com.example.library.web.catalog.dto.ShelfDTOs.*;
 import com.example.library.domain.catalog.entity.Shelf;
@@ -9,7 +11,6 @@ import com.example.library.domain.catalog.entity.Shelf;
 import com.example.library.web.catalog.service.ShelfService;
 
 import com.example.library.web.catalog.service.ShelfTreeService;
-import dev.simplecore.simplix.core.exception.SimpliXGeneralException;
 
 import dev.simplecore.searchable.core.condition.SearchCondition;
 import dev.simplecore.searchable.openapi.annotation.SearchableParams;
@@ -76,7 +77,8 @@ public class ShelfRestController extends SimpliXBaseController<Shelf, String> {
      *
      * @param shelfId the ID of the Shelf to update
      * @param updateDto the DTO containing updated data
-     * @return response containing the updated ShelfDetailDTO, or failure if not found
+     * @return response containing the updated ShelfDetailDTO
+     * @throws SimpliXGeneralException with ErrorCode.GEN_NOT_FOUND if the Shelf does not exist
      */
     @PutMapping("/{shelfId}")
     @Operation(summary = "Update Shelf", description = "Updates existing Shelf")
@@ -85,7 +87,7 @@ public class ShelfRestController extends SimpliXBaseController<Shelf, String> {
 
         return treeService.findById(shelfId)
                 .map(entity -> SimpliXApiResponse.success(treeService.updateNode(entity, updateDto)))
-                .orElse(SimpliXApiResponse.failure(null, "Shelf not found"));
+                .orElseThrow(() -> new SimpliXGeneralException(ErrorCode.GEN_NOT_FOUND, "Shelf not found", null));
 
     }
 
@@ -111,7 +113,8 @@ public class ShelfRestController extends SimpliXBaseController<Shelf, String> {
      * Deletes a Shelf by its ID.
      *
      * @param shelfId the ID of the Shelf to delete
-     * @return response with success or failure message
+     * @return an empty success response
+     * @throws SimpliXGeneralException with ErrorCode.GEN_NOT_FOUND if the Shelf does not exist
      */
     @DeleteMapping("/{shelfId}")
     @Operation(summary = "Delete Shelf", description = "Deletes Shelf by ID")
@@ -119,14 +122,11 @@ public class ShelfRestController extends SimpliXBaseController<Shelf, String> {
     public SimpliXApiResponse<Void> delete(@PathVariable String shelfId) {
 
         if (!service.existsById(shelfId)) {
-            return SimpliXApiResponse.failure(null, "Shelf not found");
+            throw new SimpliXGeneralException(ErrorCode.GEN_NOT_FOUND, "Shelf not found", null);
         }
-        try {
-            treeService.deleteNode(shelfId);
-            return SimpliXApiResponse.success(null, "Shelf deleted successfully");
-        } catch (SimpliXGeneralException e) {
-            return SimpliXApiResponse.failure(null, e.getMessage());
-        }
+        treeService.deleteNode(shelfId);
+
+        return SimpliXApiResponse.success(null, "Shelf deleted successfully");
 
     }
 
@@ -134,7 +134,8 @@ public class ShelfRestController extends SimpliXBaseController<Shelf, String> {
      * Retrieves a Shelf by its ID.
      *
      * @param shelfId the ID of the Shelf to retrieve
-     * @return response containing the ShelfDetailDTO, or failure if not found
+     * @return response containing the ShelfDetailDTO
+     * @throws SimpliXGeneralException with ErrorCode.GEN_NOT_FOUND if the Shelf does not exist
      */
     @GetMapping("/{shelfId}")
     @Operation(summary = "Get Shelf", description = "Retrieves Shelf by ID")
@@ -143,14 +144,15 @@ public class ShelfRestController extends SimpliXBaseController<Shelf, String> {
 
         return service.findById(shelfId, ShelfDetailDTO.class)
                 .map(result -> SimpliXApiResponse.success(result))
-                .orElse(SimpliXApiResponse.failure(null, "Shelf not found"));
+                .orElseThrow(() -> new SimpliXGeneralException(ErrorCode.GEN_NOT_FOUND, "Shelf not found", null));
     }
 
     /**
      * Retrieves a Shelf for update purposes.
      *
      * @param shelfId the ID of the Shelf to retrieve
-     * @return response containing the ShelfUpdateDTO, or failure if not found
+     * @return response containing the ShelfUpdateFormDTO
+     * @throws SimpliXGeneralException with ErrorCode.GEN_NOT_FOUND if the Shelf does not exist
      */
     @GetMapping("/{shelfId}/edit")
     @Operation(summary = "Get Shelf for Update", description = "Retrieves Shelf by ID for update purposes")
@@ -159,7 +161,7 @@ public class ShelfRestController extends SimpliXBaseController<Shelf, String> {
 
         return service.findById(shelfId, ShelfUpdateFormDTO.class)
                 .map(result -> SimpliXApiResponse.success(result))
-                .orElse(SimpliXApiResponse.failure(null, "Shelf not found"));
+                .orElseThrow(() -> new SimpliXGeneralException(ErrorCode.GEN_NOT_FOUND, "Shelf not found", null));
     }
 
     /**
@@ -187,12 +189,9 @@ public class ShelfRestController extends SimpliXBaseController<Shelf, String> {
     @PreAuthorize("hasPermission('CATALOG', 'delete')")
     public SimpliXApiResponse<Void> batchDelete(@RequestParam List<String> shelfIds) {
 
-        try {
-            treeService.batchDeleteNodes(shelfIds);
-            return SimpliXApiResponse.success(null, "Shelfs deleted successfully");
-        } catch (SimpliXGeneralException e) {
-            return SimpliXApiResponse.failure(null, e.getMessage());
-        }
+        treeService.batchDeleteNodes(shelfIds);
+
+        return SimpliXApiResponse.success(null, "Shelfs deleted successfully");
 
     }
 
@@ -214,12 +213,8 @@ public class ShelfRestController extends SimpliXBaseController<Shelf, String> {
     public SimpliXApiResponse<List<ShelfListDTO>> updateTreeOrder(
             @RequestParam(required = false) String parentId,
             @RequestBody List<@Valid ShelfOrderUpdateDTO> orderUpdateDtos) {
-        try {
-            List<ShelfListDTO> updatedEntities = treeService.updateOrders(parentId, orderUpdateDtos);
-            return SimpliXApiResponse.success(updatedEntities, "Shelf orders updated successfully");
-        } catch (SimpliXGeneralException e) {
-            return SimpliXApiResponse.failure(null, e.getMessage());
-        }
+        List<ShelfListDTO> updatedEntities = treeService.updateOrders(parentId, orderUpdateDtos);
+        return SimpliXApiResponse.success(updatedEntities, "Shelf orders updated successfully");
     }
 
     //----------------------------------

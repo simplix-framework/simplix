@@ -71,8 +71,7 @@ Some generated members call a class the framework does not provide and the appli
 {
   "supportClasses": {
     "searchFigures": "com.example.library.app.search.ListFigures",
-    "localizedSearchParams": "com.example.library.app.search.LocalizedSearchParams",
-    "messages": "com.example.library.app.util.MessageUtils"
+    "localizedSearchParams": "com.example.library.app.search.LocalizedSearchParams"
   }
 }
 ```
@@ -80,10 +79,9 @@ Some generated members call a class the framework does not provide and the appli
 | Key | Needed when | The class provides |
 |---|---|---|
 | `searchFigures` | the yml has `statusCounts` or `aggregates`, or uses `timeAxisField` with `figureScope` | nested types `ValueCountDTO` (`of(ValueCount)`) and `AggregateValueDTO` (`of(AggregateValue)`, `empty(Aggregate)`), and static methods `scoped(Map)` and `scoped(Optional)` |
-| `messages` | the yml has `notFoundMessageKey` | a static method `get(String)` |
 | `localizedSearchParams` | search and sorting go through derived i18n columns | a static method `rewrite(Map, String...)` |
 
-`generate` refuses a yml that asks for `searchFigures` or `messages` while the key is not set. `localizedSearchParams` only acts when it is set: for an entity with a `<name>I18n` map and a derived `<name>Search` or `<name>Sort<Lang>` column, the search DTO then points at the derived column and the service rewrites the search parameters through the class.
+`generate` refuses a yml that asks for `searchFigures` while the key is not set. `localizedSearchParams` only acts when it is set: for an entity with a `<name>I18n` map and a derived `<name>Search` or `<name>Sort<Lang>` column, the search DTO then points at the derived column and the service rewrites the search parameters through the class.
 
 In a template, `supportClasses.find(key)` returns `{ fqn, name }` or `undefined`, and `supportClasses.require(key, usedBy)` stops the render with a message that names the yml and the key.
 
@@ -96,6 +94,7 @@ Generated code uses these message keys. They are not in the framework's bundles:
 | `error.id.cannot.change` | the exception the service throws when an update request names another identifier than the record's |
 | `error.search.countFieldUnknown` | the exception the service throws when counts are asked for a field that is not in `statusCounts` |
 | `error.tree.circular.reference` | the exception the tree service throws when a node is moved under itself |
+| the yml's `notFoundMessageKey` | the exception the controller throws when a record that is read, updated or deleted does not exist |
 | `entities.<Entity>.<field>` | the `@FieldLabel` of a DTO field |
 
 ## Related documents

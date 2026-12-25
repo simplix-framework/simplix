@@ -2,6 +2,8 @@ package com.example.library.web.catalog.controller;
 
 import dev.simplecore.simplix.web.controller.SimpliXBaseController;
 import dev.simplecore.simplix.web.controller.SimpliXStandardApi;
+import dev.simplecore.simplix.core.exception.ErrorCode;
+import dev.simplecore.simplix.core.exception.SimpliXGeneralException;
 import dev.simplecore.simplix.core.model.SimpliXApiResponse;
 import com.example.library.web.catalog.dto.AuthorDTOs.*;
 import com.example.library.domain.catalog.entity.Author;
@@ -68,7 +70,8 @@ public class AuthorRestController extends SimpliXBaseController<Author, String> 
      *
      * @param authorId the ID of the Author to update
      * @param updateDto the DTO containing updated data
-     * @return response containing the updated AuthorDetailDTO, or failure if not found
+     * @return response containing the updated AuthorDetailDTO
+     * @throws SimpliXGeneralException with ErrorCode.GEN_NOT_FOUND if the Author does not exist
      */
     @PutMapping("/{authorId}")
     @Operation(summary = "Update Author", description = "Updates existing Author")
@@ -77,7 +80,7 @@ public class AuthorRestController extends SimpliXBaseController<Author, String> 
 
         return service.findById(authorId)
                 .map(entity -> SimpliXApiResponse.success(service.update(entity, updateDto)))
-                .orElse(SimpliXApiResponse.failure(null, "Author not found"));
+                .orElseThrow(() -> new SimpliXGeneralException(ErrorCode.GEN_NOT_FOUND, "Author not found", null));
 
     }
 
@@ -102,7 +105,8 @@ public class AuthorRestController extends SimpliXBaseController<Author, String> 
      * Deletes a Author by its ID.
      *
      * @param authorId the ID of the Author to delete
-     * @return response with success or failure message
+     * @return an empty success response
+     * @throws SimpliXGeneralException with ErrorCode.GEN_NOT_FOUND if the Author does not exist
      */
     @DeleteMapping("/{authorId}")
     @Operation(summary = "Delete Author", description = "Deletes Author by ID")
@@ -110,7 +114,7 @@ public class AuthorRestController extends SimpliXBaseController<Author, String> 
     public SimpliXApiResponse<Void> delete(@PathVariable String authorId) {
 
         if (!service.existsById(authorId)) {
-            return SimpliXApiResponse.failure(null, "Author not found");
+            throw new SimpliXGeneralException(ErrorCode.GEN_NOT_FOUND, "Author not found", null);
         }
         service.delete(authorId);
 
@@ -122,7 +126,8 @@ public class AuthorRestController extends SimpliXBaseController<Author, String> 
      * Retrieves a Author by its ID.
      *
      * @param authorId the ID of the Author to retrieve
-     * @return response containing the AuthorDetailDTO, or failure if not found
+     * @return response containing the AuthorDetailDTO
+     * @throws SimpliXGeneralException with ErrorCode.GEN_NOT_FOUND if the Author does not exist
      */
     @GetMapping("/{authorId}")
     @Operation(summary = "Get Author", description = "Retrieves Author by ID")
@@ -131,14 +136,15 @@ public class AuthorRestController extends SimpliXBaseController<Author, String> 
 
         return service.findById(authorId, AuthorDetailDTO.class)
                 .map(result -> SimpliXApiResponse.success(result))
-                .orElse(SimpliXApiResponse.failure(null, "Author not found"));
+                .orElseThrow(() -> new SimpliXGeneralException(ErrorCode.GEN_NOT_FOUND, "Author not found", null));
     }
 
     /**
      * Retrieves a Author for update purposes.
      *
      * @param authorId the ID of the Author to retrieve
-     * @return response containing the AuthorUpdateDTO, or failure if not found
+     * @return response containing the AuthorUpdateFormDTO
+     * @throws SimpliXGeneralException with ErrorCode.GEN_NOT_FOUND if the Author does not exist
      */
     @GetMapping("/{authorId}/edit")
     @Operation(summary = "Get Author for Update", description = "Retrieves Author by ID for update purposes")
@@ -147,7 +153,7 @@ public class AuthorRestController extends SimpliXBaseController<Author, String> 
 
         return service.findById(authorId, AuthorUpdateFormDTO.class)
                 .map(result -> SimpliXApiResponse.success(result))
-                .orElse(SimpliXApiResponse.failure(null, "Author not found"));
+                .orElseThrow(() -> new SimpliXGeneralException(ErrorCode.GEN_NOT_FOUND, "Author not found", null));
     }
 
     /**
