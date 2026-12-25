@@ -52,16 +52,22 @@ public class S3KeyStore implements KeyStore, AutoCloseable {
     private final S3Client client;
     private final String bucket;
     private final AwsRequestOverrideConfiguration requestConfiguration;
+    private final AwsRequestOverrideConfiguration readConfiguration;
 
     /**
      * @param client  Client of the server holding the bucket, closed with the store
      * @param bucket  Bucket of the store
-     * @param timeout Longest a single request may take, its retries included
+     * @param timeout Longest a single request may take, its retries included; a read without an answer is
+     *                repeated after a third of it
      */
     public S3KeyStore(S3Client client, String bucket, Duration timeout) {
         this.client = client;
         this.bucket = bucket;
         this.requestConfiguration = AwsRequestOverrideConfiguration.builder().apiCallTimeout(timeout).build();
+        // Leaves time to repeat a read that gets no answer. A write is not cut off early: when it has gone
+        // through all the same, its repetition is answered as if another server had written
+        this.readConfiguration = requestConfiguration.toBuilder()
+                .apiCallAttemptTimeout(timeout.dividedBy(3)).build();
     }
 
     @Override
@@ -79,7 +85,7 @@ public class S3KeyStore implements KeyStore, AutoCloseable {
         }
         verifyDefaultEncryption();
         call("read the objects", () -> client.listObjectsV2(ListObjectsV2Request.builder()
-                .bucket(bucket).prefix("keys/").maxKeys(1).overrideConfiguration(requestConfiguration).build()));
+                .bucket(bucket).prefix("keys/").maxKeys(1).overrideConfiguration(readConfiguration).build()));
     }
 
     private void verifyDefaultEncryption() {
@@ -129,7 +135,7 @@ public class S3KeyStore implements KeyStore, AutoCloseable {
         String prefix = key(purpose, "");
         return call("list the keys of purpose '" + purpose + "'", () -> client.listObjectsV2Paginator(
                         ListObjectsV2Request.builder()
-                                .bucket(bucket).prefix(prefix).overrideConfiguration(requestConfiguration).build())
+                                .bucket(bucket).prefix(prefix).overrideConfiguration(readConfiguration).build())
                 .contents().stream()
                 .map(S3Object::key)
                 .map(key -> key.substring(prefix.length()))
@@ -158,7 +164,7 @@ public class S3KeyStore implements KeyStore, AutoCloseable {
         try {
             return client.getObjectTagging(GetObjectTaggingRequest.builder()
                             .bucket(bucket).key(key(purpose, version))
-                            .overrideConfiguration(requestConfiguration).build())
+                            .overrideConfiguration(readConfiguration).build())
                     .tagSet().stream()
                     .filter(tag -> tag.key().equals(RULE_TAG))
                     .map(Tag::value)
@@ -202,7 +208,7 @@ public class S3KeyStore implements KeyStore, AutoCloseable {
     private List<ResponseBytes<GetObjectResponse>> retained(String key, String action) {
         List<ObjectVersion> versions = call(action, () -> client.listObjectVersionsPaginator(
                         ListObjectVersionsRequest.builder()
-                                .bucket(bucket).prefix(key).overrideConfiguration(requestConfiguration).build())
+                                .bucket(bucket).prefix(key).overrideConfiguration(readConfiguration).build())
                 // Delete markers are listed apart from the versions that hold content
                 .versions().stream()
                 // The prefix also finds longer names, such as v10 for v1
@@ -225,7 +231,7 @@ public class S3KeyStore implements KeyStore, AutoCloseable {
             // a key altered on the way cannot be read again
             return Optional.of(client.getObjectAsBytes(GetObjectRequest.builder()
                     .bucket(bucket).key(key).versionId(versionId).checksumMode(ChecksumMode.ENABLED)
-                    .overrideConfiguration(requestConfiguration).build()));
+                    .overrideConfiguration(readConfiguration).build()));
         } catch (NoSuchKeyException e) {
             return Optional.empty();
         } catch (S3Exception e) {
