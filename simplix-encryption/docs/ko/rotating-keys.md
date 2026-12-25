@@ -30,23 +30,33 @@ managed 프로바이더는 현재 키가 `rotation.days`보다 오래되면 새 
 
 ```java
 @Transactional
-public int reencryptReaders(int batchSize) {
-    String current = keyProvider.getCurrentVersion();
-    List<Map<String, Object>> rows = jdbcTemplate.queryForList(
-        "SELECT reader_id, email FROM readers WHERE email NOT LIKE ? LIMIT ?", current + ":%", batchSize);
+public String reencryptReaders(String afterId, int batchSize) {
+    List<Map<String, Object>> rows = jdbcTemplate.queryForList("""
+        SELECT reader_id, email FROM readers
+        WHERE email <> '' AND email NOT LIKE ? AND reader_id > ?
+        ORDER BY reader_id LIMIT ?
+        """, keyProvider.getCurrentVersion() + ":%", afterId, batchSize);
 
     for (Map<String, Object> row : rows) {
+        String readerId = (String) row.get("reader_id");
         String stored = (String) row.get("email");
-        String renewed = encryptionService.reencrypt(stored).getData();
-        // Changes nothing when the application has written the value in the meantime
-        jdbcTemplate.update("UPDATE readers SET email = ? WHERE reader_id = ? AND email = ?",
-            renewed, row.get("reader_id"), stored);
+        try {
+            String renewed = encryptionService.reencrypt(stored).getData();
+            // Changes nothing when the application has written the value in the meantime
+            jdbcTemplate.update("UPDATE readers SET email = ? WHERE reader_id = ? AND email = ?",
+                renewed, readerId, stored);
+        } catch (EncryptionService.DecryptionException e) {
+            // Passed over, so that one row does not end the batch
+            log.warn("The email of reader {} cannot be decrypted and was left as it is", readerId);
+        }
     }
-    return rows.size();
+    return rows.isEmpty() ? null : (String) rows.get(rows.size() - 1).get("reader_id");
 }
 ```
 
-변환기를 거치면 평문이 반환되므로 쿼리로 컬럼을 직접 조회합니다. 반환되는 행이 없을 때까지 반복하세요.
+변환기를 거치면 평문이 반환되므로 쿼리로 컬럼을 직접 조회합니다. 메서드를 처음 호출할 때는 빈 문자열을 전달하고, 그다음부터는 반환된 ID를 전달해 `null`이 반환될 때까지 호출하세요.
+
+복호화할 수 없는 행은 그대로 두고 행의 ID를 로그에 기록합니다. 이런 행에는 콜론이 있는 평문이나 키를 읽을 수 없는 값이 저장되어 있습니다. 행을 수정하거나 키를 복구한 뒤 빈 문자열부터 다시 호출하세요.
 
 ## 3단계. 이전 키 제거
 
@@ -130,9 +140,15 @@ public class ReaderEmailKeyUsage implements KeyUsage {
 - `KeyUnavailableException`은 처리하지 말고 그대로 전달하세요. 이 예외가 발생하면 실행을 끝내고, 남은 행은 다음 실행에서 처리합니다.
 - 키 사용처는 생성되는 동안 암호화를 실행하는 빈에 의존하면 안 됩니다. 새 환경에서 처음 시작할 때는 키를 생성하기 전에 키 사용처를 호출하므로, 이런 의존성이 있으면 순환 참조 오류로 시작에 실패합니다.
 
-평문 행이 남아 있는 테이블에서는 집계 조건에 `AND email LIKE 'v%:%:%'`를 추가하세요. 추가하지 않으면 평문 행이 `invalid`로 보고됩니다. 변환할 때는 `isEncrypted`가 `false`를 반환하는 값을 모두 암호화하며, `note: moved`나 `10:30:45`처럼 콜론이 있는 평문도 암호화합니다. 첫 실행에서 평문 행을 암호화하므로, 그 뒤에는 이 조건을 제거해도 됩니다.
+평문 행이 남아 있는 테이블에서는 집계 조건에 `AND REGEXP_LIKE(email, '^v[0-9]+:[^:]+:[^:]+$')`를 추가하세요. 추가하지 않으면 평문 행이 `invalid`로 보고되어 애플리케이션이 시작되지 않습니다. 이 조건을 추가하면 콜론으로 구분한 세 부분으로 되어 있고 첫 부분이 `v`와 숫자인 값만 집계합니다. 이 함수는 H2와 PostgreSQL 15 이상에서 사용할 수 있습니다.
 
-암호화한 값과 형식이 같은 평문은 변환할 수 없습니다. `visitor:Kim:Seoul`처럼 콜론으로 구분한 세 부분으로 되어 있고, 첫 부분이 `v`나 `static`으로 시작하는 값입니다. `isEncrypted`는 이 값에 `true`를 반환하지만 복호화할 수는 없으므로, 실행할 때마다 이 행을 `unreadable`로 보고합니다. `v`로 시작하는 값은 `invalid`로도 집계되어 애플리케이션이 시작되지 않습니다. `static`으로 시작하는 값도 집계 조건을 제거하면 `invalid`로 집계됩니다. rotating 프로바이더로 전환하기 전에 이런 행을 찾아 직접 수정하세요.
+변환할 때는 `isEncrypted`가 `false`를 반환하는 값을 모두 암호화하며, `note: moved`나 `10:30:45`처럼 콜론이 있는 평문도 암호화합니다. 실행 보고서에 `unreadable`로 보고된 행이 없으면 이 조건을 제거하세요. 다음 평문은 변환한 뒤에도 남습니다.
+
+- 세 부분으로 되어 있고 첫 부분이 `v`나 `static`으로 시작하는 평문(예: `visitor:Kim:Seoul`): `isEncrypted`는 `true`를 반환하지만 복호화할 수는 없으므로, 실행할 때마다 이 행을 `unreadable`로 보고합니다. 직접 수정하세요. 조건을 제거하면 이 행이 `invalid`로 집계되어 애플리케이션이 시작되지 않습니다.
+- 세 부분으로 되어 있고 첫 부분이 `v`와 숫자인 평문(예: `v2:Kim:Seoul`): 키 `v2`를 사용하는 행으로 집계하므로, 키 저장소에 이 키가 없으면 애플리케이션이 시작되지 않습니다. rotating 프로바이더로 전환하기 전에 이런 행을 찾아 직접 수정하세요.
+- 현재 버전과 콜론으로 시작하는 평문(예: `v1: draft`): `convert`의 쿼리에서 제외되므로 다음에 키를 교체한 뒤에 암호화합니다.
+
+> ⚠ 이 조건은 평문 행이 남아 있는 테이블에만 사용하세요. 다른 프로바이더에서 `v<number>` 형식이 아닌 버전으로 암호화한 값이 있는 테이블에는 사용하면 안 됩니다. 이런 값은 집계에서 제외되므로 애플리케이션이 그대로 시작됩니다. 버전이 `v`나 `static`으로 시작하지 않으면 변환할 때 평문으로 판단해 한 번 더 암호화합니다.
 
 > ⚠ 한 용도의 데이터는 빠짐없이 키 사용처로 등록하세요. 키 저장소를 함께 사용하는 모든 애플리케이션과 모든 릴리스에 등록해야 합니다. 등록한 데이터에서 사용하지 않는 키는 다음 전환 시각에서 `deletion-delay`(기본값 24시간)가 지나면 삭제하며, 복원할 수 있는 기간이 지나면 완전히 없어집니다. 그 키로 만든 데이터 중 등록하지 않은 데이터는 더 이상 읽을 수 없습니다.
 
@@ -147,7 +163,7 @@ public class ReaderEmailKeyUsage implements KeyUsage {
 
 ```text
 ⚠ No KeyUsage is registered for key purpose 'visitor-hash': a lost or wrong key store cannot be told from a new environment, and no key of the purpose is ever deleted
-ℹ Made the first key v1 of purpose 'visitor-hash', since the key store holds none and no row names one
+ℹ Made the first key v1 of purpose 'visitor-hash', since the key store holds none and no registered KeyUsage counts a row that names one
 ```
 
 ### 해시 컬럼 등록
@@ -181,7 +197,7 @@ public class ReaderEmailKeyUsage implements KeyUsage {
             String readerId = (String) row.get("reader_id");
             try {
                 String email = encryptionService.decrypt((String) row.get("email"));
-                if (email == null || email.isEmpty()) {
+                if (email == null || email.isBlank()) {
                     // The hash cannot be computed again without its original
                     failures.add(new Failure(readerId, "no-original"));
                     continue;
@@ -319,9 +335,9 @@ VersionRecord record = keyRotation.rotate(change);
 
 `next`는 교체할 내용을 반환하며 아무것도 변경하지 않습니다. 예제에서는 `v1`에서 `v2`로 교체하는 내용입니다. 관리자가 먼저 확인한 뒤 실행하도록 만들 수 있습니다. 두 번째 인자는 호출하는 쪽에서 현재 버전으로 알고 있는 버전이며, `null`이면 현재 버전을 확인하지 않습니다. `VersionRecord`의 `current`는 새 키의 버전, `previous`는 이전 키의 버전, `switchAt`은 전환 시각입니다.
 
-> ⚠ 키 저장소에서 현재 키가 유실되면 유지 관리 작업에서 사유가 `current`인 `KEY_MISSING` 이벤트를 발행합니다. 용도의 키를 바로 교체하고, 유지 관리 작업에서 데이터를 모두 변환할 때까지 인스턴스를 재시작하지 마세요. 유실된 키는 실행 중인 인스턴스의 메모리에만 남아 있습니다. 자세한 절차는 [키 안전하게 운영하기](./keeping-keys-safe.md#사용할-수-있는-키가-없을-때)에서 설명합니다.
+> ⚠ 키 저장소에서 현재 키가 유실되면 유지 관리 작업에서 사유가 `current`인 `KEY_MISSING` 이벤트를 발행합니다. 용도의 키를 바로 한 번만 교체하고, 데이터를 모두 변환할 때까지 인스턴스를 재시작하거나 키를 다시 교체하지 마세요. 유실된 키는 실행 중인 인스턴스의 메모리에만 남아 있으며, 인스턴스는 현재 키와 직전 키만 보관합니다. 예제의 `v1`처럼 유실된 버전을 두 번째 인자로 지정하면, 키를 다시 교체하려고 할 때 `next`가 `UNEXPECTED_VERSION`으로 거부합니다. 자세한 절차는 [키 안전하게 운영하기](./keeping-keys-safe.md#사용할-수-있는-키가-없을-때)에서 설명합니다.
 
-`rotate`에서 `KeyStoreException`이 발생해도 키가 이미 교체되었을 수 있습니다. 저장소에 기록한 뒤 응답만 받지 못한 경우입니다. 교체 여부는 버전 기록으로 확인하므로 `next`를 다시 호출하세요. `from()`이 여전히 이전 버전이면 키가 교체되지 않았으므로, 새로 받은 내용으로 교체하면 됩니다. `SWITCH_PENDING`이 발생하면 새 키가 게시된 것입니다.
+`rotate`에서 `KeyStoreException`이 발생해도 키가 이미 교체되었을 수 있습니다. 저장소에 기록한 뒤 응답만 받지 못한 경우입니다. 교체 여부를 확인하려면 예제처럼 이전 버전을 두 번째 인자로 지정해 `next`를 다시 호출하세요. 교체할 내용이 반환되면 키가 교체되지 않은 것이므로, 반환된 내용으로 교체하면 됩니다. `UNEXPECTED_VERSION`이 발생하면 키가 이미 교체된 것입니다. 두 번째 인자가 `null`이면 전환 시각까지는 `SWITCH_PENDING`이 발생합니다. 전환 시각이 지나면 그다음 교체 내용이 반환되며, 이때 `from()`은 새 버전입니다.
 
 두 메서드와 `due`는 교체할 수 없을 때 `KeyRotationException`을 발생시킵니다. 사유는 `reason()`으로 확인합니다.
 

@@ -195,7 +195,7 @@ The role or user of the application needs these permissions.
 | `s3:PutObject`, `s3:PutObjectTagging` | `keys/*` | writing a new key with its rule, and the version record |
 | `s3:DeleteObject` | `keys/*`, denied on `keys/*/version` | deleting an unused key; a version record is never deleted |
 
-On AWS S3 the role can be limited further, so that nobody overwrites a key with it. Allow `s3:PutObject` with these conditions only. They are an addition for AWS S3 and were not tried on another server.
+On AWS S3 the role can be limited further, so that nobody overwrites a key with it. Allow `s3:PutObject` with these conditions only. They are an addition for AWS S3 and were not tried on any server, AWS S3 included.
 
 | `s3:PutObject` on | Only with the condition key |
 |---|---|

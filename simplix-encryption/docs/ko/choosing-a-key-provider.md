@@ -195,7 +195,7 @@ aws s3api put-bucket-lifecycle-configuration --bucket library-keys --lifecycle-c
 | `s3:PutObject`, `s3:PutObjectTagging` | `keys/*` | 새 키와 규칙 저장, 버전 기록 저장 |
 | `s3:DeleteObject` | `keys/*`. `keys/*/version`에는 거부 | 사용하지 않는 키 삭제. 버전 기록은 삭제하지 않습니다 |
 
-AWS S3에서는 역할의 권한을 더 제한해 이미 있는 키를 덮어쓰지 못하게 할 수 있습니다. `s3:PutObject`를 다음 조건에서만 허용하세요. 이 조건은 AWS S3에 추가로 적용하는 설정이며, 다른 서버에서는 확인하지 않았습니다.
+AWS S3에서는 역할의 권한을 더 제한해 이미 있는 키를 덮어쓰지 못하게 할 수 있습니다. `s3:PutObject`를 다음 조건에서만 허용하세요. 이 조건은 AWS S3에 추가로 적용하는 설정이며, AWS S3를 포함한 어떤 서버에서도 동작을 확인하지 않았습니다.
 
 | `s3:PutObject` 대상 | 필요한 조건 키 |
 |---|---|

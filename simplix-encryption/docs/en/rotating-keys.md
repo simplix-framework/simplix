@@ -30,23 +30,33 @@ Find the values whose version prefix is not the current one, and write them back
 
 ```java
 @Transactional
-public int reencryptReaders(int batchSize) {
-    String current = keyProvider.getCurrentVersion();
-    List<Map<String, Object>> rows = jdbcTemplate.queryForList(
-        "SELECT reader_id, email FROM readers WHERE email NOT LIKE ? LIMIT ?", current + ":%", batchSize);
+public String reencryptReaders(String afterId, int batchSize) {
+    List<Map<String, Object>> rows = jdbcTemplate.queryForList("""
+        SELECT reader_id, email FROM readers
+        WHERE email <> '' AND email NOT LIKE ? AND reader_id > ?
+        ORDER BY reader_id LIMIT ?
+        """, keyProvider.getCurrentVersion() + ":%", afterId, batchSize);
 
     for (Map<String, Object> row : rows) {
+        String readerId = (String) row.get("reader_id");
         String stored = (String) row.get("email");
-        String renewed = encryptionService.reencrypt(stored).getData();
-        // Changes nothing when the application has written the value in the meantime
-        jdbcTemplate.update("UPDATE readers SET email = ? WHERE reader_id = ? AND email = ?",
-            renewed, row.get("reader_id"), stored);
+        try {
+            String renewed = encryptionService.reencrypt(stored).getData();
+            // Changes nothing when the application has written the value in the meantime
+            jdbcTemplate.update("UPDATE readers SET email = ? WHERE reader_id = ? AND email = ?",
+                renewed, readerId, stored);
+        } catch (EncryptionService.DecryptionException e) {
+            // Passed over, so that one row does not end the batch
+            log.warn("The email of reader {} cannot be decrypted and was left as it is", readerId);
+        }
     }
-    return rows.size();
+    return rows.isEmpty() ? null : (String) rows.get(rows.size() - 1).get("reader_id");
 }
 ```
 
-The query reads the column directly, since the converter would hand the code the plain text. Repeat until it returns no rows.
+The query reads the column directly, since the converter would hand the code the plain text. Call the method with an empty text first and then with the ID it returned, until it returns `null`.
+
+A row that cannot be decrypted stays as it is, and the log names its ID. It holds plain text with a colon, or a value whose key cannot be read. Correct the row or bring the key back, and start again with an empty text.
 
 ## Step 3. Retire the old key
 
@@ -130,9 +140,15 @@ public class ReaderEmailKeyUsage implements KeyUsage {
 - Let a `KeyUnavailableException` pass. It ends the run, and the next run goes on with the rows that are left.
 - A usage must not depend on a bean that encrypts while it is created. The first start of an environment asks the usages before it makes a key, and then fails with a circular reference.
 
-A table that still holds plain rows needs `AND email LIKE 'v%:%:%'` in the count, or they are reported as `invalid`. The conversion encrypts every value that `isEncrypted` does not take for an encrypted one, also plain text with a colon such as `note: moved` or `10:30:45`. Its first run encrypts the plain rows, and the condition can be removed after that.
+A table that still holds plain rows needs `AND REGEXP_LIKE(email, '^v[0-9]+:[^:]+:[^:]+$')` in the count, or they are reported as `invalid`, which stops the start. The condition counts only values of three parts whose first one is `v` with a number. H2 knows this function, and PostgreSQL from version 15 on.
 
-Plain text that looks like an encrypted value remains: three parts separated by colons, the first of which begins with `v` or `static`, such as `visitor:Kim:Seoul`. `isEncrypted` answers `true`, the value cannot be decrypted, and every run reports the row as `unreadable`. A value that begins with `v` is also counted as `invalid`, which stops the start, and one that begins with `static` is counted so once the condition is removed. Look for such rows before you switch to the rotating provider, and correct them by hand.
+The conversion encrypts every value that `isEncrypted` does not take for an encrypted one, also plain text with a colon such as `note: moved` or `10:30:45`. Remove the condition after a run that has reported no row as `unreadable`. Three kinds of plain text remain:
+
+- Three parts, the first of which begins with `v` or `static`, such as `visitor:Kim:Seoul`: `isEncrypted` answers `true`, the value cannot be decrypted, and every run reports the row as `unreadable`. Correct it by hand. Without the condition the row is `invalid` and stops the start.
+- Three parts, the first of which is `v` with a number, such as `v2:Kim:Seoul`: the row counts as one of the key `v2`, and the application does not start when the key store has no such key. Look for these rows before you switch to the rotating provider, and correct them by hand.
+- Text that begins with the current version and a colon, such as `v1: draft`: the query of `convert` passes it over, and it is encrypted after the next rotation only.
+
+> ⚠ Use the condition on a table that holds plain rows, not on one with values another provider has encrypted under names other than `v<number>`. They are not counted then, so the start no longer refuses them. When such a name begins with neither `v` nor `static`, the conversion takes the value for plain text and encrypts it a second time.
 
 > ⚠ Register a usage for all data of a purpose, in every application and in every release that shares the key store. A key that no registered data names is deleted as soon as `deletion-delay` has passed after the next switch, a day by default, and is lost for good after the recovery time. Data the module was not told about can no longer be read then.
 
@@ -147,7 +163,7 @@ When a purpose has no usage at all, none of its keys is deleted, but a lost or w
 
 ```text
 ⚠ No KeyUsage is registered for key purpose 'visitor-hash': a lost or wrong key store cannot be told from a new environment, and no key of the purpose is ever deleted
-ℹ Made the first key v1 of purpose 'visitor-hash', since the key store holds none and no row names one
+ℹ Made the first key v1 of purpose 'visitor-hash', since the key store holds none and no registered KeyUsage counts a row that names one
 ```
 
 ### Register a hash column
@@ -181,7 +197,7 @@ A hash made with `KeyedHasher` ([Encrypting columns](./encrypting-columns.md)) s
             String readerId = (String) row.get("reader_id");
             try {
                 String email = encryptionService.decrypt((String) row.get("email"));
-                if (email == null || email.isEmpty()) {
+                if (email == null || email.isBlank()) {
                     // The hash cannot be computed again without its original
                     failures.add(new Failure(readerId, "no-original"));
                     continue;
@@ -319,9 +335,9 @@ VersionRecord record = keyRotation.rotate(change);
 
 `next` answers what a rotation would do, here from `v1` to `v2`, and changes nothing, so an administrator can confirm it first. The second argument is the version the caller takes to be the current one; `null` accepts any. The `VersionRecord` names the new key as `current`, the earlier one as `previous` and the time of the switch as `switchAt`.
 
-> ⚠ The maintenance sends `KEY_MISSING` with the reason `current` when the key store has lost the current key. Rotate the purpose now, and restart no instance until the maintenance has moved the data: the running instances hold the last copy of the key. [Keeping keys safe](./keeping-keys-safe.md#when-no-key-is-available) has the steps.
+> ⚠ The maintenance sends `KEY_MISSING` with the reason `current` when the key store has lost the current key. Rotate the purpose once now. Restart no instance and do not rotate again until the data has been moved: the running instances hold the last copy of the key, and they keep the current and the previous key only. Name the lost version as the expected one, as the example does with `v1`: `next` then refuses a second rotation by itself, with `UNEXPECTED_VERSION`. [Keeping keys safe](./keeping-keys-safe.md#when-no-key-is-available) has the steps.
 
-After a `KeyStoreException` of `rotate` the rotation may have been published all the same, when only the answer of the store was lost. Call `next` again to find out, since it reads the version record. When its `from()` is still the old version, the key was not replaced, and the new change can be carried out. `SWITCH_PENDING` says that the rotation was published.
+After a `KeyStoreException` of `rotate` the rotation may have been published all the same, when only the answer of the store was lost. Call `next` again to find out, with the old version as the expected one, as in the example. When it returns a change, the key was not replaced, and this change can be carried out. `UNEXPECTED_VERSION` says that the key was replaced. Without an expected version (`null`), `next` refuses with `SWITCH_PENDING` until the switch. After the switch it returns the change that would follow, whose `from()` is the new version.
 
 Both methods, and `due`, refuse with a `KeyRotationException`, whose `reason()` says why.
 
