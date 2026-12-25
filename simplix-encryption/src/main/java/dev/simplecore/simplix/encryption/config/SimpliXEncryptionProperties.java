@@ -218,7 +218,11 @@ public class SimpliXEncryptionProperties {
         private Duration retryInterval = Duration.ofSeconds(10);
 
         /**
-         * Longest a request to the S3 store may take
+         * Longest a request to the S3 store may take. A read without an answer is repeated after a third of
+         * it, so it has to be at least three times the slowest read of the store. Above 5s, with the other
+         * defaults, it also needs a higher reference-time, which is at least poll-interval and poll-timeout
+         * together, and with it a higher switch-delay, which is at least reference-time and clock-margin
+         * together.
          */
         private Duration pollTimeout = Duration.ofSeconds(3);
 
