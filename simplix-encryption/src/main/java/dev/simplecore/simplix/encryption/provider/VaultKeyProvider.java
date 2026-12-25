@@ -98,6 +98,13 @@ public class VaultKeyProvider extends AbstractKeyProvider {
     }
 
     @Override
+    public VersionedKey current() {
+        refreshCurrentVersion();
+        String version = currentVersion;
+        return new VersionedKey(version, getKey(version));
+    }
+
+    @Override
     public SecretKey getKey(String version) {
         // Check cache first
         SecretKey cached = permanentKeyCache.get(version);

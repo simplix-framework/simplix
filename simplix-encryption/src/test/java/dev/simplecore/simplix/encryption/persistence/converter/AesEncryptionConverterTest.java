@@ -1,6 +1,7 @@
 package dev.simplecore.simplix.encryption.persistence.converter;
 
 import dev.simplecore.simplix.encryption.provider.SimpleKeyProvider;
+import dev.simplecore.simplix.encryption.rotating.KeyUnavailableException;
 import dev.simplecore.simplix.encryption.service.EncryptionService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -118,6 +119,16 @@ class AesEncryptionConverterTest {
         }
 
         @Test
+        @DisplayName("Should pass KeyUnavailableException through unwrapped")
+        void unavailableKeyIsNotWrappedOnWrite() {
+            when(encryptionService.encrypt("text"))
+                .thenThrow(new KeyUnavailableException("encryption", "poll failed"));
+
+            assertThatThrownBy(() -> converter.convertToDatabaseColumn("text"))
+                .isExactlyInstanceOf(KeyUnavailableException.class);
+        }
+
+        @Test
         @DisplayName("Should wrap encryption failure in RuntimeException")
         void shouldWrapEncryptionFailure() {
             when(encryptionService.encrypt("text"))
@@ -194,6 +205,17 @@ class AesEncryptionConverterTest {
             String result = converter.convertToEntityAttribute("encrypted");
 
             assertThat(result).isEqualTo("decrypted");
+        }
+
+        @Test
+        @DisplayName("Should pass KeyUnavailableException through unwrapped")
+        void unavailableKeyIsNotWrappedOnRead() {
+            when(encryptionService.isEncrypted("v1:iv:cipher")).thenReturn(true);
+            when(encryptionService.decrypt("v1:iv:cipher"))
+                .thenThrow(new KeyUnavailableException("encryption", "poll failed"));
+
+            assertThatThrownBy(() -> converter.convertToEntityAttribute("v1:iv:cipher"))
+                .isExactlyInstanceOf(KeyUnavailableException.class);
         }
 
         @Test
