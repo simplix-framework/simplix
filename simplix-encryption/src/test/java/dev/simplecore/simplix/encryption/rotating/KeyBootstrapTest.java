@@ -18,6 +18,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -604,6 +605,87 @@ class KeyBootstrapTest {
                 .hasMessageNotContaining("encryption:invalid");
         assertThat(bootstrap.replaceMissingCurrent(PURPOSE)).isEmpty();
         assertThat(store.listVersions(PURPOSE)).isEmpty();
+    }
+
+    @Test
+    void theStartMakesTheFirstKeysAndPollsThem() {
+        usage("member", PURPOSE, Map.of());
+        try (KeyRing ring = ring(Map.of())) {
+            bootstrap(store).start(ring);
+
+            assertThat(ring.current(PURPOSE).version()).isEqualTo("v1");
+            assertThat(ring.current(HASH).version()).isEqualTo("v1");
+        }
+    }
+
+    @Test
+    void theStartIsRefusedWhileAPurposeHasNoKeyToWriteWith() {
+        keys(PURPOSE, "v1");
+        // No row names v2, so the check of the rows finds nothing
+        store.writeRecord(PURPOSE, new VersionRecord(null, "v2", null));
+        keys(HASH, "v1");
+        store.writeRecord(HASH, VersionRecord.first());
+        store.fail("readKey member-hash v1", new KeyStoreException("The store is unreachable"));
+
+        try (KeyRing ring = ring(Map.of())) {
+            assertThatThrownBy(() -> bootstrap(store).start(ring))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("purpose 'encryption': the key v2 is not in the key store")
+                    .hasMessageContaining("Restore")
+                    .hasMessageContaining(SETTING + "encryption:v2")
+                    .hasMessageContaining("purpose 'member-hash': the last poll of the key store failed")
+                    .hasMessageNotContaining(SETTING + "member-hash");
+        }
+        assertThat(store.listVersions(PURPOSE)).containsExactly("v1");
+    }
+
+    @Test
+    void anInterruptEndsTheWaitForASwitchAndTheStart() {
+        store.writeRecord(PURPOSE, new VersionRecord(null, "v3", null));
+        Map<String, Set<String>> allowed = Map.of(PURPOSE, Set.of("v3"));
+
+        try (KeyRing ring = ring(allowed)) {
+            Thread.currentThread().interrupt();
+
+            assertThatThrownBy(() -> bootstrap(store, allowed).start(ring))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("interrupted")
+                    .hasMessageContaining(SWITCH.toString());
+            assertThat(ring.record(PURPOSE)).isEmpty();
+        } finally {
+            assertThat(Thread.interrupted()).isTrue();
+        }
+    }
+
+    @Test
+    void theStartWaitsForTheLatestSwitchByTheClockOfTheKeys() throws Exception {
+        store.writeRecord(PURPOSE, new VersionRecord(null, "v3", null));
+        store.writeRecord(HASH, new VersionRecord(null, "v5", null));
+        Map<String, Set<String>> allowed = Map.of(PURPOSE, Set.of("v3"), HASH, Set.of("v5"));
+        KeyTimings timings = new KeyTimings(Duration.ofMillis(100), Duration.ofMillis(100), Duration.ofMillis(100),
+                Duration.ofMillis(200), Duration.ofMillis(200), Duration.ZERO, Duration.ofSeconds(60));
+        CountDownLatch replaced = new CountDownLatch(2);
+        ExecutorService thread = Executors.newSingleThreadExecutor();
+        try (KeyRing ring = ring(allowed)) {
+            KeyBootstrap bootstrap = new KeyBootstrap(store, RULES, () -> usages, allowed, timings, clock,
+                    new SecureRandom(), event -> replaced.countDown());
+            Future<?> start = thread.submit(() -> bootstrap.start(ring));
+            await(replaced);
+            // The clock of the keys stands still, however much time passes
+            assertThatThrownBy(() -> start.get(600, TimeUnit.MILLISECONDS)).isInstanceOf(TimeoutException.class);
+
+            clock.advance(Duration.ofMillis(200));
+            start.get(10, TimeUnit.SECONDS);
+
+            assertThat(ring.current(PURPOSE).version()).isEqualTo("v4");
+            assertThat(ring.current(HASH).version()).isEqualTo("v6");
+        } finally {
+            thread.shutdownNow();
+        }
+    }
+
+    private KeyRing ring(Map<String, Set<String>> allowMissing) {
+        return new KeyRing(store, List.of(PURPOSE, HASH), KeyTimings.defaults(), clock, allowMissing);
     }
 
     private KeyBootstrap bootstrap(KeyStore keyStore) {

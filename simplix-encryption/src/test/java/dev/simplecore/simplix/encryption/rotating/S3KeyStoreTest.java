@@ -56,6 +56,13 @@ class S3KeyStoreTest {
     private final S3KeyStore store = new S3KeyStore(client, "bucket", TIMEOUT);
 
     @Test
+    void closingTheStoreClosesItsClient() {
+        store.close();
+
+        verify(client).close();
+    }
+
+    @Test
     void aRefusedConditionalWriteIsFalse() {
         for (int status : new int[]{412, 409}) {
             when(client.putObject(any(PutObjectRequest.class), any(RequestBody.class)))

@@ -4,18 +4,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.sync.RequestBody;
-import software.amazon.awssdk.regions.Region;
-import software.amazon.awssdk.services.s3.S3Client;
-import software.amazon.awssdk.services.s3.model.BucketVersioningStatus;
-import software.amazon.awssdk.services.s3.model.ServerSideEncryption;
 
-import java.net.URI;
 import java.time.Duration;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThatCode;
@@ -42,42 +33,22 @@ class S3KeyStoreEndToEndTest extends KeyStoreContract {
 
     private static final Duration TIMEOUT = Duration.ofSeconds(3);
 
-    private final List<String> buckets = new ArrayList<>();
-    private S3Client client;
+    private EndToEndBuckets buckets;
     private String bucket;
     private S3KeyStore store;
 
     @BeforeEach
     void setUp() {
-        client = S3Client.builder()
-                .endpointOverride(URI.create(System.getenv("SIMPLIX_S3_E2E_ENDPOINT")))
-                .region(Region.US_EAST_1)
-                .forcePathStyle(true)
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(
-                        System.getenv("SIMPLIX_S3_E2E_ACCESS_KEY"),
-                        System.getenv("SIMPLIX_S3_E2E_SECRET_KEY"))))
-                .build();
-        bucket = createBucket();
-        enableVersioning(bucket);
-        enableEncryption(bucket);
-        store = new S3KeyStore(client, bucket, TIMEOUT);
+        buckets = new EndToEndBuckets();
+        bucket = buckets.createForKeys();
+        store = new S3KeyStore(buckets.client(), bucket, TIMEOUT);
     }
 
     @AfterEach
     void removeBuckets() {
-        if (client == null) {
-            return;
+        if (buckets != null) {
+            buckets.close();
         }
-        for (String created : buckets) {
-            client.listObjectVersionsPaginator(request -> request.bucket(created)).forEach(page -> {
-                page.versions().forEach(version -> client.deleteObject(request -> request
-                        .bucket(created).key(version.key()).versionId(version.versionId())));
-                page.deleteMarkers().forEach(marker -> client.deleteObject(request -> request
-                        .bucket(created).key(marker.key()).versionId(marker.versionId())));
-            });
-            client.deleteBucket(request -> request.bucket(created));
-        }
-        client.close();
     }
 
     @Override
@@ -87,7 +58,7 @@ class S3KeyStoreEndToEndTest extends KeyStoreContract {
 
     @Override
     void writeRawRecord(String purpose, String content) {
-        client.putObject(request -> request.bucket(bucket).key("keys/" + purpose + "/version"),
+        buckets.client().putObject(request -> request.bucket(bucket).key("keys/" + purpose + "/version"),
                 RequestBody.fromString(content));
     }
 
@@ -98,10 +69,10 @@ class S3KeyStoreEndToEndTest extends KeyStoreContract {
 
     @Test
     void verifyRefusesABucketWithoutVersioning() {
-        String unversioned = createBucket();
-        enableEncryption(unversioned);
+        String unversioned = buckets.create();
+        buckets.enableEncryption(unversioned);
 
-        assertThatThrownBy(new S3KeyStore(client, unversioned, TIMEOUT)::verify)
+        assertThatThrownBy(new S3KeyStore(buckets.client(), unversioned, TIMEOUT)::verify)
                 .isInstanceOf(KeyStoreException.class)
                 .hasMessageContaining(unversioned)
                 .hasMessageContaining("versioning");
@@ -109,10 +80,10 @@ class S3KeyStoreEndToEndTest extends KeyStoreContract {
 
     @Test
     void verifyRefusesABucketWithoutDefaultEncryption() {
-        String unencrypted = createBucket();
-        enableVersioning(unencrypted);
+        String unencrypted = buckets.create();
+        buckets.enableVersioning(unencrypted);
 
-        assertThatThrownBy(new S3KeyStore(client, unencrypted, TIMEOUT)::verify)
+        assertThatThrownBy(new S3KeyStore(buckets.client(), unencrypted, TIMEOUT)::verify)
                 .isInstanceOf(KeyStoreException.class)
                 .hasMessageContaining(unencrypted)
                 .hasMessageContaining("default encryption");
@@ -122,28 +93,9 @@ class S3KeyStoreEndToEndTest extends KeyStoreContract {
     void verifyRefusesAMissingBucket() {
         String missing = "e2e-missing-" + UUID.randomUUID().toString().substring(0, 8);
 
-        assertThatThrownBy(new S3KeyStore(client, missing, TIMEOUT)::verify)
+        assertThatThrownBy(new S3KeyStore(buckets.client(), missing, TIMEOUT)::verify)
                 .isInstanceOf(KeyStoreException.class)
                 .hasMessageContaining(missing)
                 .hasMessageContaining("does not exist");
-    }
-
-    private String createBucket() {
-        String name = "e2e-" + UUID.randomUUID().toString().substring(0, 8);
-        client.createBucket(request -> request.bucket(name));
-        buckets.add(name);
-        return name;
-    }
-
-    private void enableVersioning(String name) {
-        client.putBucketVersioning(request -> request.bucket(name)
-                .versioningConfiguration(configuration -> configuration.status(BucketVersioningStatus.ENABLED)));
-    }
-
-    private void enableEncryption(String name) {
-        client.putBucketEncryption(request -> request.bucket(name)
-                .serverSideEncryptionConfiguration(configuration -> configuration.rules(rule -> rule
-                        .applyServerSideEncryptionByDefault(byDefault -> byDefault
-                                .sseAlgorithm(ServerSideEncryption.AES256)))));
     }
 }

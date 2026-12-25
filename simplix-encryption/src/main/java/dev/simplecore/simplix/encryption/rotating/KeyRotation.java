@@ -1,5 +1,6 @@
 package dev.simplecore.simplix.encryption.rotating;
 
+import dev.simplecore.simplix.encryption.config.SimpliXEncryptionProperties.Rotating;
 import dev.simplecore.simplix.encryption.rotating.KeyRotationException.Reason;
 
 import java.security.SecureRandom;
@@ -42,6 +43,13 @@ public final class KeyRotation {
         this.rotationAge = rotationAge;
         this.clock = clock;
         this.random = random;
+    }
+
+    /** @throws IllegalArgumentException when a setting is missing or wrong */
+    public static KeyRotation create(Rotating settings, KeyStore store) {
+        KeySettings checked = KeySettings.of(settings);
+        return new KeyRotation(store, checked.rules(), checked.timings(), settings.getRotationAge(),
+                Clock.systemUTC(), new SecureRandom());
     }
 
     /**

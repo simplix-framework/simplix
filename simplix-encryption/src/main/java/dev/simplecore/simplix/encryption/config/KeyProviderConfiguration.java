@@ -13,7 +13,9 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.autoconfigure.condition.NoneNestedConditions;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Conditional;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Primary;
 import org.springframework.context.annotation.Profile;
@@ -25,10 +27,11 @@ import org.springframework.vault.core.VaultTemplate;
  * Ensures only one KeyProvider is active at a time based on profiles and properties.
  * <p>
  * Priority order:
- * 1. VaultKeyProvider (prod, staging profiles)
- * 2. ManagedKeyProvider (file-based profile)
- * 3. ConfigurableKeyProvider (explicit provider=configurable)
- * 4. SimpleKeyProvider (default fallback for dev)
+ * 1. RotatingKeyProvider (explicit provider=rotating, see {@link RotatingKeyConfiguration})
+ * 2. VaultKeyProvider (prod, staging profiles)
+ * 3. ManagedKeyProvider (file-based profile)
+ * 4. ConfigurableKeyProvider (explicit provider=configurable)
+ * 5. SimpleKeyProvider (default fallback for dev)
  */
 @Configuration
 @Slf4j
@@ -60,6 +63,9 @@ public class KeyProviderConfiguration {
                 expectedProvider = "ManagedKeyProvider";
                 break;
             }
+        }
+        if ("rotating".equalsIgnoreCase(environment.getProperty("simplix.encryption.provider"))) {
+            expectedProvider = "RotatingKeyProvider";
         }
 
         log.info("  Expected KeyProvider: {}", expectedProvider);
@@ -160,9 +166,25 @@ public class KeyProviderConfiguration {
         @Bean
         @Primary
         @ConditionalOnMissingBean(KeyProvider.class)
+        @Conditional(NotRotating.class)
         public KeyProvider simpleKeyProvider() {
             log.info("✔ Creating SimpleKeyProvider bean (dev/test/default profile active)");
             return new SimpleKeyProvider();
+        }
+    }
+
+    /**
+     * Matches unless the provider is {@code rotating}. A missing bean alone would not do, since that
+     * depends on which configuration is processed first.
+     */
+    static class NotRotating extends NoneNestedConditions {
+
+        NotRotating() {
+            super(ConfigurationPhase.REGISTER_BEAN);
+        }
+
+        @ConditionalOnProperty(prefix = "simplix.encryption", name = "provider", havingValue = "rotating")
+        static class Rotating {
         }
     }
 }
