@@ -338,7 +338,7 @@ class JweKeyRotationServiceTest {
                     .build());
         }
 
-        /** Stores the active key as 2.0.11 did, with an expiry counted from its creation, a week ago. */
+        /** Stores the active key as earlier releases did, with an expiry counted from its creation, a week ago. */
         private String keyOfAWeekAgoStoredWithAnExpiry() {
             String version = service.rotateKey();
             store.expireAt(version, clock.instant().plus(RETENTION));

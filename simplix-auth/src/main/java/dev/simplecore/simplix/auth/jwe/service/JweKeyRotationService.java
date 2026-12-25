@@ -297,8 +297,8 @@ public class JweKeyRotationService {
     }
 
     /**
-     * Takes the expiry off every active key that has one. Up to 2.0.11 a key got its expiry when it
-     * was created, so the active one can be past it.
+     * Takes the expiry off every active key that has one. Earlier releases gave a key its expiry
+     * when it was created, so the active one can be past it.
      */
     private void removeExpiryOfActiveKeys() {
         for (JweKeyData key : keyStore.findAll()) {
