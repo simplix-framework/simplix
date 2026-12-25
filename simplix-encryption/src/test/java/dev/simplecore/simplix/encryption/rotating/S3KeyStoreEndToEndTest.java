@@ -5,6 +5,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import software.amazon.awssdk.core.sync.RequestBody;
+import software.amazon.awssdk.services.s3.model.ChecksumAlgorithm;
 
 import java.time.Duration;
 import java.util.UUID;
@@ -58,7 +59,8 @@ class S3KeyStoreEndToEndTest extends KeyStoreContract {
 
     @Override
     void writeRawRecord(String purpose, String content) {
-        buckets.client().putObject(request -> request.bucket(bucket).key("keys/" + purpose + "/version"),
+        buckets.client().putObject(request -> request.bucket(bucket).key("keys/" + purpose + "/version")
+                        .checksumAlgorithm(ChecksumAlgorithm.CRC32),
                 RequestBody.fromString(content));
     }
 

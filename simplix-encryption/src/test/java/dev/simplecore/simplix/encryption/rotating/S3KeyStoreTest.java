@@ -9,6 +9,8 @@ import software.amazon.awssdk.core.exception.ApiCallTimeoutException;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.BucketVersioningStatus;
+import software.amazon.awssdk.services.s3.model.ChecksumAlgorithm;
+import software.amazon.awssdk.services.s3.model.ChecksumMode;
 import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
 import software.amazon.awssdk.services.s3.model.GetBucketEncryptionRequest;
 import software.amazon.awssdk.services.s3.model.GetBucketEncryptionResponse;
@@ -33,6 +35,7 @@ import software.amazon.awssdk.services.s3.paginators.ListObjectsV2Iterable;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -113,6 +116,42 @@ class S3KeyStoreTest {
         assertThat(requests.getAllValues()).extracting(PutObjectRequest::tagging)
                 .containsExactly(null, null, "data-rule=keep");
         requests.getAllValues().forEach(S3KeyStoreTest::assertTimeout);
+    }
+
+    @Test
+    void everyWriteCarriesAChecksum() {
+        store.createRecord("encryption", VersionRecord.first());
+        store.replaceRecord("encryption", VersionRecord.first(), "\"etag\"");
+        store.createKey("encryption", "v1", new byte[32], DataRule.CONVERT);
+
+        ArgumentCaptor<PutObjectRequest> requests = ArgumentCaptor.forClass(PutObjectRequest.class);
+        verify(client, times(3)).putObject(requests.capture(), any(RequestBody.class));
+        assertThat(requests.getAllValues()).extracting(PutObjectRequest::checksumAlgorithm)
+                .containsOnly(ChecksumAlgorithm.CRC32);
+    }
+
+    @Test
+    void everyReadAsksForTheChecksum() {
+        when(client.listObjectVersionsPaginator(any(ListObjectVersionsRequest.class)))
+                .thenAnswer(call -> new ListObjectVersionsIterable(client, call.getArgument(0)));
+        when(client.listObjectVersions(any(ListObjectVersionsRequest.class))).thenReturn(
+                ListObjectVersionsResponse.builder().isTruncated(false)
+                        .versions(version("keys/encryption/v1", "old key", false),
+                                version("keys/encryption/version", "old record", false)).build());
+        when(client.getObjectAsBytes(any(GetObjectRequest.class))).thenReturn(ResponseBytes.fromByteArray(
+                GetObjectResponse.builder().eTag("etag").lastModified(Instant.EPOCH).build(), new byte[32]));
+
+        store.readRecord("encryption");
+        store.readKey("encryption", "v1");
+        store.retainedValues("encryption", "v1");
+        store.retainedRecords("encryption");
+
+        ArgumentCaptor<GetObjectRequest> reads = ArgumentCaptor.forClass(GetObjectRequest.class);
+        verify(client, times(4)).getObjectAsBytes(reads.capture());
+        assertThat(reads.getAllValues()).extracting(GetObjectRequest::versionId)
+                .containsExactly(null, null, "old key", "old record");
+        assertThat(reads.getAllValues()).extracting(GetObjectRequest::checksumMode)
+                .containsOnly(ChecksumMode.ENABLED);
     }
 
     @Test

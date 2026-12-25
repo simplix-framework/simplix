@@ -6,6 +6,8 @@ import software.amazon.awssdk.core.exception.SdkException;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.BucketVersioningStatus;
+import software.amazon.awssdk.services.s3.model.ChecksumAlgorithm;
+import software.amazon.awssdk.services.s3.model.ChecksumMode;
 import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
 import software.amazon.awssdk.services.s3.model.GetBucketEncryptionRequest;
 import software.amazon.awssdk.services.s3.model.GetBucketVersioningRequest;
@@ -217,8 +219,10 @@ public class S3KeyStore implements KeyStore, AutoCloseable {
      */
     private Optional<ResponseBytes<GetObjectResponse>> read(String key, String versionId, String action) {
         try {
+            // Has the SDK check the content, since data written with a key altered on the way cannot be read
+            // again. It can only when the storage answers the checksum: RustFS 1.0.7 with SSE-S3 does not
             return Optional.of(client.getObjectAsBytes(GetObjectRequest.builder()
-                    .bucket(bucket).key(key).versionId(versionId)
+                    .bucket(bucket).key(key).versionId(versionId).checksumMode(ChecksumMode.ENABLED)
                     .overrideConfiguration(requestConfiguration).build()));
         } catch (NoSuchKeyException e) {
             return Optional.empty();
@@ -234,7 +238,11 @@ public class S3KeyStore implements KeyStore, AutoCloseable {
 
     /** @return false when the condition of the request does not hold */
     private boolean write(PutObjectRequest.Builder builder, byte[] content, String action) {
-        PutObjectRequest request = builder.bucket(bucket).overrideConfiguration(requestConfiguration).build();
+        // For the reads to check. Without a checksum in the request, older SDK versions also compare the ETag
+        // with the MD5 of the content, which a storage that encrypts need not answer, and repeat a write
+        // that has succeeded
+        PutObjectRequest request = builder.bucket(bucket).checksumAlgorithm(ChecksumAlgorithm.CRC32)
+                .overrideConfiguration(requestConfiguration).build();
         try {
             client.putObject(request, RequestBody.fromBytes(content));
             return true;
