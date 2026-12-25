@@ -179,6 +179,34 @@ class KeyRotationTest {
     }
 
     @Test
+    void aRotationThatStoppedBeforeItPublishedGoesOnWithTheNextChange() {
+        firstKey(PURPOSE);
+        Change change = rotation.next(PURPOSE, "v1");
+        WrappingStore failing = new WrappingStore(store) {
+            @Override
+            public boolean replaceRecord(String purpose, VersionRecord record, String etag) {
+                throw new KeyStoreException("No answer");
+            }
+        };
+        assertThatThrownBy(() -> rotation(failing).rotate(change)).isInstanceOf(KeyStoreException.class);
+
+        // The key is there, and nobody else has rotated
+        assertThatThrownBy(() -> rotation.rotate(change))
+                .isInstanceOfSatisfying(KeyRotationException.class,
+                        refused -> assertThat(refused.reason()).isEqualTo(Reason.CHANGED_BY_ANOTHER))
+                .hasMessageContaining("'encryption'")
+                .hasMessageContaining("v2")
+                .hasMessageContaining("stopped before")
+                .hasMessageContaining("next change");
+        assertThat(stored(PURPOSE)).isEqualTo(VersionRecord.first());
+
+        Change next = rotation.next(PURPOSE, null);
+        assertThat(next).isEqualTo(new Change(PURPOSE, "v1", "v3"));
+        assertThat(rotation.rotate(next)).isEqualTo(new VersionRecord("v1", "v3", START.plus(DELAY)));
+        assertThat(stored(PURPOSE).current()).isEqualTo("v3");
+    }
+
+    @Test
     void aRecordWithAnotherCurrentAfterTheWriteIsLeftAlone() {
         firstKey(PURPOSE);
         Change change = rotation.next(PURPOSE, "v1");

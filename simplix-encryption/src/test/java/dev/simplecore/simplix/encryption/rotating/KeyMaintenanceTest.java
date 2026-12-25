@@ -342,7 +342,8 @@ class KeyMaintenanceTest {
         assertThat(report.deleted()).isEmpty();
         assertThat(store.listVersions(PURPOSE)).containsExactly("v1", "v2");
         assertThat(events).containsExactly(failed(PURPOSE, null, "conversion", "IllegalStateException"));
-        assertThat(output).contains(IllegalStateException.class.getName(),
+        assertThat(output).contains("current version v2, key being deleted none",
+                        IllegalStateException.class.getName(),
                         "Caused by: " + IllegalArgumentException.class.getName(), "at " + getClass().getName())
                 .doesNotContain("a stored value", "a personal value");
     }
@@ -364,7 +365,7 @@ class KeyMaintenanceTest {
     }
 
     @Test
-    void aPurposeWithoutAReadableRecordIsAnError() {
+    void aPurposeWithoutAReadableRecordIsAnError(CapturedOutput output) {
         keys(PURPOSE, "v1", "v2");
         Table table = table("member", PURPOSE).rows(1, "v1");
 
@@ -378,6 +379,7 @@ class KeyMaintenanceTest {
         assertThat(store.listVersions(PURPOSE)).containsExactly("v1", "v2");
         assertThat(events).containsExactly(failed(PURPOSE, null, "conversion", "KeyStoreException"),
                 failed(PURPOSE, null, "conversion", "KeyStoreException"));
+        assertThat(output).contains("current version unknown, key being deleted none");
     }
 
     @Test
@@ -459,7 +461,7 @@ class KeyMaintenanceTest {
     }
 
     @Test
-    void aCurrentKeyTheStoreLacksConvertsAndDeletesNothing() {
+    void aCurrentKeyTheStoreLacksConvertsAndDeletesNothing(CapturedOutput output) {
         rotated(PURPOSE, "v1", "v2");
         store.deleteKey(PURPOSE, "v2");
         Table table = table("member", PURPOSE).rows(2, "v1");
@@ -472,7 +474,25 @@ class KeyMaintenanceTest {
         assertThat(table.batches).isEmpty();
         assertThat(table.countByVersion()).containsExactly(Map.entry("v1", 2L));
         assertThat(store.listVersions(PURPOSE)).containsExactly("v1");
-        assertThat(events).containsExactly(failed(PURPOSE, null, "conversion", "KeyStoreException"));
+        // No row names v2
+        assertThat(events).containsExactly(missingCurrent(PURPOSE, "v2"),
+                failed(PURPOSE, null, "conversion", "KeyStoreException"));
+        assertThat(output.getAll().lines().filter(line -> line.contains("Rotate"))).singleElement()
+                .satisfies(line -> assertThat(line).contains("ERROR").contains("v2").contains("'encryption'")
+                        .contains("do not restart a server").contains("last copy"));
+    }
+
+    @Test
+    void aLostCurrentKeyThatRowsNameIsReportedOnce() {
+        rotated(PURPOSE, "v1", "v2");
+        store.deleteKey(PURPOSE, "v1");
+        store.deleteKey(PURPOSE, "v2");
+        table("member", PURPOSE).rows(2, "v1").rows.put("0003", "v2");
+
+        run(PURPOSE);
+
+        assertThat(events).containsExactly(missingKey(PURPOSE, "v1"), missingCurrent(PURPOSE, "v2"),
+                failed(PURPOSE, null, "conversion", "KeyStoreException"));
     }
 
     @Test
@@ -487,7 +507,8 @@ class KeyMaintenanceTest {
         assertThat(report.error()).isEqualTo("KeyStoreException");
         assertThat(report.deleted()).isEmpty();
         assertThat(store.listVersions(HASH)).containsExactly("v1");
-        assertThat(events).containsExactly(failed(HASH, null, "deletion", "KeyStoreException"));
+        assertThat(events).containsExactly(missingCurrent(HASH, "v2"),
+                failed(HASH, null, "deletion", "KeyStoreException"));
     }
 
     @Test
@@ -529,7 +550,7 @@ class KeyMaintenanceTest {
     }
 
     @Test
-    void aDeletionWhoseAnswerIsLostNamesTheKey() {
+    void aDeletionWhoseAnswerIsLostNamesTheKey(CapturedOutput output) {
         rotated(PURPOSE, "v1", "v2");
         table("member", PURPOSE);
         clock.advance(DAY);
@@ -540,6 +561,7 @@ class KeyMaintenanceTest {
         assertThat(report.deleted()).isEmpty();
         assertThat(report.error()).isEqualTo("KeyStoreException");
         assertThat(events).containsExactly(failed(PURPOSE, "v1", "deletion", "KeyStoreException"));
+        assertThat(output).contains("current version v2, key being deleted v1");
     }
 
     @Test
@@ -680,6 +702,10 @@ class KeyMaintenanceTest {
 
     private static KeyEvent missingKey(String purpose, String version) {
         return new KeyEvent(KeyEvent.Type.KEY_MISSING, purpose, version, null, null, false);
+    }
+
+    private static KeyEvent missingCurrent(String purpose, String version) {
+        return new KeyEvent(KeyEvent.Type.KEY_MISSING, purpose, version, null, "current", false);
     }
 
     /** Notes the calls of a run in {@link #log}, and refuses writes of the record when told to. */

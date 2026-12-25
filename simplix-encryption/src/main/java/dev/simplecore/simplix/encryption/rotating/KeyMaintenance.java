@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -37,6 +38,9 @@ public final class KeyMaintenance {
     private static final String CONVERSION = "conversion";
     private static final String DELETION = "deletion";
     private static final int REPORTED_IDS = 10;
+
+    /** Reason of a missing key that is the one to write with. */
+    private static final String CURRENT = "current";
 
     /**
      * @param deletionDelay Time after a switch before which no key is deleted
@@ -196,8 +200,9 @@ public final class KeyMaintenance {
             try {
                 state = maintain(stop);
             } catch (RuntimeException e) {
-                log.error("✖ The {} of the keys of purpose '{}' ended with an error: {}", job, purpose,
-                        traceWithoutMessages(e));
+                log.error("✖ The {} of the keys of purpose '{}' ended with an error, current version {}, key being "
+                                + "deleted {}: {}", job, purpose, toVersion == null ? "unknown" : toVersion,
+                        deleting == null ? "none" : deleting, traceWithoutMessages(e));
                 // The message stays out of the report: that of a database can quote a stored value
                 error = e.getClass().getSimpleName();
             }
@@ -227,6 +232,8 @@ public final class KeyMaintenance {
             }
             // Data moved to a lost key would be unreadable, and the older keys are the last ones there are
             if (!reportMissing().contains(toVersion)) {
+                log.error("✖ The key store has lost the current key {} of purpose '{}'. Rotate the purpose now and do "
+                        + "not restart a server: the running servers hold the last copy of the key", toVersion, purpose);
                 throw new KeyStoreException("The key " + toVersion + " of purpose '" + purpose
                         + "' is not in the key store");
             }
@@ -247,12 +254,15 @@ public final class KeyMaintenance {
 
         /** @return the versions the store has keys of */
         private List<String> reportMissing() {
-            Map<String, Long> rows = count(usagesOf(purpose));
+            Set<String> needed = new TreeSet<>(VersionRecord.BY_NUMBER);
+            needed.addAll(count(usagesOf(purpose)).keySet());
+            // The servers write with it, also while no row names it yet
+            needed.add(toVersion);
             // Listed after the count: a version that rows name has its key by then
             List<String> versions = store.listVersions(purpose);
-            rows.keySet().removeAll(versions);
-            rows.keySet().forEach(version -> send(
-                    new KeyEvent(KeyEvent.Type.KEY_MISSING, purpose, version, null, null, false)));
+            needed.removeAll(versions);
+            needed.forEach(version -> send(new KeyEvent(KeyEvent.Type.KEY_MISSING, purpose, version, null,
+                    version.equals(toVersion) ? CURRENT : null, false)));
             return versions;
         }
 

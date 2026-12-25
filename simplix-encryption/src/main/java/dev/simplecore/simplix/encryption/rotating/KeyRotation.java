@@ -100,9 +100,17 @@ public final class KeyRotation {
     /**
      * Makes the key of {@link Change#to()}, and publishes it once it reads back as written.
      *
+     * <p>A change is good for one attempt. After a failed one ask {@link #next} for the next change, whose
+     * {@link Change#from()} is the current version: when it is still the old one, the key was not replaced, and
+     * the next change can be carried out.
+     *
      * @param change Answer of {@link #next} or {@link #due}
      * @return the version record as written
-     * @throws KeyRotationException     when another rotation got ahead or the key reads back differently
+     * @throws KeyRotationException     when another rotation got ahead, there is a key of the new version
+     *                                  already, or the key reads back differently
+     * @throws KeyStoreException        when the store cannot be read or written. The rotation may have been
+     *                                  published all the same, when only the answer of the store was lost: the
+     *                                  version record tells
      * @throws IllegalArgumentException when the purpose has no data rule
      */
     public VersionRecord rotate(Change change) {
@@ -117,7 +125,9 @@ public final class KeyRotation {
     private void createKey(Change change, DataRule rule) {
         NewKeys.Result result = NewKeys.create(store, random, change.purpose(), change.to(), rule);
         if (result == NewKeys.Result.NAME_TAKEN) {
-            throw changedByAnother(change);
+            throw new KeyRotationException(Reason.CHANGED_BY_ANOTHER, "There is a key " + change.to()
+                    + " of purpose '" + change.purpose() + "' already, made by another rotation or by one that "
+                    + "stopped before it was published. Ask for the next change");
         }
         if (result == NewKeys.Result.READS_BACK_DIFFERENTLY) {
             throw new KeyRotationException(Reason.READ_BACK_DIFFERS, "The key " + change.to() + " of purpose '"

@@ -26,7 +26,11 @@ public class KeyRotationException extends SimpliXGeneralException {
         /** The new key does not read back as it was written; it stays unused. */
         READ_BACK_DIFFERS,
 
-        /** Another rotation got ahead. The next change has to be asked for again. */
+        /**
+         * Another rotation got ahead, or an earlier attempt stored the new key and stopped before it was
+         * published. Ask {@link KeyRotation#next} for the next change: when the current version has not
+         * changed, the key was not replaced, and that change can be carried out.
+         */
         CHANGED_BY_ANOTHER
     }
 

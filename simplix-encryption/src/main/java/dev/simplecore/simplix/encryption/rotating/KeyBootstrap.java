@@ -90,6 +90,7 @@ public final class KeyBootstrap {
      *                               the thread is interrupted while it waits
      */
     public void start(KeyRing ring) {
+        warnOfPurposesWithoutUsage();
         rules.keySet().forEach(this::ensureFirstKey);
         requireUsedVersions();
         allowMissing.keySet().stream()
@@ -99,6 +100,13 @@ public final class KeyBootstrap {
                 .ifPresent(this::awaitSwitch);
         ring.poll();
         requireAvailable(ring);
+    }
+
+    private void warnOfPurposesWithoutUsage() {
+        Set<String> uncounted = new TreeSet<>(rules.keySet());
+        usages().forEach(usage -> uncounted.remove(usage.purpose()));
+        uncounted.forEach(purpose -> log.warn("⚠ No KeyUsage is registered for key purpose '{}': a lost or wrong key "
+                + "store cannot be told from a new environment, and no key of the purpose is ever deleted", purpose));
     }
 
     private void awaitSwitch(Instant switchAt) {
@@ -159,10 +167,16 @@ public final class KeyBootstrap {
         }
         requireNewEnvironment(purpose, versions, rows);
         String first = VersionRecord.first().current();
-        // A name taken meanwhile holds the first key another server has made
-        if (versions.isEmpty()
-                && NewKeys.create(store, random, purpose, first, rule) == NewKeys.Result.READS_BACK_DIFFERENTLY) {
-            throw readsBackDifferently(purpose, first);
+        if (versions.isEmpty()) {
+            NewKeys.Result result = NewKeys.create(store, random, purpose, first, rule);
+            if (result == NewKeys.Result.READS_BACK_DIFFERENTLY) {
+                throw readsBackDifferently(purpose, first);
+            }
+            // A name taken meanwhile holds the first key another server has made
+            if (result == NewKeys.Result.MADE) {
+                log.info("ℹ Made the first key {} of purpose '{}', since the key store holds none and no row names one",
+                        first, purpose);
+            }
         }
         // A record another server has written meanwhile says the same
         store.createRecord(purpose, VersionRecord.first());
@@ -203,10 +217,11 @@ public final class KeyBootstrap {
             }
         }));
         if (!refused.isEmpty()) {
-            throw new IllegalStateException("Rows name key versions that the key store does not hold. Bring the "
-                    + "bucket or directory of the key store back with these keys. To start without one, which "
-                    + "leaves the data made with it unreadable, set what is named with it, several separated by "
-                    + "commas:" + refused);
+            throw new IllegalStateException("Rows name key versions that the key store does not hold. Restore a key "
+                    + "that was deleted within the recovery time (KeyRestore.restore). Otherwise bring the bucket or "
+                    + "directory of the key store back that holds it. When neither is possible, start without the "
+                    + "key: the data made with it stays unreadable. For that, set what is named with it, several "
+                    + "separated by commas:" + refused);
         }
     }
 
@@ -320,18 +335,20 @@ public final class KeyBootstrap {
                 + named + ". ";
         if (versions.isEmpty()) {
             throw new IllegalStateException(found + "The key store is lost or has been replaced, and a new key "
-                    + "could not read these rows. Bring the bucket or directory of the key store back. "
-                    + startWithout(purpose, rows));
+                    + "could not read these rows. Restore the keys when they were deleted within the recovery time "
+                    + "(KeyRestore.restore for each, then KeyRestore.restoreRecord). Otherwise bring the bucket or "
+                    + "directory of the key store back. " + startWithout(purpose, rows));
         }
-        throw new IllegalStateException(found + "Restore the version record.");
+        throw new IllegalStateException(found + "Restore the version record (KeyRestore.restoreRecord), or bring the "
+                + "bucket or directory of the key store back that holds it.");
     }
 
     private static String startWithout(String purpose, Map<String, Long> rows) {
         if (rows.containsKey(INVALID)) {
             return "No setting starts without the rows whose version is no key version.";
         }
-        return "To start without these keys, which leaves the data made with them unreadable, set "
-                + KeySettings.ALLOW_MISSING + "=" + rows.keySet().stream()
+        return "When neither is possible, start without these keys: the data made with them stays unreadable. For "
+                + "that, set " + KeySettings.ALLOW_MISSING + "=" + rows.keySet().stream()
                 .map(version -> purpose + ":" + version)
                 .collect(Collectors.joining(",")) + ".";
     }

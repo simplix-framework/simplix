@@ -1,6 +1,9 @@
 package dev.simplecore.simplix.encryption.rotating;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 
 import java.security.SecureRandom;
 import java.time.Duration;
@@ -24,6 +27,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+@ExtendWith(OutputCaptureExtension.class)
 class KeyBootstrapTest {
 
     private static final String PURPOSE = "encryption";
@@ -54,6 +58,19 @@ class KeyBootstrapTest {
     }
 
     @Test
+    void theMakingOfAFirstKeyIsLogged(CapturedOutput output) {
+        keys(HASH, "v1");
+
+        bootstrap(store).ensureFirstKey(PURPOSE);
+        bootstrap(store).ensureFirstKey(PURPOSE);
+        // Only the record of this one is missing
+        bootstrap(store).ensureFirstKey(HASH);
+
+        assertThat(output.getAll().lines().filter(line -> line.contains("first key"))).singleElement()
+                .satisfies(line -> assertThat(line).contains("INFO").contains("'encryption'").contains("v1"));
+    }
+
+    @Test
     void v1WithoutARecordIsCompleted() {
         keys(PURPOSE, "v1");
 
@@ -74,7 +91,9 @@ class KeyBootstrapTest {
                 .hasMessageContaining(PURPOSE)
                 .hasMessageContaining("v1 (3 rows)")
                 .hasMessageContaining("v2 (4 rows)")
-                .hasMessageContaining("bucket or directory");
+                .satisfies(refused -> assertThat(refused.getMessage()).containsSubsequence("recovery time",
+                        "KeyRestore.restore", "KeyRestore.restoreRecord", "bucket or directory",
+                        "stays unreadable", SETTING + "encryption:v1,encryption:v2"));
 
         assertThat(store.readRecord(PURPOSE)).isEmpty();
         assertThat(store.listVersions(PURPOSE)).isEmpty();
@@ -88,7 +107,8 @@ class KeyBootstrapTest {
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining(PURPOSE)
                 .hasMessageContaining("v1, v2")
-                .hasMessageContaining("Restore the version record");
+                .satisfies(refused -> assertThat(refused.getMessage()).containsSubsequence(
+                        "Restore the version record", "KeyRestore.restoreRecord", "bucket or directory"));
 
         assertThat(store.readRecord(PURPOSE)).isEmpty();
         assertThat(store.listVersions(PURPOSE)).containsExactly("v1", "v2");
@@ -203,7 +223,8 @@ class KeyBootstrapTest {
                 .hasMessageContaining(SETTING + "encryption:v3")
                 .hasMessageContaining("'member-hash' version v2 (1 rows")
                 .hasMessageContaining(SETTING + "member-hash:v2")
-                .hasMessageContaining("bucket or directory");
+                .satisfies(refused -> assertThat(refused.getMessage()).containsSubsequence("recovery time",
+                        "KeyRestore.restore", "bucket or directory", "stays unreadable", SETTING));
         assertThat(events).containsExactlyInAnyOrder(missing(PURPOSE, "v3", false), missing(HASH, "v2", false));
     }
 
@@ -616,6 +637,17 @@ class KeyBootstrapTest {
             assertThat(ring.current(PURPOSE).version()).isEqualTo("v1");
             assertThat(ring.current(HASH).version()).isEqualTo("v1");
         }
+    }
+
+    @Test
+    void aPurposeWithoutAUsageIsWarnedOfOnceAStart(CapturedOutput output) {
+        usage("member", PURPOSE, Map.of());
+        try (KeyRing ring = ring(Map.of())) {
+            bootstrap(store).start(ring);
+        }
+
+        assertThat(output.getAll().lines().filter(line -> line.contains("KeyUsage"))).singleElement()
+                .satisfies(line -> assertThat(line).contains("WARN").contains("'member-hash'"));
     }
 
     @Test
