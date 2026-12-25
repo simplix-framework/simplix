@@ -159,11 +159,11 @@ public class DatabaseJweKeyStore implements JweKeyStore {
 
 - `findCurrent` returns the newest active key by `createdAt`. A rotation that was cut off can leave two active keys, and with the older one every later rotation would look like one another instance has done.
 - `expireAt` sets when a replaced key expires, and takes the expiry off an active one. The default implementation reads the key and passes it to `save`, so override it when your `save` only inserts. One update of `expires_at` alone, as above, cannot undo a change made at the same moment.
-- The column `expires_at` has to accept `null`. Where the database refuses it with the SQLState 23000, the refusal looks like the unique constraint of the marker: the rotation logs that another instance was first, and no key is made.
+- The column `expires_at` has to accept `null`. Where the database refuses it, `rotateKey()` throws a `JweKeyException`, and no key is made.
 - The marker of a rotation has 33 characters or more. In a column that is too short, no key can be replaced.
 - `findExpired` returns the keys that may be deleted. Return only keys that are no longer active and past `expiresAt`, as the repository method above does. A key without an expiry has not expired.
 - `deleteByVersion` and `findExpired` have default implementations that delete nothing. A store that leaves them out keeps every key for ever. `deleteExpired()`, which `cleanupExpiredKeys()` calls, has a default implementation as well: it deletes each key `findExpired()` returns with `deleteByVersion` and returns how many were deleted. Override it when the store can delete them with one statement.
-- The unique constraint on `initialization_marker` lets only one instance insert a key when several start or rotate together; the others read the key that was stored.
+- The unique constraint on `initialization_marker` lets only one instance insert a key when several start or rotate together; the others read the key that was stored. A refused key counts as the rotation of another instance only when the store shows it: with a key of the same marker, or with a current key other than the replaced one. Any other refusal is thrown.
 
 ## Step 2. Switch key rolling on
 
@@ -214,7 +214,7 @@ public class JweKeyRotationJob {
 }
 ```
 
-`rotateKey()` creates a key, makes it the active one, sets when the replaced key expires and returns the new version. It returns `null` when another instance has made the new key at the same moment. When it throws after the new key was stored, that key is in use, and the next rotation completes what is missing. A cleanup that fails is only logged.
+`rotateKey()` creates a key, makes it the active one, sets when the replaced key expires and returns the new version. It returns `null` when the store shows that another instance has made the new key at the same moment. When it throws after the new key was stored, that key is in use, and the next rotation completes what is missing. A cleanup that fails is only logged.
 
 `cleanupExpiredKeys()` deletes the keys whose `expiresAt` has passed and returns how many. It never deletes the active key. The lock keeps several instances from rotating at the same moment; see [simplix-scheduler](../../../simplix-scheduler/README.md).
 
@@ -250,13 +250,61 @@ Every instance reads the keys from the same store. An instance that meets a toke
 
 The key pairs are stored encrypted with the current key of simplix-encryption. With its [rotating provider](../../../simplix-encryption/docs/en/rotating-keys.md) that key is replaced as well, and the stored key pairs have to move to the new one.
 
-> ⚠ Register a `KeyUsage` of the purpose `encryption` for the table `jwe_keys`. Without it the maintenance deletes an encryption key that the login keys still need: after the next start no token can be read or issued.
+> ⚠ Register a `KeyUsage` of the purpose `encryption` for the table `jwe_keys`, in every application and in every release that shares the key store. Without it the maintenance deletes an encryption key that the login keys still need, a day after the next switch by default: after the next start no token can be read or issued.
 
-Write it like the example for an encrypted column on that page, with two differences: `countByVersion` counts the versions in `encrypted_public_key` and in `encrypted_private_key`, and `convert` encrypts both columns of a row anew in one `UPDATE`.
+Write it like the example for an encrypted column on that page, with two differences.
 
-When the encryption key of the active login key is lost for good, call `rotateKey()` after the start. It makes a new login key without reading the old one, and all users sign in again.
+- `countByVersion` counts the versions in `encrypted_public_key` and in `encrypted_private_key`.
+- `convert` encrypts both columns of a row anew in one `UPDATE`, which compares the old values of both. A row whose encryption key is declared missing stays as it is and is reported as a `Failure`.
 
-While the encryption key is unavailable for a time, an instance keeps the login keys it holds in memory and goes on reading and encrypting tokens with them. A request that needs a key it does not hold is answered with 503: see [Issuing and refreshing tokens](./issuing-and-refreshing-tokens.md).
+When the key store has lost the current encryption key, which the maintenance reports as `KEY_MISSING` with the reason `current`, rotate the purpose `encryption` at once and restart no instance until the maintenance has moved the rows. The running instances hold the last copy of the key.
+
+### After the loss of the encryption key
+
+The application then starts with the setting `allow-missing` of simplix-encryption only, and the login keys stored under the lost key cannot be read. The log says so.
+
+```text
+None of the 1 stored JWE keys can be loaded. When the key they are encrypted with is lost for good, call JweKeyRotationService.rotateKey() once: it makes a new JWE key, and everybody has to sign in again
+```
+
+Call `rotateKey()` once after the start. It makes a new login key without reading the old ones, and all users sign in again.
+
+### After a leak of the encryption key
+
+Whoever has the leaked encryption key and a copy of `jwe_keys`, for example from a backup, has the login keys. With them they can read tokens, and make tokens for any user that the application accepts. The rotation of the encryption key does not end this, since the maintenance only encrypts the same login keys anew. `rotateKey()` alone does not end it either: the application accepts every login key that is stored, whether it is active or not, and one an instance holds in memory until `refresh()` finds that it is no longer stored.
+
+1. Rotate the encryption key, and wait for its switch, so that the new login key is stored under the new one.
+2. Make a new login key, and delete the replaced ones. Your `JweKeyStore` has to implement `deleteByVersion` for this.
+3. Call `refresh()` on every instance, or restart it. The instance accepts the replaced keys until then.
+
+```java
+@Component
+@RequiredArgsConstructor
+public class LoginKeyReplacement {
+
+    private final JweKeyRotationService rotationService;
+    private final JweKeyStore keyStore;
+    private final DatabaseJweKeyProvider keyProvider;
+
+    // Signs everybody out: no token of an earlier key is accepted afterwards
+    public void replaceAll() {
+        rotationService.rotateKey();
+        String current = keyStore.findCurrent().orElseThrow().getVersion();
+        for (JweKeyData key : keyStore.findAll()) {
+            if (!key.getVersion().equals(current)) {
+                keyStore.deleteByVersion(key.getVersion());
+            }
+        }
+        keyProvider.refresh();
+    }
+}
+```
+
+The class covers the second step, and the third one for the instance that runs it. The other instances follow with the `refresh()` of the job above, five minutes later at most. All users sign in again.
+
+### While the encryption key is unavailable
+
+An instance keeps the login keys it holds in memory and goes on reading and encrypting tokens with them. A request that needs a key it does not hold is answered with 503: see [Issuing and refreshing tokens](./issuing-and-refreshing-tokens.md).
 
 ## Related documents
 
