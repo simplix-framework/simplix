@@ -257,7 +257,7 @@ Write it like the example for an encrypted column on that page, with two differe
 - `countByVersion` counts the versions in `encrypted_public_key` and in `encrypted_private_key`.
 - `convert` encrypts both columns of a row anew in one `UPDATE`, which compares the old values of both. A row whose encryption key is declared missing stays as it is and is reported as a `Failure`.
 
-When the key store has lost the current encryption key, which the maintenance reports as `KEY_MISSING` with the reason `current`, rotate the purpose `encryption` at once and restart no instance until the maintenance has moved the rows. The running instances hold the last copy of the key.
+When the key store has lost the current encryption key, which the maintenance reports as `KEY_MISSING` with the reason `current`, rotate the purpose `encryption` once now. Restart no instance and do not rotate again until the maintenance has moved the rows. The running instances hold the last copy of the key.
 
 ### After the loss of the encryption key
 
