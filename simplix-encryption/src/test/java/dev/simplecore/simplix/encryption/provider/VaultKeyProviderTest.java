@@ -343,10 +343,28 @@ class VaultKeyProviderTest {
             // The first part of a stored text that was never encrypted
             Throwable refused = catchThrowable(() -> provider.getKey("Kims"));
 
-            assertThat(refused).hasMessageContaining("Failed to get key from Vault");
+            assertThat(refused).hasMessageContaining("Failed to get key from Vault")
+                .hasMessageContaining("not of the form v<number>");
             assertThat(Throwables.getStackTrace(refused)).doesNotContain("Kims");
-            assertThat(output).contains("Failed to retrieve key version: v7", "I/O error on GET request")
+            assertThat(output).contains("Failed to retrieve key version: v7", "not of the form v<number>")
                 .doesNotContain("Kims");
+        }
+
+        @Test
+        @DisplayName("Should log an error with its stack and causes, and without their messages")
+        void shouldLogAnErrorWithoutMessages(CapturedOutput output) {
+            when(vaultTemplate.read(anyString())).thenThrow(new IllegalStateException("outer text",
+                new IllegalArgumentException("inner text")));
+
+            assertThatThrownBy(() -> provider.getKey("v7")).hasRootCauseMessage("inner text");
+            assertThatThrownBy(() -> provider.getKey("prod-2026")).hasNoCause();
+
+            assertThat(output.getAll().lines().filter(line -> line.contains("Failed to retrieve key version")))
+                .hasSize(2).allSatisfy(line -> assertThat(line).contains("java.lang.IllegalStateException"));
+            assertThat(output.getAll().lines().filter(line ->
+                line.equals("Caused by: java.lang.IllegalArgumentException"))).hasSize(2);
+            assertThat(output).contains("\tat " + VaultKeyProvider.class.getName() + ".getKey")
+                .doesNotContain("outer text", "inner text", "prod-2026");
         }
     }
 
