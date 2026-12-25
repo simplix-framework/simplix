@@ -11,6 +11,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -188,19 +189,19 @@ class KeyBootstrapTest {
         keys(PURPOSE, "v1");
         usage("member", PURPOSE, Map.of("v1", 5L, "v3", 2L));
         usage("staff", PURPOSE, Map.of("v3", 1L));
-        usage("card", HASH, Map.of("x", 1L));
+        usage("card", HASH, Map.of("v2", 1L));
 
         assertThat(bootstrap(store).missingVersions())
-                .isEqualTo(Map.of(PURPOSE, Map.of("v3", 3L), HASH, Map.of("x", 1L)));
+                .isEqualTo(Map.of(PURPOSE, Map.of("v3", 3L), HASH, Map.of("v2", 1L)));
         assertThat(events).isEmpty();
         assertThatThrownBy(() -> bootstrap(store).requireUsedVersions())
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("'encryption' version v3 (3 rows")
                 .hasMessageContaining(SETTING + "encryption:v3")
-                .hasMessageContaining("'member-hash' version x (1 rows")
-                .hasMessageContaining(SETTING + "member-hash:x")
+                .hasMessageContaining("'member-hash' version v2 (1 rows")
+                .hasMessageContaining(SETTING + "member-hash:v2")
                 .hasMessageContaining("bucket or directory");
-        assertThat(events).containsExactlyInAnyOrder(missing(PURPOSE, "v3", false), missing(HASH, "x", false));
+        assertThat(events).containsExactlyInAnyOrder(missing(PURPOSE, "v3", false), missing(HASH, "v2", false));
     }
 
     @Test
@@ -375,6 +376,142 @@ class KeyBootstrapTest {
         assertThat(events).containsExactly(replaced("v2"));
     }
 
+    @Test
+    void aStoreLostWholeStartsWhenEveryVersionIsAllowed() {
+        usage("member", PURPOSE, Map.of("v1", 2L, "v3", 1L));
+        KeyBootstrap bootstrap = bootstrap(store, Map.of(PURPOSE, Set.of("v1", "v3")));
+
+        bootstrap.ensureFirstKey(PURPOSE);
+
+        assertThat(store.readRecord(PURPOSE)).isEmpty();
+        assertThat(store.listVersions(PURPOSE)).isEmpty();
+        bootstrap.requireUsedVersions();
+        assertThat(events).containsExactly(missing(PURPOSE, "v1", true), missing(PURPOSE, "v3", true));
+        events.clear();
+
+        assertThat(bootstrap.replaceMissingCurrent(PURPOSE)).contains(SWITCH);
+
+        assertThat(record(PURPOSE)).isEqualTo(new VersionRecord("v3", "v4", SWITCH));
+        assertThat(store.listVersions(PURPOSE)).containsExactly("v4");
+        assertThat(store.readKey(PURPOSE, "v4").orElseThrow().value()).hasSize(32).isNotEqualTo(new byte[32]);
+        assertThat(store.readRuleTag(PURPOSE, "v4")).contains("convert");
+        assertThat(events).containsExactly(replaced("v4"));
+    }
+
+    @Test
+    void aStoreLostWholeIsRefusedWhenOneVersionIsNotAllowed() {
+        usage("member", PURPOSE, Map.of("v1", 2L, "v3", 1L));
+        KeyBootstrap bootstrap = bootstrap(store, Map.of(PURPOSE, Set.of("v3")));
+
+        assertThatThrownBy(() -> bootstrap.ensureFirstKey(PURPOSE))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("v1 (2 rows)")
+                .hasMessageContaining("v3 (1 rows)")
+                .hasMessageContaining("bucket or directory")
+                .hasMessageContaining(SETTING + "encryption:v1,encryption:v3");
+        assertThat(bootstrap.replaceMissingCurrent(PURPOSE)).isEmpty();
+
+        assertThat(store.readRecord(PURPOSE)).isEmpty();
+        assertThat(store.listVersions(PURPOSE)).isEmpty();
+        assertThat(events).isEmpty();
+    }
+
+    @Test
+    void noKeyIsMadeWithoutARecordUnlessTheStoreIsLostWhole() {
+        Map<String, Set<String>> allowed = Map.of(PURPOSE, Set.of("v1"), HASH, Set.of("v1"));
+        // Nothing names a key: the first key is what is due
+        assertThat(bootstrap(store, allowed).replaceMissingCurrent(PURPOSE)).isEmpty();
+        // A key is there: the record can be restored
+        keys(HASH, "v2");
+        usage("card", HASH, Map.of("v1", 1L));
+        assertThatThrownBy(() -> bootstrap(store, allowed).ensureFirstKey(HASH))
+                .hasMessageContaining("Restore the version record");
+        assertThat(bootstrap(store, allowed).replaceMissingCurrent(HASH)).isEmpty();
+
+        assertThat(store.readRecord(PURPOSE)).isEmpty();
+        assertThat(store.listVersions(PURPOSE)).isEmpty();
+        assertThat(store.readRecord(HASH)).isEmpty();
+        assertThat(store.listVersions(HASH)).containsExactly("v2");
+    }
+
+    @Test
+    void twoServersForcedAtOnceAfterALostStoreMakeOneRecord() throws Exception {
+        // Both have found the store empty before either makes its key
+        CountDownLatch both = new CountDownLatch(2);
+        InMemoryKeyStore shared = new InMemoryKeyStore(clock) {
+            @Override
+            public boolean createKey(String purpose, String version, byte[] value, DataRule rule) {
+                both.countDown();
+                await(both);
+                return super.createKey(purpose, version, value, rule);
+            }
+        };
+        usage("member", PURPOSE, Map.of("v3", 1L));
+        Map<String, Set<String>> allowed = Map.of(PURPOSE, Set.of("v3"));
+        ExecutorService threads = Executors.newFixedThreadPool(2);
+        try {
+            List<Future<Optional<Instant>>> results = threads.invokeAll(List.of(
+                    () -> bootstrap(shared, allowed).replaceMissingCurrent(PURPOSE),
+                    () -> bootstrap(shared, allowed).replaceMissingCurrent(PURPOSE)));
+
+            assertThat(results.get(0).get()).contains(SWITCH);
+            assertThat(results.get(1).get()).contains(SWITCH);
+        } finally {
+            threads.shutdownNow();
+        }
+        VersionRecord record = shared.readRecord(PURPOSE).orElseThrow().parsed();
+        assertThat(record.previous()).isEqualTo("v3");
+        assertThat(shared.listVersions(PURPOSE)).contains(record.current());
+        assertThat(events).containsExactly(replaced(record.current()));
+    }
+
+    @Test
+    void aNameTakenBeforeTheRecordIsThereIsPassedOver() {
+        InMemoryKeyStore contested = new InMemoryKeyStore(clock) {
+            private boolean taken;
+
+            @Override
+            public boolean createKey(String purpose, String version, byte[] value, DataRule rule) {
+                if (!taken) {
+                    // Another server has made its key and not yet written the record
+                    taken = true;
+                    super.createKey(purpose, version, new byte[32], rule);
+                }
+                return super.createKey(purpose, version, value, rule);
+            }
+        };
+        usage("member", PURPOSE, Map.of("v3", 1L));
+
+        assertThat(bootstrap(contested, Map.of(PURPOSE, Set.of("v3"))).replaceMissingCurrent(PURPOSE))
+                .contains(SWITCH);
+
+        assertThat(contested.readRecord(PURPOSE).orElseThrow().parsed())
+                .isEqualTo(new VersionRecord("v3", "v5", SWITCH));
+        assertThat(events).containsExactly(replaced("v5"));
+    }
+
+    @Test
+    void aVersionTextThatIsNoVersionIsNeverRepeated() {
+        usage("member", PURPOSE, Map.of("kim@example.com", 2L, "010-1234-5678", 1L));
+        KeyBootstrap bootstrap = bootstrap(store, Map.of(PURPOSE, Set.of("invalid", "kim@example.com")));
+
+        assertThat(bootstrap.missingVersions()).isEqualTo(Map.of(PURPOSE, Map.of("invalid", 3L)));
+        assertThatThrownBy(bootstrap::requireUsedVersions)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("version invalid (3 rows")
+                .hasMessageNotContaining("kim")
+                .hasMessageNotContaining("010")
+                .hasMessageNotContaining(SETTING + "encryption:invalid");
+        assertThat(events).containsExactly(missing(PURPOSE, "invalid", false));
+        assertThatThrownBy(() -> bootstrap.ensureFirstKey(PURPOSE))
+                .hasMessageContaining("invalid (3 rows)")
+                .hasMessageNotContaining("kim")
+                .hasMessageNotContaining("010")
+                .hasMessageNotContaining("encryption:invalid");
+        assertThat(bootstrap.replaceMissingCurrent(PURPOSE)).isEmpty();
+        assertThat(store.listVersions(PURPOSE)).isEmpty();
+    }
+
     private KeyBootstrap bootstrap(KeyStore keyStore) {
         return bootstrap(keyStore, Map.of());
     }
@@ -410,6 +547,14 @@ class KeyBootstrapTest {
 
     private static KeyEvent replaced(String version) {
         return new KeyEvent(KeyEvent.Type.KEY_REPLACED, PURPOSE, version, null, null, true);
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            assertThat(latch.await(10, TimeUnit.SECONDS)).isTrue();
+        } catch (InterruptedException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private static void await(CyclicBarrier barrier) {

@@ -3,6 +3,7 @@ package dev.simplecore.simplix.encryption.rotating;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -15,7 +16,8 @@ import java.util.stream.Collectors;
 /**
  * What a server does to the keys before it accepts requests: it makes the first key of a new
  * environment, refuses to start when data names a key the store lacks, and makes a new key in the
- * place of a lost current one that the operator has declared missing.
+ * place of a lost current one that the operator has declared missing, also when the store is lost with
+ * all keys and records.
  *
  * <p>Several servers may do this at the same time without a lock between them: the conditional writes
  * of the {@link KeyStore} let one through. A lost or replaced key store is never taken for a new
@@ -24,6 +26,9 @@ import java.util.stream.Collectors;
 public final class KeyBootstrap {
 
     private static final String ALLOW_MISSING = "simplix.encryption.rotating.allow-missing";
+
+    /** Stands for every version text of a row that is no version: it may be anything, personal data too. */
+    private static final String INVALID = "invalid";
 
     private final KeyStore store;
     private final Map<String, DataRule> rules;
@@ -59,7 +64,9 @@ public final class KeyBootstrap {
 
     /**
      * Makes the first key and the version record of a purpose that has no record, when the store and
-     * the data show a new environment. A record that exists is left as it is, readable or not.
+     * the data show a new environment. A record that exists is left as it is, readable or not. Nothing is
+     * made either when the store holds no key and every version the rows name is declared missing:
+     * {@link #replaceMissingCurrent} answers that.
      *
      * @throws IllegalStateException    when the store has lost keys or the record, so that no key may be
      *                                  made, or the new key reads back differently
@@ -78,6 +85,9 @@ public final class KeyBootstrap {
             return;
         }
         List<String> versions = store.listVersions(purpose);
+        if (versions.isEmpty() && allAllowed(purpose, rows)) {
+            return;
+        }
         requireNewEnvironment(purpose, versions, rows);
         String first = VersionRecord.first().current();
         // A name taken meanwhile holds the first key another server has made
@@ -89,7 +99,10 @@ public final class KeyBootstrap {
         store.createRecord(purpose, VersionRecord.first());
     }
 
-    /** @return per purpose, the versions that rows name and the store has no key of, with their rows */
+    /**
+     * @return per purpose, the versions that rows name and the store has no key of, with their rows; the
+     *         rows whose version text is no version are summed as {@code invalid}
+     */
     public Map<String, Map<String, Long>> missingVersions() {
         Map<String, Map<String, Long>> used = new TreeMap<>();
         for (KeyUsage usage : usages()) {
@@ -113,8 +126,11 @@ public final class KeyBootstrap {
             events.accept(new KeyEvent(KeyEvent.Type.KEY_MISSING, purpose, version, null, null, forced));
             if (!forced) {
                 refused.append("\n  purpose '").append(purpose).append("' version ").append(version)
-                        .append(" (").append(rows).append(" rows, setting ").append(ALLOW_MISSING)
-                        .append('=').append(purpose).append(':').append(version).append(')');
+                        .append(" (").append(rows).append(" rows, ")
+                        .append(INVALID.equals(version)
+                                ? "whose version is no key version: no setting starts without them"
+                                : "setting " + ALLOW_MISSING + "=" + purpose + ":" + version)
+                        .append(')');
             }
         }));
         if (!refused.isEmpty()) {
@@ -130,6 +146,9 @@ public final class KeyBootstrap {
      * Its version is above every one in the store, the record and the rows. The record keeps the lost
      * version as {@code previous} until the switch, since servers that still run may hold its key.
      *
+     * <p>A store that is lost whole has no record. When rows name keys and all of them are declared
+     * missing, the record is made, with the highest version the rows name as the lost one.
+     *
      * @return the instant of the switch the start has to wait for, also when another server has made
      *         the key already; empty when there is nothing to wait for
      * @throws IllegalStateException    when the new key reads back differently
@@ -138,35 +157,51 @@ public final class KeyBootstrap {
     public Optional<Instant> replaceMissingCurrent(String purpose) {
         DataRule rule = rule(purpose);
         String made = null;
+        // A name found taken: keys that are in the store from then on are those of other servers
+        boolean contested = false;
         while (true) {
             Optional<KeyStore.StoredRecord> stored = store.readRecord(purpose);
-            if (stored.isEmpty()) {
-                return Optional.empty();
+            VersionRecord record;
+            Map<String, Long> rows;
+            if (stored.isPresent()) {
+                record = stored.get().parsed();
+                // Only the maker of a key publishes it: the write went through and its answer was lost
+                if (record.current().equals(made)) {
+                    return replaced(purpose, record);
+                }
+                if (store.readKey(purpose, record.current()).isPresent()) {
+                    return pendingReplacement(purpose, record);
+                }
+                if (!allowed(purpose, record.current())) {
+                    return Optional.empty();
+                }
+                rows = rows(purpose);
+            } else {
+                rows = rows(purpose);
+                if (!allAllowed(purpose, rows) || !contested && !store.listVersions(purpose).isEmpty()) {
+                    return Optional.empty();
+                }
+                // Stands for the lost record
+                record = new VersionRecord(null, Collections.max(rows.keySet(), VersionRecord.BY_NUMBER), null);
             }
-            VersionRecord record = stored.get().parsed();
-            // Only the maker of a key publishes it: the write went through and its answer was lost
-            if (record.current().equals(made)) {
-                return replaced(purpose, record);
-            }
-            if (store.readKey(purpose, record.current()).isPresent()) {
-                return pendingReplacement(purpose, record);
-            }
-            if (!allowed(purpose, record.current())) {
-                return Optional.empty();
-            }
-            String version = NewKeys.nextVersion(store, purpose, record, rows(purpose).keySet());
+            String version = NewKeys.nextVersion(store, purpose, record, rows.keySet());
             NewKeys.Result result = NewKeys.create(store, random, purpose, version, rule);
             if (result == NewKeys.Result.READS_BACK_DIFFERENTLY) {
                 throw readsBackDifferently(purpose, version);
             }
-            if (result == NewKeys.Result.MADE) {
-                VersionRecord replacement = new VersionRecord(record.current(), version,
-                        clock.instant().plus(timings.switchDelay()));
-                if (store.replaceRecord(purpose, replacement, stored.get().etag())) {
-                    return replaced(purpose, replacement);
-                }
-                made = version;
+            if (result == NewKeys.Result.NAME_TAKEN) {
+                contested = true;
+                continue;
             }
+            VersionRecord replacement = new VersionRecord(record.current(), version,
+                    clock.instant().plus(timings.switchDelay()));
+            boolean written = stored.isPresent()
+                    ? store.replaceRecord(purpose, replacement, stored.get().etag())
+                    : store.createRecord(purpose, replacement);
+            if (written) {
+                return replaced(purpose, replacement);
+            }
+            made = version;
         }
     }
 
@@ -198,9 +233,20 @@ public final class KeyBootstrap {
                 + named + ". ";
         if (versions.isEmpty()) {
             throw new IllegalStateException(found + "The key store is lost or has been replaced, and a new key "
-                    + "could not read these rows. Bring the bucket or directory of the key store back.");
+                    + "could not read these rows. Bring the bucket or directory of the key store back. "
+                    + startWithout(purpose, rows));
         }
         throw new IllegalStateException(found + "Restore the version record.");
+    }
+
+    private static String startWithout(String purpose, Map<String, Long> rows) {
+        if (rows.containsKey(INVALID)) {
+            return "No setting starts without the rows whose version is no key version.";
+        }
+        return "To start without these keys, which leaves the data made with them unreadable, set "
+                + ALLOW_MISSING + "=" + rows.keySet().stream()
+                .map(version -> purpose + ":" + version)
+                .collect(Collectors.joining(",")) + ".";
     }
 
     private Map<String, Long> rows(String purpose) {
@@ -212,7 +258,8 @@ public final class KeyBootstrap {
     }
 
     private static void add(Map<String, Long> rows, KeyUsage usage) {
-        usage.countByVersion().forEach((version, count) -> rows.merge(version, count, Long::sum));
+        usage.countByVersion().forEach((version, count) -> rows.merge(
+                VersionRecord.VERSION.matcher(version).matches() ? version : INVALID, count, Long::sum));
     }
 
     private List<KeyUsage> usages() {
@@ -227,7 +274,12 @@ public final class KeyBootstrap {
     }
 
     private boolean allowed(String purpose, String version) {
-        return allowMissing.getOrDefault(purpose, Set.of()).contains(version);
+        return !INVALID.equals(version) && allowMissing.getOrDefault(purpose, Set.of()).contains(version);
+    }
+
+    /** Whether rows name keys and every one of them is declared missing. */
+    private boolean allAllowed(String purpose, Map<String, Long> rows) {
+        return !rows.isEmpty() && rows.keySet().stream().allMatch(version -> allowed(purpose, version));
     }
 
     private DataRule rule(String purpose) {
