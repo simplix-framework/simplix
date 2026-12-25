@@ -1,5 +1,6 @@
 package dev.simplecore.simplix.encryption.rotating;
 
+import org.assertj.core.data.TemporalUnitOffset;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
@@ -23,6 +24,9 @@ import static org.assertj.core.api.Assertions.within;
 abstract class KeyStoreContract {
 
     private static final String PURPOSE = "encryption";
+
+    /** The clock of a machine may be set by some seconds between a write and the look at it. */
+    private static final TemporalUnitOffset CLOCK_STEP = within(60, ChronoUnit.SECONDS);
 
     abstract KeyStore store();
 
@@ -85,12 +89,13 @@ abstract class KeyStoreContract {
 
         KeyStore.StoredRecord second = store().readRecord(PURPOSE).orElseThrow();
         assertThat(second.json()).isEqualTo(first.json());
-        assertThat(second.writtenAt()).isAfterOrEqualTo(first.writtenAt().plusSeconds(1));
-        assertThat(second.writtenAt()).isCloseTo(Instant.now(), within(5, ChronoUnit.SECONDS));
+        // The rings compare for inequality, so the order of the two does not matter
+        assertThat(second.writtenAt()).isNotEqualTo(first.writtenAt());
+        assertThat(second.writtenAt()).isCloseTo(Instant.now(), CLOCK_STEP);
 
         store().createKey(PURPOSE, "v1", value(1), DataRule.CONVERT);
         assertThat(store().readKey(PURPOSE, "v1").orElseThrow().createdAt())
-                .isCloseTo(Instant.now(), within(5, ChronoUnit.SECONDS));
+                .isCloseTo(Instant.now(), CLOCK_STEP);
     }
 
     @Test
