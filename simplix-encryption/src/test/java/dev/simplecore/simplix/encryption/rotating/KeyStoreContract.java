@@ -3,6 +3,7 @@ package dev.simplecore.simplix.encryption.rotating;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -14,6 +15,7 @@ import java.util.concurrent.Future;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.within;
 
 /**
  * Behaviour every {@link KeyStore} has. Each store's test extends this class.
@@ -84,6 +86,11 @@ abstract class KeyStoreContract {
         KeyStore.StoredRecord second = store().readRecord(PURPOSE).orElseThrow();
         assertThat(second.json()).isEqualTo(first.json());
         assertThat(second.writtenAt()).isAfterOrEqualTo(first.writtenAt().plusSeconds(1));
+        assertThat(second.writtenAt()).isCloseTo(Instant.now(), within(5, ChronoUnit.SECONDS));
+
+        store().createKey(PURPOSE, "v1", value(1), DataRule.CONVERT);
+        assertThat(store().readKey(PURPOSE, "v1").orElseThrow().createdAt())
+                .isCloseTo(Instant.now(), within(5, ChronoUnit.SECONDS));
     }
 
     @Test
