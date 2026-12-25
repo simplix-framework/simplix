@@ -23,7 +23,6 @@ import software.amazon.awssdk.services.s3.model.Tag;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.Supplier;
@@ -126,8 +125,7 @@ public class S3KeyStore implements KeyStore {
                 .map(S3Object::key)
                 .map(key -> key.substring(prefix.length()))
                 .filter(name -> VersionRecord.VERSION.matcher(name).matches())
-                // Without leading zeros the longer number is the higher one
-                .sorted(Comparator.comparingInt(String::length).thenComparing(Comparator.naturalOrder()))
+                .sorted(VersionRecord.BY_NUMBER)
                 .toList());
     }
 
