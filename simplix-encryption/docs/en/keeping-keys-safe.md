@@ -45,7 +45,7 @@ The rotating provider reports what needs attention as a `KeyEvent`. Each one is 
 | `type()` | Sent when | Holds besides `purpose` | What to do |
 |---|---|---|---|
 | `STORE_UNAVAILABLE` | a purpose has had no key to give out for `unavailable-notice-after`, 60 seconds by default; once per outage | `reason` | bring the key store back; requests that need the key fail until then |
-| `KEY_MISSING` | rows name a version that is not in the key store; at the start, and in every maintenance run | `version`, or `invalid` for rows whose version is no version; `forced` is `true` when the version is listed in `allow-missing` | restore the key |
+| `KEY_MISSING` | rows name a version that is not in the key store, at the start and in every maintenance run; or the maintenance finds the current key missing, whether rows name it or not | `version`, or `invalid` for rows whose version is no version; `reason` is `current` when the maintenance misses the current key; `forced` is `true` only at a start with the version listed in `allow-missing` | restore the key; with the reason `current` rotate the purpose first and restart no instance: see [When no key is available](#when-no-key-is-available) |
 | `JOB_FAILED` | a conversion or a deletion ended with an error or left rows behind | `job`, which is `conversion` or `deletion`; `reason`, which is the codes of the failed rows, the class name of an exception, or `data-rule` for a key whose stored rule is not the configured one; `version` when it was about one key | read the log of the run, and correct the rows or the setting |
 | `KEY_REPLACED` | a start without a lost key made a new one | `version`, the new key; `forced` is `true` | record it for an audit |
 | `KEY_DELETED` | a key was deleted because no row uses it | `version` | record it for an audit |
@@ -73,7 +73,7 @@ A rotation sends no event: it returns or throws, and the job that calls it write
 
 ## When no key is available
 
-An instance that uses the rotating provider reads the version record of each purpose every 30 seconds. It gives out no key of a purpose when the last poll failed, when the last good poll is older than `reference-time`, 35 seconds by default, or when the key to write with is not in the store. It cannot tell then whether the other instances have switched to a newer key, and a value written with the wrong key could become unreadable.
+An instance that uses the rotating provider reads the version record of each purpose every 30 seconds. It gives out no key of a purpose when the last poll failed, when the last good poll is older than `reference-time`, 35 seconds by default, or when it does not hold the key to write with and the store does not have it either. After a failed poll it cannot tell whether the other instances have switched to a newer key, and a value written with the wrong key could become unreadable.
 
 Reading and writing an encrypted column then fails with a `KeyUnavailableException`. Requests that touch no encrypted column go on. The instance polls again every `retry-interval`, 10 seconds by default, and gives out keys again after the next good poll. No restart is needed.
 
@@ -82,7 +82,13 @@ Reading and writing an encrypted column then fails with a `KeyUnavailableExcepti
 ✔ The keys of purpose 'encryption' are available again
 ```
 
-Answer such a request with 503, so that a client repeats it later. The error code of the exception stands for 503, but Hibernate and Spring Data wrap an exception a converter throws, and the exception handler of the starter then answers 500. This handler finds it inside the wrapping exception.
+An instance that has already read the current key goes on with it after the store has lost it, and no request fails. This key is then in the memory of the running instances only, and a restarted instance does not get it back. The next maintenance run reports the loss as `KEY_MISSING` with the reason `current`, and changes nothing.
+
+1. Rotate the purpose at once ([Rotating keys](./rotating-keys.md)). New values use a key that is in the store.
+2. Restart no instance until a maintenance run has moved the data. Its report then has the state `ENDED`, no `error` and an empty `remaining`. A run before the switch says nothing yet: its `remaining` is empty too, but its state is `NOT_STARTED`.
+3. Restore the lost key while the store still has its value. For a purpose with the rule `keep` do this before any restart, since its rows never move and go on needing the key.
+
+Answer a request that fails for lack of a key with 503, so that a client repeats it later. The error code of the exception stands for 503, but Hibernate and Spring Data wrap an exception a converter throws, and the exception handler of the starter then answers 500. This handler finds it inside the wrapping exception.
 
 ```java
 @RestControllerAdvice
@@ -124,11 +130,13 @@ In an application with [simplix-auth](../../../simplix-auth/docs/en/issuing-and-
 
 With the rotating provider the jobs do most of this:
 
-1. Rotate at once, as [Rotating keys](./rotating-keys.md) shows. All instances write with the new key after `switch-delay`, 60 seconds by default.
+1. Rotate at once, as [Rotating keys](./rotating-keys.md) shows. All instances write with the new key after `switch-delay`, 60 seconds by default. When the rotation fails, call `next` again: while it still names the leaked version as the current one, that key is in use, also after the reason `CHANGED_BY_ANOTHER`.
 2. The next maintenance run moves the data. Watch its report until `remaining` is empty.
 3. The leaked key is deleted by the first run after `deletion-delay`, 24 hours after the switch by default. Its value stays restorable for the time of `recovery`, or for as long as the bucket keeps noncurrent versions.
 4. What stays readable with the leaked key: the data of a purpose with the rule `keep`, whose rows never move, and every backup of the database made before the conversion.
 5. When the credentials of the bucket have leaked, replace them, and rotate every purpose. Whoever had them could read all keys.
+
+> ⚠ When the key of the purpose `encryption` has leaked, an application with the key rolling of simplix-auth has one more step, with every provider. Whoever has this key and a copy of `jwe_keys` has the login keys, and can read tokens and make valid ones. The conversion only encrypts the same login keys anew. Replace them as [Rotating keys](../../../simplix-auth/docs/en/rotating-keys.md#after-a-leak-of-the-encryption-key) of simplix-auth shows. All users sign in again.
 
 ## Restore a key
 
@@ -158,27 +166,44 @@ A refused restore changes nothing and throws a `KeyRestoreException`, whose `rea
 | `VALUES_DIFFER` | several deleted keys of this version exist, and they are not the same |
 | `CHANGED_BY_ANOTHER` | another process wrote the version record at the same moment |
 
-An application that refuses to start cannot make the call. This class reads the same configuration without starting the application.
+An application that refuses to start cannot make the call. This class reads the same configuration without starting the application. It has to be in the deployed jar before the emergency, so add it now.
 
 ```java
 /** Reads the configuration of the application without starting it: no database, no web server, no other bean. */
 public class KeyCommand {
 
-    public static void main(String[] args) {
+    // <purpose> <version> restores a key, <purpose> alone the version record
+    public static void main(String[] args) throws Exception {
         SpringApplication command = new SpringApplication(KeyCommand.class);
         command.setWebApplicationType(WebApplicationType.NONE);
         try (ConfigurableApplicationContext context = command.run()) {
             Rotating settings = KeyStores.settings(context.getEnvironment());
             KeyStore store = KeyStores.create(settings);
-            KeyRestore.create(settings, store).restore(args[0], args[1]);
+            try {
+                KeyRestore restore = KeyRestore.create(settings, store);
+                if (args.length == 1) {
+                    restore.restoreRecord(args[0]);
+                } else {
+                    restore.restore(args[0], args[1]);
+                }
+            } finally {
+                if (store instanceof AutoCloseable closeable) {
+                    closeable.close();
+                }
+            }
         }
     }
 }
 ```
 
 ```bash
+# The key v2 of the purpose encryption
 java -Dloader.main=com.example.library.KeyCommand -cp library.jar \
   org.springframework.boot.loader.launch.PropertiesLauncher encryption v2
+
+# The version record of the purpose encryption
+java -Dloader.main=com.example.library.KeyCommand -cp library.jar \
+  org.springframework.boot.loader.launch.PropertiesLauncher encryption
 ```
 
 ## Start without a lost key
@@ -186,11 +211,11 @@ java -Dloader.main=com.example.library.KeyCommand -cp library.jar \
 The application does not start when rows name a key the store does not have, or when the key to write with is missing. The message names each version, the number of rows and the setting that starts without it.
 
 ```text
-Rows name key versions that the key store does not hold. Bring the bucket or directory of the key store back with these keys. To start without one, which leaves the data made with it unreadable, set what is named with it, several separated by commas:
+Rows name key versions that the key store does not hold. Restore a key that was deleted within the recovery time (KeyRestore.restore). Otherwise bring the bucket or directory of the key store back that holds it. When neither is possible, start without the key: the data made with it stays unreadable. For that, set what is named with it, several separated by commas:
   purpose 'encryption' version v1 (1 rows, setting simplix.encryption.rotating.allow-missing=encryption:v1)
 ```
 
-Bring the bucket or directory back, or restore the key, whenever that is possible. When the key is lost for good, start the application with the setting of the message.
+Restore the key when it was deleted within the recovery time, or else bring the bucket or directory back that holds it. Only when neither is possible, start the application with the setting of the message.
 
 ```bash
 java -jar library.jar --simplix.encryption.rotating.allow-missing=encryption:v1
@@ -199,9 +224,9 @@ java -jar library.jar --simplix.encryption.rotating.allow-missing=encryption:v1
 - The data made with the lost key stays unreadable. The converters read it as empty, `EncryptionService.decrypt` throws a `KeyDeclaredMissingException`, and the maintenance reports the rows as failed or remaining.
 - When the lost key is the current one, the start makes a new key and sends `KEY_REPLACED`. It then waits for the switch, 60 seconds by default, since other instances may still write with the lost key they hold in memory. Stopping the application during this wait takes until the switch.
 - An instance that still runs without the lost key can report `STORE_UNAVAILABLE` shortly before the switch.
-- When the whole store is lost, list every version the rows name, separated by commas, such as `encryption:v1,encryption:v2`. The message contains the complete setting. A purpose of which no row names a key gets its first key like a new environment.
+- When the whole store is lost, list every version the rows name, separated by commas, such as `encryption:v1,encryption:v2`. The message contains the setting of one purpose, and the next start is refused for the next purpose. Collect the values of all purposes in one setting, such as `encryption:v1,encryption:v2,email-hash:v1`. A purpose of which no row names a key gets its first key like a new environment.
 - An entity without `@DynamicUpdate` stores the empty values over the ciphertext at its next save, and a key that turns up later cannot bring them back: see [Encrypting columns](./encrypting-columns.md). The entity `LicenseRegistration` of simplix-license writes all of its columns.
-- The login keys of simplix-auth are encrypted too. When they were made with the lost key, no token can be issued until `JweKeyRotationService.rotateKey()` has made a new one, and all users sign in again.
+- The login keys of simplix-auth are stored under the purpose `encryption`. After a start without its key they cannot be read, and no token can be issued. Call `JweKeyRotationService.rotateKey()` once: it makes a new login key, and all users sign in again.
 - Remove the setting after the key was restored, or after no row names it any more.
 
 Rows reported as `invalid` hold something else in the place of the version. No setting starts without them: correct the rows, or the count of the `KeyUsage`.
@@ -211,7 +236,7 @@ Rows reported as `invalid` hold something else in the place of the version. No s
 - The production profile does not use the `simple` provider.
 - No key, master key or salt is in the repository or in an image.
 - Every key version that stored rows use is configured.
-- With the rotating provider: the bucket has versioning, default encryption and a lifecycle rule, every encrypted or hashed column has a `KeyUsage`, both jobs are scheduled, and somebody receives the events.
+- With the rotating provider: the bucket has versioning, default encryption and a lifecycle rule, every encrypted or hashed column has a `KeyUsage`, those of the SimpliX tables included, both jobs are scheduled, somebody receives the events, and the jar contains an operator command such as `KeyCommand`.
 - The connection to Vault uses TLS.
 - Someone is named who rotates keys, and the steps were rehearsed outside production.
 

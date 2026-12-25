@@ -111,7 +111,7 @@ vault kv put secret/encryption/keys/current version=v1
 
 애플리케이션에는 `KeyUsage` 빈과 예약 작업을 추가합니다. `KeyUsage` 빈으로는 키로 만든 데이터를 모듈에 등록하고, 예약 작업에서는 키를 교체하고 데이터를 새 키로 변환합니다. 작성 방법은 [키 교체](./rotating-keys.md)에서 설명합니다. 예약 작업이 없으면 첫 키를 계속 사용합니다.
 
-> ⚠ rotating 프로바이더는 새로 생성한 키로 시작하므로, 다른 프로바이더로 암호화한 값을 읽을 수 없습니다. 첫 값을 저장하기 전에 선택하거나, 저장된 값을 옮기는 절차를 직접 마련하세요.
+> ⚠ 다른 프로바이더에서 `rotating`으로 변경해도 기존 키를 가져오지 않습니다. rotating 프로바이더는 새로 생성한 키로 시작하고, 저장된 값에는 이전 버전이 그대로 남습니다. 이런 값이 저장된 행이 있으면 애플리케이션이 시작되지 않습니다. 첫 값을 저장하기 전에 선택하거나, 저장된 값을 옮기는 절차를 직접 마련하세요.
 
 ### 용도와 규칙
 
@@ -161,9 +161,11 @@ simplix:
 
 AWS S3에서는 `endpoint`를 빼고 `region`을 지정하세요. `credentials: chain`으로 설정하면 컨테이너의 역할과 같은 AWS SDK 기본 자격 증명 체인으로 요청에 서명하며, 이때 `access-key`와 `secret-key`는 지정할 수 없습니다. 모듈의 종단 간 테스트는 RustFS로 실행합니다.
 
-클래스패스에 AWS SDK for Java 2가 있어야 합니다. 스타터에는 simplix-file의 의존성으로 포함되어 있습니다. simplix-encryption만 사용하는 애플리케이션에는 `software.amazon.awssdk:s3`를 추가하세요.
+클래스패스에 AWS SDK for Java 2.29.21 이상이 있어야 합니다. 스타터에는 simplix-file의 의존성으로 포함되어 있습니다. simplix-encryption만 사용하는 애플리케이션에는 `software.amazon.awssdk:s3`를 추가하세요.
 
-키만 보관하는 버킷을 사용하고, 애플리케이션을 처음 시작하기 전에 버킷을 준비하세요.
+서버는 조건부 쓰기를 지원해야 합니다. 조건부 쓰기는 `If-None-Match`나 `If-Match` 헤더를 지정한 `PutObject` 요청입니다. 여러 인스턴스가 동시에 키를 생성할 때 한 인스턴스만 저장하는 데 사용합니다. 두 헤더를 무시하는 서버에서는 한 인스턴스가 다른 인스턴스의 키를 덮어쓸 수 있습니다.
+
+키만 보관하는 버킷을 데이터베이스마다 하나씩 사용하고, 여러 환경에서 함께 사용하지 마세요. 유지 관리 작업은 자신의 데이터베이스에 있는 행만 집계하므로, 버킷을 함께 사용하면 다른 데이터베이스에서 사용하는 키를 삭제합니다. 버킷은 애플리케이션을 처음 시작하기 전에 준비하세요.
 
 ```bash
 aws s3api create-bucket --bucket library-keys
@@ -174,12 +176,14 @@ aws s3api put-bucket-lifecycle-configuration --bucket library-keys --lifecycle-c
   '{"Rules":[{"ID":"recovery","Status":"Enabled","Filter":{"Prefix":"keys/"},"NoncurrentVersionExpiration":{"NoncurrentDays":30}}]}'
 ```
 
+`us-east-1`이 아닌 리전에서는 `create-bucket`에 `--create-bucket-configuration LocationConstraint=<region>`도 지정하세요. S3 호환 서버에서는 모든 명령에 `--endpoint-url <endpoint>`를 추가하세요.
+
 | 버킷 설정 | 이유 | 시작할 때 확인 여부 |
 |---|---|---|
 | 버전 관리 사용 | 삭제한 키와 교체된 버전 기록을 이전 객체 버전에서 복원할 수 있습니다 | 확인합니다 |
 | 기본 암호화 SSE-S3(`AES256`) | 서버가 키를 암호화해 디스크에 저장합니다 | 기본 암호화의 설정 여부만 확인하고 방식은 확인하지 않습니다 |
 | 최신이 아닌 객체 버전(noncurrent version)을 제거하는 수명 주기 규칙 | 삭제한 키를 복원할 수 있는 기간을 정합니다. 규칙이 없으면 삭제한 키가 버킷에 계속 남습니다 | 확인하지 않습니다 |
-| 퍼블릭 액세스 차단, 다른 주체의 요청과 TLS를 사용하지 않는 요청을 거부하는 버킷 정책 | 버킷을 읽을 수 있는 사람은 키도 읽을 수 있습니다. 버킷에는 애플리케이션만 기록해야 합니다 | 확인하지 않습니다 |
+| 퍼블릭 액세스 차단, 다른 주체의 요청과 TLS를 사용하지 않는 요청을 거부하는 버킷 정책. AWS에서는 애플리케이션의 VPC 엔드포인트를 거치지 않은 요청도 거부할 수 있습니다 | 버킷을 읽을 수 있는 사람은 키도 읽을 수 있습니다. 버킷에는 애플리케이션만 기록해야 합니다 | 확인하지 않습니다 |
 
 애플리케이션의 역할이나 사용자에게는 다음 권한이 필요합니다.
 
@@ -191,9 +195,20 @@ aws s3api put-bucket-lifecycle-configuration --bucket library-keys --lifecycle-c
 | `s3:PutObject`, `s3:PutObjectTagging` | `keys/*` | 새 키와 규칙 저장, 버전 기록 저장 |
 | `s3:DeleteObject` | `keys/*`. `keys/*/version`에는 거부 | 사용하지 않는 키 삭제. 버전 기록은 삭제하지 않습니다 |
 
+AWS S3에서는 역할의 권한을 더 제한해 이미 있는 키를 덮어쓰지 못하게 할 수 있습니다. `s3:PutObject`를 다음 조건에서만 허용하세요. 이 조건은 AWS S3에 추가로 적용하는 설정이며, 다른 서버에서는 확인하지 않았습니다.
+
+| `s3:PutObject` 대상 | 필요한 조건 키 |
+|---|---|
+| `keys/*` | `s3:if-none-match`. 새 키와 첫 버전 기록을 저장할 때 사용합니다 |
+| `keys/*/version` | `s3:if-none-match` 또는 `s3:if-match`. `s3:if-match`는 버전 기록을 교체할 때 사용합니다 |
+
 `s3:DeleteObjectVersion`과 버킷 설정을 바꾸는 권한은 부여하지 마세요. 이 권한이 없으면 애플리케이션을 탈취한 사람도 수명 주기 규칙으로 제거되기 전의 삭제된 키를 완전히 없앨 수 없습니다.
 
 > ⚠ RustFS에서는 서버에 환경 변수 `RUSTFS_SSE_S3_MASTER_KEY`(Base64로 인코딩한 무작위 32바이트)를 지정해야 이 기본 암호화를 설정한 버킷에 기록할 수 있습니다. 이 값의 사본을 서버 밖에 보관하세요. 값이 유실되면 버킷에 있는 모든 키도 유실됩니다.
+
+### 이전 릴리스로 롤백
+
+이전 릴리스에는 이후 릴리스에서 암호화하기 시작한 컬럼의 `KeyUsage` 빈이 없으므로, 그 컬럼의 행을 집계하지 않습니다. 이전 릴리스의 유지 관리 작업은 마지막 전환 시각에서 `deletion-delay`(기본값 24시간)가 지나면 이 행에 필요한 키를 삭제합니다. 이런 롤백을 할 때는 유지 관리 작업도 중지하고, 이후 릴리스를 다시 배포한 뒤에 실행하세요.
 
 ## 관련 문서
 

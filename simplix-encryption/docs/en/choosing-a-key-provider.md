@@ -111,7 +111,7 @@ The module makes the keys itself and keeps them in a key store, which is an S3 b
 
 The application adds two things, which [Rotating keys](./rotating-keys.md) shows: a `KeyUsage` bean for the data made with a key, and scheduled jobs that replace the keys and move the data. Without the jobs the first key stays in use.
 
-> ⚠ The rotating provider starts with keys of its own and cannot read values another provider has encrypted. Choose it before the first value is stored, or move the stored values in a step of your own.
+> ⚠ A change to `rotating` from another provider imports no key. The rotating provider starts with keys of its own, stored values stay under their old versions, and the application does not start while rows name them. Choose it before the first value is stored, or move the stored values in a step of your own.
 
 ### Purposes and their rule
 
@@ -161,9 +161,11 @@ simplix:
 
 For AWS S3 leave `endpoint` out and set `region`. With `credentials: chain` the requests are signed with the default credentials chain of the AWS SDK, such as the role of a container, and neither key may be set. The end-to-end tests of the module run against RustFS.
 
-The store needs the AWS SDK for Java 2 on the classpath. The starter brings it with simplix-file; an application that uses simplix-encryption alone adds `software.amazon.awssdk:s3`.
+The store needs the AWS SDK for Java from 2.29.21 on the classpath. The starter brings it with simplix-file; an application that uses simplix-encryption alone adds `software.amazon.awssdk:s3`.
 
-Use a bucket for the keys alone, and prepare it before the first start.
+The server has to support conditional writes, which are a `PutObject` with `If-None-Match` or `If-Match`. They decide which of several instances makes a key. A server that ignores the two headers lets one instance overwrite the key of another.
+
+Use a bucket for the keys alone, with one bucket per database, never shared between environments. The maintenance counts the rows of its own database only, and deletes a key that another one still needs. Prepare the bucket before the first start.
 
 ```bash
 aws s3api create-bucket --bucket library-keys
@@ -174,12 +176,14 @@ aws s3api put-bucket-lifecycle-configuration --bucket library-keys --lifecycle-c
   '{"Rules":[{"ID":"recovery","Status":"Enabled","Filter":{"Prefix":"keys/"},"NoncurrentVersionExpiration":{"NoncurrentDays":30}}]}'
 ```
 
+Outside the region `us-east-1`, `create-bucket` also needs `--create-bucket-configuration LocationConstraint=<region>`. For a server compatible with S3 add `--endpoint-url <endpoint>` to each command.
+
 | Setting of the bucket | Why | Checked at the start |
 |---|---|---|
 | versioning on | a deleted key and a replaced version record can be restored from their earlier versions | yes |
 | default encryption SSE-S3 (`AES256`) | the server encrypts the keys on its disks | only that a default encryption is set, not which one |
 | a lifecycle rule that removes noncurrent versions | it decides how long a deleted key can be restored; without it a deleted key stays in the bucket for ever | no |
-| public access blocked, and a bucket policy that refuses every other principal and requests without TLS | whoever reads the bucket reads the keys, and nothing but the application may write to it | no |
+| public access blocked, and a bucket policy that refuses every other principal and requests without TLS; on AWS it may also refuse requests from outside the VPC endpoint of the application | whoever reads the bucket reads the keys, and nothing but the application may write to it | no |
 
 The role or user of the application needs these permissions.
 
@@ -191,9 +195,20 @@ The role or user of the application needs these permissions.
 | `s3:PutObject`, `s3:PutObjectTagging` | `keys/*` | writing a new key with its rule, and the version record |
 | `s3:DeleteObject` | `keys/*`, denied on `keys/*/version` | deleting an unused key; a version record is never deleted |
 
+On AWS S3 the role can be limited further, so that nobody overwrites a key with it. Allow `s3:PutObject` with these conditions only. They are an addition for AWS S3 and were not tried on another server.
+
+| `s3:PutObject` on | Only with the condition key |
+|---|---|
+| `keys/*` | `s3:if-none-match`, for a new key and the first version record |
+| `keys/*/version` | `s3:if-none-match` or `s3:if-match`, which replaces the version record |
+
 Do not grant `s3:DeleteObjectVersion` or a permission that changes the settings of the bucket. Without them, somebody who takes over the application cannot destroy a deleted key before the lifecycle rule removes it.
 
 > ⚠ RustFS refuses every write to a bucket with this default encryption until the server has the environment variable `RUSTFS_SSE_S3_MASTER_KEY`, 32 random bytes in Base64. Keep a copy of this value outside the server: when it is lost, every key in the bucket is lost with it.
+
+### Rollback to an earlier release
+
+An earlier release does not know a column that a later one has begun to encrypt, so its `KeyUsage` beans do not count the rows of that column. Its maintenance deletes a key these rows still need as soon as `deletion-delay` has passed since the last switch, 24 hours by default. Stop the maintenance job with such a rollback, and start it again with the later release.
 
 ## Related documents
 

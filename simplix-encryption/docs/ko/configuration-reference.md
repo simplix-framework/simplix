@@ -27,7 +27,7 @@
 | 속성 | 기본값 | 의미 |
 |---|---|---|
 | `rotating.purposes.<purpose>` | `encryption: convert` | 용도의 규칙. `convert`는 데이터를 새 키로 변환하고, `keep`은 기존 데이터에 이전 키를 계속 사용합니다. 선언한 용도는 기본값에 추가됩니다 |
-| `rotating.store` | 없음, 필수 | 키를 보관할 위치. `file` 또는 `s3` |
+| `rotating.store` | 없음, 필수 | 키를 보관할 위치. `file` 또는 `s3`. 버킷이나 디렉터리는 데이터베이스마다 하나씩 사용하고, 여러 환경에서 함께 사용하지 마세요 |
 | `rotating.file.directory` | 없음, `store: file`이면 필수 | 키를 보관할 디렉터리. 없으면 생성합니다 |
 | `rotating.s3.bucket` | 없음, `store: s3`이면 필수 | 키를 보관할 버킷 |
 | `rotating.s3.region` | `us-east-1` | 버킷의 리전 |
@@ -38,9 +38,9 @@
 | `rotating.allow-missing` | 없음 | 유실된 키 없이 시작할 때 지정하는 키. `<purpose>:v<number>` 형식이며 여러 개는 쉼표로 구분합니다 |
 | `rotating.poll-interval` | `30s` | 키 저장소를 조회하는 주기 |
 | `rotating.retry-interval` | `10s` | 사용할 수 있는 키가 없는 동안 다시 조회하는 주기 |
-| `rotating.poll-timeout` | `3s` | 버킷에 보내는 요청의 최대 시간 |
+| `rotating.poll-timeout` | `3s` | 버킷에 보내는 요청의 최대 시간. 재시도하는 시간을 포함합니다. 응답이 없는 읽기 요청은 이 시간의 3분의 1이 지나면 다시 보냅니다 |
 | `rotating.reference-time` | `35s` | 마지막으로 성공한 조회 이후 인스턴스가 보유한 키를 사용하는 시간 |
-| `rotating.clock-margin` | `25s` | 두 인스턴스 사이에 허용하는 시계 차이 |
+| `rotating.clock-margin` | `25s` | 두 인스턴스 사이에 허용하는 시계 차이. 버전 기록을 저장하는 요청이 지연되면 최대 `poll-timeout`만큼 줄어듭니다 |
 | `rotating.switch-delay` | `60s` | 새 키를 게시한 뒤 처음 사용할 때까지의 시간 |
 | `rotating.rotation-age` | `90d` | `KeyRotation.due`가 새 키를 요구하는 경과 시간 |
 | `rotating.deletion-delay` | `24h` | 전환한 뒤 이전 키를 삭제하지 않고 기다리는 시간 |
@@ -56,7 +56,7 @@
 | `switch-delay`는 `reference-time`과 `clock-margin`의 합 이상 | 이보다 짧으면 다른 인스턴스가 새 키로 전환한 뒤에도 이전 키로 기록하는 인스턴스가 있을 수 있습니다 |
 | `rotation-age`, `deletion-delay`, `recovery`는 `switch-delay` 이상 | 이보다 짧으면 기록에 사용 중인 키를 교체하거나, 삭제하거나, 완전히 제거할 수 있습니다 |
 
-`poll-interval`, `retry-interval`, `poll-timeout`, `reference-time`, `switch-delay`는 0보다 커야 하고, `clock-margin`과 `unavailable-notice-after`에는 음수를 지정할 수 없습니다.
+`poll-interval`과 `retry-interval`은 100밀리초 이상이어야 합니다. `poll-timeout`, `reference-time`, `switch-delay`는 0보다 커야 하고, `clock-margin`과 `unavailable-notice-after`에는 음수를 지정할 수 없습니다.
 
 시간은 `30s`, `24h`, `90d`처럼 단위와 함께 지정하세요. 단위가 없는 숫자는 밀리초로 해석합니다. 이 때문에 최솟값보다 작아진 시간은 거부합니다. 다음은 `deletion-delay: 24`로 지정했을 때의 메시지입니다.
 
@@ -64,7 +64,7 @@
 simplix.encryption.rotating.deletion-delay is 24ms and cannot be below the switch-delay of 60s. A number without a unit is read as milliseconds
 ```
 
-`poll-interval`, `retry-interval`, `clock-margin`에는 이런 최솟값이 없습니다. `poll-interval: 30`은 거부되지 않으며 키 저장소를 30밀리초마다 조회합니다.
+`poll-timeout`, `clock-margin`, `unavailable-notice-after`에는 이런 최솟값이 없습니다. `clock-margin: 25`는 거부되지 않으며, 시계 차이를 25밀리초까지만 허용합니다.
 
 ## 관련 문서
 
