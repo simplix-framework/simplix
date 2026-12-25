@@ -479,7 +479,9 @@ class KeyMaintenanceTest {
                 failed(PURPOSE, null, "conversion", "KeyStoreException"));
         assertThat(output.getAll().lines().filter(line -> line.contains("Rotate"))).singleElement()
                 .satisfies(line -> assertThat(line).contains("ERROR").contains("v2").contains("'encryption'")
-                        .contains("do not restart a server").contains("last copy"));
+                        .contains("Rotate the purpose once now")
+                        .contains("Do not restart a server and do not rotate again until the data has been moved")
+                        .contains("last copy"));
     }
 
     @Test

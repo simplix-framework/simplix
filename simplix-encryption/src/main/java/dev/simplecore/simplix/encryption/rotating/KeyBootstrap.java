@@ -174,8 +174,8 @@ public final class KeyBootstrap {
             }
             // A name taken meanwhile holds the first key another server has made
             if (result == NewKeys.Result.MADE) {
-                log.info("ℹ Made the first key {} of purpose '{}', since the key store holds none and no row names one",
-                        first, purpose);
+                log.info("ℹ Made the first key {} of purpose '{}', since the key store holds none and no registered "
+                        + "KeyUsage counts a row that names one", first, purpose);
             }
         }
         // A record another server has written meanwhile says the same

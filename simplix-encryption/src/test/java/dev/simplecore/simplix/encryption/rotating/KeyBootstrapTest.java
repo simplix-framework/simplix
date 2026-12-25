@@ -67,7 +67,9 @@ class KeyBootstrapTest {
         bootstrap(store).ensureFirstKey(HASH);
 
         assertThat(output.getAll().lines().filter(line -> line.contains("first key"))).singleElement()
-                .satisfies(line -> assertThat(line).contains("INFO").contains("'encryption'").contains("v1"));
+                // Without a usage nobody knows whether rows name a key
+                .satisfies(line -> assertThat(line).contains("INFO").contains("'encryption'").contains("v1")
+                        .contains("no registered KeyUsage counts a row"));
     }
 
     @Test
@@ -646,7 +648,8 @@ class KeyBootstrapTest {
             bootstrap(store).start(ring);
         }
 
-        assertThat(output.getAll().lines().filter(line -> line.contains("KeyUsage"))).singleElement()
+        assertThat(output.getAll().lines().filter(line -> line.contains("No KeyUsage is registered")))
+                .singleElement()
                 .satisfies(line -> assertThat(line).contains("WARN").contains("'member-hash'"));
     }
 
