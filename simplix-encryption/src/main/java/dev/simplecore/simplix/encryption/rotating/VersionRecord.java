@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
+import java.util.Comparator;
 import java.util.regex.Pattern;
 
 /**
@@ -19,6 +20,13 @@ import java.util.regex.Pattern;
 public record VersionRecord(String previous, String current, Instant switchAt) {
 
     static final Pattern VERSION = Pattern.compile("v[1-9][0-9]*");
+
+    /**
+     * Orders versions by their number, which may be longer than a {@code long}. Without leading zeros
+     * the longer number is the higher one.
+     */
+    static final Comparator<String> BY_NUMBER =
+            Comparator.comparingInt(String::length).thenComparing(Comparator.naturalOrder());
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 

@@ -159,8 +159,7 @@ public class FileKeyStore implements KeyStore {
             return list(purposeDirectory(purpose)).stream()
                     .map(file -> file.getFileName().toString())
                     .filter(name -> VersionRecord.VERSION.matcher(name).matches())
-                    // Without leading zeros the longer number is the higher one
-                    .sorted(Comparator.comparingInt(String::length).thenComparing(Comparator.naturalOrder()))
+                    .sorted(VersionRecord.BY_NUMBER)
                     .toList();
         } catch (NoSuchFileException e) {
             return List.of();
