@@ -64,10 +64,14 @@ SimpliX의 주요 변경 내용을 기록합니다. 항목에 연결된 GitHub �
   - `DatabaseJweKeyProvider.refresh()`가 가장 최근의 활성 키로 새 토큰을 암호화하고, 일시적으로 복호화할 수 없는 키는 보유한 키를 유지. `cleanupExpiredKeys()`는 활성 키를 삭제하지 않으며, 정리에 실패해도 교체는 실패하지 않음. 중간에 중단된 교체는 다음 교체에서 완료
   - 업그레이드 시 조치: `expires_at` 컬럼은 `null`을 허용하고 `initialization_marker` 컬럼은 33자를 저장할 수 있어야 함. `save`가 행을 추가하기만 하는 `JweKeyStore`는 새 메서드 `expireAt(version, expiresAt)`을 재정의해야 함. 모든 인스턴스에서 `buffer-seconds`보다 짧은 주기로 `refresh()`를 호출해야 함
   - 업그레이드하기 전에 교체된 키의 만료 시각은 바뀌지 않음
+  - `rotateKey()`가 새 행의 저장이 거부된 모든 경우를 다른 인스턴스의 교체로 판단해, `expires_at`이 `null`을 허용하지 않을 때도 `null`을 반환하던 문제를 수정. 다른 인스턴스의 키가 저장소에서 확인될 때만 `null`을 반환하고, 그 밖의 이유로 거부되면 `JweKeyException`을 발생시킴
 
 - **암호화 변환기가 모든 값을 암호화하도록 수정 (simplix-encryption)**
   - `AesEncryptionConverter`와 `AesEncryptionBytesConverter`가 값의 형식만으로 암호화 여부를 판단해, 암호문으로 판단한 평문을 암호화하지 않고 저장하던 문제를 수정. 비어 있지 않은 값을 모두 암호화. 읽는 방식은 기존과 같음
   - 업그레이드 시 조치: `EncryptionService`로 암호화한 값을 변환기에 전달하는 코드는 동작이 바뀜. 이런 값은 두 번 암호화되어 저장되고, 엔티티를 다시 읽으면 암호문이 나옴. 변환기에 평문을 전달하거나 컬럼에서 변환기를 제거해야 함
+
+- **복호화할 수 없는 값을 로그에 기록하지 않도록 수정 (simplix-encryption)**
+  - `EncryptionService.decrypt`가 복호화할 수 없는 값의 앞 20자를 로그에 기록해, 컬럼에 평문이 있으면 개인정보가 로그에 남던 문제를 수정. 값 대신 키 버전과 예외 클래스 이름을 기록하며, 값에 키 버전이 없으면 `unknown`으로 기록
 
 - **S3에서도 파일을 삭제하면 썸네일을 함께 삭제하도록 수정 (simplix-file)**
   - `S3FileStorageService.delete`가 객체만 삭제해, `getThumbnail`이 `simplix.file.thumbnail.s3-prefix` 아래에 저장한 썸네일이 이미지를 삭제한 뒤에도 버킷에 남던 문제를 수정
