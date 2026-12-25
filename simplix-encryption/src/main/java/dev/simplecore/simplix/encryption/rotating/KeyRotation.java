@@ -2,13 +2,10 @@ package dev.simplecore.simplix.encryption.rotating;
 
 import dev.simplecore.simplix.encryption.rotating.KeyRotationException.Reason;
 
-import java.math.BigInteger;
-import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -21,8 +18,6 @@ import java.util.Optional;
  * conditional writes of the {@link KeyStore} let one through.
  */
 public final class KeyRotation {
-
-    private static final int KEY_BYTES = 32;
 
     private final KeyStore store;
     private final Map<String, DataRule> rules;
@@ -112,15 +107,11 @@ public final class KeyRotation {
     }
 
     private void createKey(Change change, DataRule rule) {
-        byte[] value = new byte[KEY_BYTES];
-        random.nextBytes(value);
-        if (!store.createKey(change.purpose(), change.to(), value, rule)) {
+        NewKeys.Result result = NewKeys.create(store, random, change.purpose(), change.to(), rule);
+        if (result == NewKeys.Result.NAME_TAKEN) {
             throw changedByAnother(change);
         }
-        boolean same = store.readKey(change.purpose(), change.to())
-                .map(stored -> MessageDigest.isEqual(value, stored.value()))
-                .orElse(false);
-        if (!same) {
+        if (result == NewKeys.Result.READS_BACK_DIFFERENTLY) {
             throw new KeyRotationException(Reason.READ_BACK_DIFFERS, "The key " + change.to() + " of purpose '"
                     + change.purpose() + "' does not read back as it was written");
         }
@@ -158,18 +149,7 @@ public final class KeyRotation {
             throw new KeyRotationException(Reason.SWITCH_PENDING, "Purpose '" + purpose + "' switches to "
                     + record.current() + " at " + switchAt + " only", switchAt);
         }
-        return new Change(purpose, record.current(), nextVersion(purpose, record));
-    }
-
-    /** Above every key in the store and above the versions of the record, whose keys may be lost. */
-    private String nextVersion(String purpose, VersionRecord record) {
-        List<String> taken = new ArrayList<>(store.listVersions(purpose));
-        taken.add(record.current());
-        if (record.previous() != null) {
-            taken.add(record.previous());
-        }
-        String highest = taken.stream().max(VersionRecord.BY_NUMBER).orElseThrow();
-        return "v" + new BigInteger(highest.substring(1)).add(BigInteger.ONE);
+        return new Change(purpose, record.current(), NewKeys.nextVersion(store, purpose, record, List.of()));
     }
 
     private VersionRecord record(String purpose) {
