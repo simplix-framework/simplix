@@ -6,6 +6,7 @@ import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -17,6 +18,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -421,12 +423,14 @@ class KeyBootstrapTest {
         Map<String, Set<String>> allowed = Map.of(PURPOSE, Set.of("v1"), HASH, Set.of("v1"));
         // Nothing names a key: the first key is what is due
         assertThat(bootstrap(store, allowed).replaceMissingCurrent(PURPOSE)).isEmpty();
-        // A key is there: the record can be restored
+        // A key is there without a record: the record can be restored
         keys(HASH, "v2");
         usage("card", HASH, Map.of("v1", 1L));
         assertThatThrownBy(() -> bootstrap(store, allowed).ensureFirstKey(HASH))
                 .hasMessageContaining("Restore the version record");
-        assertThat(bootstrap(store, allowed).replaceMissingCurrent(HASH)).isEmpty();
+        assertThatThrownBy(() -> bootstrap(store, allowed).replaceMissingCurrent(HASH))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Restore the version record");
 
         assertThat(store.readRecord(PURPOSE)).isEmpty();
         assertThat(store.listVersions(PURPOSE)).isEmpty();
@@ -488,6 +492,96 @@ class KeyBootstrapTest {
         assertThat(contested.readRecord(PURPOSE).orElseThrow().parsed())
                 .isEqualTo(new VersionRecord("v3", "v5", SWITCH));
         assertThat(events).containsExactly(replaced("v5"));
+    }
+
+    @Test
+    void aServerWaitsForARecordPublishedWhileItCounted() {
+        usages.add(new Usage("member", PURPOSE) {
+            @Override
+            public Map<String, Long> countByVersion() {
+                // The other server of a forced start makes its key and writes the record
+                keys(PURPOSE, "v4");
+                store.createRecord(PURPOSE, new VersionRecord("v3", "v4", SWITCH));
+                return Map.of("v3", 1L);
+            }
+        });
+
+        assertThat(bootstrap(store, Map.of(PURPOSE, Set.of("v3"))).replaceMissingCurrent(PURPOSE))
+                .contains(SWITCH);
+
+        assertThat(store.listVersions(PURPOSE)).containsExactly("v4");
+        assertThat(events).isEmpty();
+    }
+
+    @Test
+    void aLostReplaceIsRepeatedWithTheSameKey() {
+        InMemoryKeyStore refusing = new InMemoryKeyStore(clock) {
+            private boolean refused;
+
+            @Override
+            public boolean replaceRecord(String purpose, VersionRecord record, String etag) {
+                if (!refused) {
+                    refused = true;
+                    return false;
+                }
+                return super.replaceRecord(purpose, record, etag);
+            }
+        };
+        refusing.writeRecord(PURPOSE, VersionRecord.first());
+        AtomicInteger counts = new AtomicInteger();
+        usages.add(new Usage("member", PURPOSE) {
+            @Override
+            public Map<String, Long> countByVersion() {
+                counts.incrementAndGet();
+                return Map.of("v1", 1L);
+            }
+        });
+
+        assertThat(bootstrap(refusing, Map.of(PURPOSE, Set.of("v1"))).replaceMissingCurrent(PURPOSE))
+                .contains(SWITCH);
+
+        assertThat(refusing.listVersions(PURPOSE)).containsExactly("v2");
+        assertThat(refusing.readRecord(PURPOSE).orElseThrow().parsed())
+                .isEqualTo(new VersionRecord("v1", "v2", SWITCH));
+        assertThat(counts).hasValue(1);
+        assertThat(events).containsExactly(replaced("v2"));
+    }
+
+    @Test
+    void aRecordThatCouldNotBeCreatedIsWrittenWithTheSameKey() {
+        InMemoryKeyStore underWay = new InMemoryKeyStore(clock) {
+            private boolean refused;
+
+            @Override
+            public boolean createRecord(String purpose, VersionRecord record) {
+                if (!refused) {
+                    // Another write is under way and leaves nothing
+                    refused = true;
+                    return false;
+                }
+                return super.createRecord(purpose, record);
+            }
+        };
+        usage("member", PURPOSE, Map.of("v3", 1L));
+
+        assertThat(bootstrap(underWay, Map.of(PURPOSE, Set.of("v3"))).replaceMissingCurrent(PURPOSE))
+                .contains(SWITCH);
+
+        assertThat(underWay.listVersions(PURPOSE)).containsExactly("v4");
+        assertThat(underWay.readRecord(PURPOSE).orElseThrow().parsed())
+                .isEqualTo(new VersionRecord("v3", "v4", SWITCH));
+        assertThat(events).containsExactly(replaced("v4"));
+    }
+
+    @Test
+    void rowsWithoutAVersionAreInvalid() {
+        keys(PURPOSE, "v1");
+        Map<String, Long> rows = new HashMap<>();
+        rows.put(null, 2L);
+        rows.put("none", 1L);
+        usage("member", PURPOSE, rows);
+
+        assertThat(bootstrap(store).missingVersions()).isEqualTo(Map.of(PURPOSE, Map.of("invalid", 3L)));
     }
 
     @Test

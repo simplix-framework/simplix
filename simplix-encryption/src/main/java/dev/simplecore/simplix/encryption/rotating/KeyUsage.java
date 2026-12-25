@@ -31,7 +31,11 @@ public interface KeyUsage {
     /** @return the key purpose the data is made with */
     String purpose();
 
-    /** @return the number of rows per key version they name; a version no row names is left out */
+    /**
+     * @return the number of rows per key version they name; a version no row names is left out. Rows
+     *         that hold null or anything else in the place of a version are counted under that, and
+     *         taken as rows of an {@code invalid} version
+     */
     Map<String, Long> countByVersion();
 
     /**
