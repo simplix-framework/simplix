@@ -139,7 +139,8 @@ public class AesEncryptionConverter implements AttributeConverter<String, String
         } catch (KeyUnavailableException e) {
             throw e;
         } catch (Exception e) {
-            log.error("Failed to decrypt value", e);
+            // The messages of the causes may quote the value
+            log.error("Failed to decrypt value: {}", e.getClass().getName());
             throw new RuntimeException("Failed to decrypt sensitive data", e);
         }
     }

@@ -118,12 +118,12 @@ public class VaultKeyProvider extends AbstractKeyProvider {
             VaultResponse response = vaultTemplate.read(keyPath);
 
             if (response.getData() == null) {
-                throw new IllegalArgumentException("Key not found in Vault: " + version);
+                throw new IllegalArgumentException("Key not found in Vault: " + nameOf(version));
             }
 
             String encodedKey = (String) response.getData().get("key");
             if (encodedKey == null) {
-                throw new IllegalStateException("Key data is null for version: " + version);
+                throw new IllegalStateException("Key data is null for version: " + nameOf(version));
             }
 
             byte[] keyBytes = Base64.getDecoder().decode(encodedKey);
@@ -132,11 +132,16 @@ public class VaultKeyProvider extends AbstractKeyProvider {
             // Cache permanently
             permanentKeyCache.put(version, key);
             log.debug("Loaded and cached key version: {} (total cached: {})",
-                version, permanentKeyCache.size());
+                nameOf(version), permanentKeyCache.size());
 
             return key;
 
         } catch (Exception e) {
+            if (!isVersionName(version)) {
+                // The message of the error may hold the path, which ends with the text asked for
+                log.error("Failed to retrieve key version: {}: {}", nameOf(version), e.getClass().getName());
+                throw new RuntimeException("Failed to get key from Vault: " + nameOf(version));
+            }
             log.error("Failed to retrieve key version: {}", version, e);
             throw new RuntimeException("Failed to get key from Vault: " + version, e);
         }

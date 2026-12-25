@@ -17,13 +17,17 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.slf4j.LoggerFactory;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.test.util.ReflectionTestUtils;
+
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.*;
 
-@ExtendWith(MockitoExtension.class)
+@ExtendWith({MockitoExtension.class, OutputCaptureExtension.class})
 @DisplayName("AesEncryptionConverter Tests")
 class AesEncryptionConverterTest {
 
@@ -250,6 +254,23 @@ class AesEncryptionConverterTest {
             }
 
             assertThat(log.list).noneMatch(event -> event.getLevel().isGreaterOrEqual(Level.WARN));
+        }
+
+        @Test
+        @DisplayName("Should log nothing of a plain text that looks like an encrypted one")
+        void aPlainTextThatLooksEncryptedIsNotLogged(CapturedOutput output) {
+            KeyProvider keyProvider = mock(KeyProvider.class);
+            when(keyProvider.getKey("visitor")).thenThrow(new IllegalArgumentException("No key visitor"));
+            AesEncryptionConverter text = new AesEncryptionConverter();
+            text.setEncryptionService(new EncryptionService(keyProvider));
+
+            for (String value : List.of("visitor:Kims:Park", "visitor:Kims Park:Seoul")) {
+                assertThatThrownBy(() -> text.convertToEntityAttribute(value))
+                    .hasMessage("Failed to decrypt sensitive data");
+            }
+
+            assertThat(output).contains("Failed to decrypt value")
+                .doesNotContain("visitor", "Kims", "Park", "Illegal base64 character");
         }
 
         @Test

@@ -75,6 +75,22 @@ public abstract class AbstractKeyProvider implements KeyProvider {
     }
 
     /**
+     * Whether a log line or a message may name the version. A version to decrypt with is the first part of a
+     * stored value, and that value can be plain text with a colon.
+     *
+     * @param version Version a caller has asked for
+     * @return true when it is a version name and nothing else
+     */
+    protected static boolean isVersionName(String version) {
+        return version.matches(KEY_VERSION_PREFIX + "[0-9]+");
+    }
+
+    /** @return the version when it may be named, otherwise a text in its place */
+    protected static String nameOf(String version) {
+        return isVersionName(version) ? version : "(not a version name)";
+    }
+
+    /**
      * Gets common key statistics applicable to all providers.
      * Subclasses can override to add provider-specific statistics.
      *

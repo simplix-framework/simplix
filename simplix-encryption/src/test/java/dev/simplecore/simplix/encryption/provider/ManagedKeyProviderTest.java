@@ -176,9 +176,15 @@ class ManagedKeyProviderTest {
         void shouldThrowForInvalidVersion() {
             provider.initialize();
 
+            assertThatThrownBy(() -> provider.getKey("v999"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Key version not found")
+                .hasMessageContaining("v999");
+            // The text comes from a stored value, which may never have been encrypted
             assertThatThrownBy(() -> provider.getKey("non-existent-version"))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("Key version not found");
+                .hasMessageContaining("Key version not found")
+                .hasMessageNotContaining("non-existent-version");
         }
     }
 
