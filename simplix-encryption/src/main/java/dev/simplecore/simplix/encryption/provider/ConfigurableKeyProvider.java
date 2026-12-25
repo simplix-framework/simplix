@@ -88,7 +88,7 @@ public class ConfigurableKeyProvider extends AbstractKeyProvider {
     public SecretKey getKey(String version) {
         SecretKey key = permanentKeyCache.get(version);
         if (key == null) {
-            throw new IllegalArgumentException("Key version not found: " + version);
+            throw new IllegalArgumentException("Key version not found: " + nameOf(version));
         }
 
         return key;

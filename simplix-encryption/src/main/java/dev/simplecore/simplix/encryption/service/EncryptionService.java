@@ -146,10 +146,15 @@ public class EncryptionService {
         } catch (KeyUnavailableException | KeyDeclaredMissingException e) {
             throw e;
         } catch (Exception e) {
-            log.error("Decryption failed for data: {}",
-                encryptedData.substring(0, Math.min(20, encryptedData.length())) + "...", e);
+            // Without the messages of the error, which may quote the value: it can be plain text with a colon
+            log.error("Decryption failed, key version {}: {}", versionToLog(encryptedData), e.getClass().getName());
             throw new DecryptionException("Failed to decrypt data", e);
         }
+    }
+
+    private static String versionToLog(String data) {
+        String[] parts = data.split(DELIMITER);
+        return parts.length == 3 && parts[0].matches("v[0-9]+") ? parts[0] : "unknown";
     }
 
     /**

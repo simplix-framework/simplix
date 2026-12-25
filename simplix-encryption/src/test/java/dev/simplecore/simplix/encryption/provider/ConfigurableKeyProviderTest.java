@@ -202,7 +202,19 @@ class ConfigurableKeyProviderTest {
 
             assertThatThrownBy(() -> provider.getKey("v999"))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("Key version not found");
+                .hasMessageContaining("Key version not found")
+                .hasMessageContaining("v999");
+        }
+
+        @Test
+        @DisplayName("Should not repeat a text that is no key version")
+        void shouldNotRepeatATextThatIsNoKeyVersion() {
+            provider.initialize();
+
+            assertThatThrownBy(() -> provider.getKey("Kims"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Key version not found")
+                .hasMessageNotContaining("Kims");
         }
     }
 

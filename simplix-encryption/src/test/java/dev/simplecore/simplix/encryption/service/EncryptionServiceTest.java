@@ -9,8 +9,12 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
@@ -18,9 +22,11 @@ import java.security.NoSuchAlgorithmException;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
 
-@ExtendWith(MockitoExtension.class)
+@ExtendWith({MockitoExtension.class, OutputCaptureExtension.class})
 @DisplayName("EncryptionService Tests")
 class EncryptionServiceTest {
 
@@ -229,6 +235,37 @@ class EncryptionServiceTest {
             assertThatThrownBy(() -> encryptionService.decrypt(encrypted.getData()))
                 .isInstanceOf(EncryptionService.DecryptionException.class)
                 .hasMessageContaining("Failed to decrypt data");
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"Kims:Park:010-1234-5678", "Kims:Park:Seou", "note: Kims Park", "v3x:Kims:Park",
+                "v3:Kims Park:Seoul"})
+        @DisplayName("Should log nothing of a value that cannot be decrypted")
+        void shouldLogNothingOfAValueThatCannotBeDecrypted(String value, CapturedOutput output) {
+            // As a provider may, it quotes what it was asked for
+            lenient().when(keyProvider.getKey(anyString())).thenAnswer(call -> {
+                throw new IllegalArgumentException("Key version not found: " + call.getArgument(0));
+            });
+
+            Throwable refused = catchThrowable(() -> encryptionService.decrypt(value));
+
+            assertThat(refused).isInstanceOf(EncryptionService.DecryptionException.class);
+            assertThat(output).contains("Decryption failed")
+                .doesNotContain("Kims", "Park", "Seou", "010-1234", "note:", "v3x", "Illegal base64 character");
+        }
+
+        @Test
+        @DisplayName("Should name the key version of a value that cannot be decrypted")
+        void shouldLogTheKeyVersionOfAValueThatCannotBeDecrypted(CapturedOutput output) {
+            when(keyProvider.current()).thenReturn(new VersionedKey("v7", testKey));
+            when(keyProvider.getKey("v7")).thenReturn(testKey);
+            String altered = encryptionService.encrypt("Hello").getData().replaceFirst("^v7:....", "v7:AAAA");
+
+            assertThatThrownBy(() -> encryptionService.decrypt(altered))
+                .isInstanceOf(EncryptionService.DecryptionException.class);
+
+            assertThat(output).contains("Decryption failed", "v7", "AEADBadTagException")
+                .doesNotContain(altered.substring(3, 15));
         }
 
         @Test

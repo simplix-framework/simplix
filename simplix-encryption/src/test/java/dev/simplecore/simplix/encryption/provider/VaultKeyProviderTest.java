@@ -1,5 +1,6 @@
 package dev.simplecore.simplix.encryption.provider;
 
+import org.assertj.core.util.Throwables;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -7,6 +8,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.vault.core.VaultTemplate;
 import org.springframework.vault.support.VaultResponse;
@@ -22,12 +25,13 @@ import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
-@ExtendWith(MockitoExtension.class)
+@ExtendWith({MockitoExtension.class, OutputCaptureExtension.class})
 @DisplayName("VaultKeyProvider Tests")
 class VaultKeyProviderTest {
 
@@ -325,6 +329,24 @@ class VaultKeyProviderTest {
             assertThatThrownBy(() -> provider.getKey("v1"))
                 .isInstanceOf(RuntimeException.class)
                 .hasMessageContaining("Failed to get key from Vault");
+        }
+
+        @Test
+        @DisplayName("Should name a version it cannot read, and no other text")
+        void shouldNameAVersionItCannotReadOnly(CapturedOutput output) {
+            when(vaultTemplate.read(anyString())).thenAnswer(call -> {
+                throw new RuntimeException("I/O error on GET request for " + call.getArgument(0));
+            });
+
+            assertThatThrownBy(() -> provider.getKey("v7")).hasMessageContaining("v7")
+                .hasRootCauseMessage("I/O error on GET request for " + KEY_PATH_PREFIX + "/v7");
+            // The first part of a stored text that was never encrypted
+            Throwable refused = catchThrowable(() -> provider.getKey("Kims"));
+
+            assertThat(refused).hasMessageContaining("Failed to get key from Vault");
+            assertThat(Throwables.getStackTrace(refused)).doesNotContain("Kims");
+            assertThat(output).contains("Failed to retrieve key version: v7", "I/O error on GET request")
+                .doesNotContain("Kims");
         }
     }
 
