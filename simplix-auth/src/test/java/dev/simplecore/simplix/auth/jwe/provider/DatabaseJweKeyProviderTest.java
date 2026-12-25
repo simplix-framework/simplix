@@ -3,6 +3,7 @@ package dev.simplecore.simplix.auth.jwe.provider;
 import dev.simplecore.simplix.auth.jwe.exception.JweKeyException;
 import dev.simplecore.simplix.auth.jwe.store.JweKeyData;
 import dev.simplecore.simplix.auth.jwe.store.JweKeyStore;
+import dev.simplecore.simplix.encryption.rotating.KeyUnavailableException;
 import dev.simplecore.simplix.encryption.service.EncryptionService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -253,6 +254,32 @@ class DatabaseJweKeyProviderTest {
             assertThatThrownBy(() -> provider.getKeyPair("unknown"))
                     .isInstanceOf(JweKeyException.class)
                     .hasMessageContaining("JWE key version not found: unknown");
+        }
+
+        @Test
+        @DisplayName("should not read a stored version as unknown while the key that decrypts it is unavailable")
+        void aLoginKeyThatCannotBeDecryptedNowIsUnavailableNotUnknown() {
+            KeyUnavailableException unavailable =
+                    new KeyUnavailableException("encryption", "the key store cannot be read");
+            when(keyStore.findByVersion("v2")).thenReturn(Optional.of(createKeyData("v2", false)));
+            when(encryptionService.decrypt(anyString())).thenThrow(unavailable);
+
+            assertThatThrownBy(() -> provider.getKeyPair("v2")).isSameAs(unavailable);
+
+            reset(encryptionService);
+            stubDecryption("v2");
+            assertThat(provider.getKeyPair("v2").getPublic()).isEqualTo(testKeyPair.getPublic());
+        }
+
+        @Test
+        @DisplayName("should still fail as a key error when a stored version cannot be decrypted at all")
+        void aLoginKeyThatCannotBeDecryptedAtAllStaysAKeyError() {
+            when(keyStore.findByVersion("v2")).thenReturn(Optional.of(createKeyData("v2", false)));
+            when(encryptionService.decrypt(anyString())).thenThrow(new IllegalStateException("Tag mismatch"));
+
+            assertThatThrownBy(() -> provider.getKeyPair("v2"))
+                    .isInstanceOf(JweKeyException.class)
+                    .hasMessage("Failed to decrypt JWE key version: v2");
         }
     }
 

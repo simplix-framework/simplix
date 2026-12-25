@@ -4,9 +4,11 @@ import dev.simplecore.simplix.auth.audit.TokenAuditEvent;
 import dev.simplecore.simplix.auth.audit.TokenAuditEventPublisher;
 import dev.simplecore.simplix.auth.audit.TokenFailureReason;
 import dev.simplecore.simplix.auth.exception.TokenValidationException;
+import dev.simplecore.simplix.auth.exception.UnavailableCause;
 import dev.simplecore.simplix.auth.properties.SimpliXAuthProperties;
 import dev.simplecore.simplix.auth.security.SimpliXJweTokenProvider;
 import dev.simplecore.simplix.auth.security.SimpliXUserDetailsService;
+import dev.simplecore.simplix.core.exception.SimpliXGeneralException;
 import dev.simplecore.simplix.core.model.SimpliXApiResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -21,6 +23,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpSession;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -45,7 +48,9 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import java.util.Optional;
 
+@Slf4j
 @Tag(name = "Auth Token", description = "Token management endpoints")
 @RestController
 @RequestMapping("/auth/token")
@@ -59,6 +64,7 @@ public class SimpliXAuthTokenController {
     private final AuthenticationManager authenticationManager;
     private final MessageSource messageSource;
     private final SimpliXAuthProperties properties;
+    /** Not used by the endpoints; kept so that the constructor stays the same. */
     private final SimpliXUserDetailsService userDetailsService;
     private final AuthenticationSuccessHandler tokenAuthenticationSuccessHandler;
     private final AuthenticationFailureHandler tokenAuthenticationFailureHandler;
@@ -93,6 +99,12 @@ public class SimpliXAuthTokenController {
             @ApiResponse(
                     responseCode = "400",
                     description = "Bad request - missing or malformed Authorization header",
+                    useReturnTypeSchema = true,
+                    content = @Content(schema = @Schema(implementation = SimpliXApiResponse.class))
+            ),
+            @ApiResponse(
+                    responseCode = "503",
+                    description = "A required service is unavailable - the same request can be repeated later",
                     useReturnTypeSchema = true,
                     content = @Content(schema = @Schema(implementation = SimpliXApiResponse.class))
             )
@@ -146,6 +158,8 @@ public class SimpliXAuthTokenController {
 
             return ResponseEntity.ok(tokens);
         } catch (AuthenticationException e) {
+            passOnIfUnavailable(e);
+
             // Call failure handler for logging/auditing (works for ALL authentication failures)
             tokenAuthenticationFailureHandler.onAuthenticationFailure(request, null, e);
 
@@ -154,6 +168,9 @@ public class SimpliXAuthTokenController {
                             "Invalid username/password",
                             LocaleContextHolder.getLocale())
             );
+        } catch (Exception e) {
+            passOnIfUnavailable(e);
+            throw e;
         }
     }
 
@@ -192,6 +209,11 @@ public class SimpliXAuthTokenController {
                     responseCode = "400",
                     description = "Bad request - missing X-Refresh-Token header",
                     content = @Content(schema = @Schema(implementation = SimpliXApiResponse.class))
+            ),
+            @ApiResponse(
+                    responseCode = "503",
+                    description = "A required service is unavailable - the same refresh token can be used again later",
+                    content = @Content(schema = @Schema(implementation = SimpliXApiResponse.class))
             )
     })
     @RequestMapping(value = "/refresh", method = {RequestMethod.POST})
@@ -219,9 +241,10 @@ public class SimpliXAuthTokenController {
                     request.getHeader("User-Agent")
             );
 
-            // Extract username from the authenticated SecurityContext (set by refreshTokens)
-            Authentication currentAuth = SecurityContextHolder.getContext().getAuthentication();
-            if (currentAuth == null) {
+            // The authentication set by refreshTokens. The account is not loaded again: the old
+            // refresh token is blacklisted by now, so an error here could not be repaired by a repeat
+            SecurityContext context = SecurityContextHolder.getContext();
+            if (context.getAuthentication() == null) {
                 throw new TokenValidationException(
                         messageSource.getMessage("token.refresh.failed", null,
                                 "Failed to refresh tokens",
@@ -229,17 +252,6 @@ public class SimpliXAuthTokenController {
                         "Authentication context not available after token refresh"
                 );
             }
-            String username = currentAuth.getName();
-
-            // Update session with renewed authentication
-            var userDetails = userDetailsService.loadUserByUsername(username);
-            Authentication authentication = new UsernamePasswordAuthenticationToken(
-                    userDetails,
-                    null,
-                    userDetails.getAuthorities()
-            );
-            SecurityContext context = SecurityContextHolder.getContext();
-            context.setAuthentication(authentication);
 
             // Renew session if configured (with session fixation protection)
             if (properties.getToken().isCreateSessionOnTokenIssue()) {
@@ -261,6 +273,8 @@ public class SimpliXAuthTokenController {
         } catch (TokenValidationException e) {
             throw e; // Preserve specific error code and audit trail
         } catch (Exception e) {
+            passOnIfUnavailable(e);
+
             throw new TokenValidationException(
                     messageSource.getMessage("token.refresh.failed", null,
                             "Failed to refresh tokens",
@@ -371,6 +385,19 @@ public class SimpliXAuthTokenController {
     }
 
     //--------------------------------
+
+    /**
+     * Throws the cause of an error when it says that a service is unavailable, such as the key of an
+     * encrypted column. Neither the credentials nor the token are at fault then.
+     */
+    private void passOnIfUnavailable(Exception error) {
+        Optional<SimpliXGeneralException> unavailable = UnavailableCause.of(error);
+        if (unavailable.isPresent()) {
+            log.warn("Token request is unavailable: {}", unavailable.get().getMessage());
+            SecurityContextHolder.clearContext();
+            throw unavailable.get();
+        }
+    }
 
     private String[] extractBasicAuthCredentials(HttpServletRequest request) {
         String header = request.getHeader("Authorization");
