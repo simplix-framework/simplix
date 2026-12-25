@@ -98,6 +98,22 @@ class KeyRingTest {
     }
 
     @Test
+    void previousWhoseKeyIsMissingIsInErrorUntilTheSwitch() {
+        Instant switchAt = START.plusSeconds(20);
+        createKeys(PURPOSE, 2);
+        store.writeRecord(PURPOSE, new VersionRecord("v1", "v2", switchAt));
+        KeyRing ring = ring(store, KeyTimings.defaults(), PURPOSE);
+
+        assertThat(ring.poll()).isEqualTo(RETRY);
+        clock.set(switchAt.minusMillis(1));
+        assertInError(ring, PURPOSE);
+
+        clock.set(switchAt);
+        assertThat(ring.available(PURPOSE)).isTrue();
+        assertCurrent(ring, 2);
+    }
+
+    @Test
     void failedPollRejectsAtOnceAndAsksAgainAfterTenSeconds() {
         KeyRing ring = withFirstKey(PURPOSE);
 
@@ -128,6 +144,31 @@ class KeyRingTest {
 
         assertThat(ring.poll()).isEqualTo(RETRY);
         assertInError(ring, PURPOSE);
+    }
+
+    @Test
+    void anErrorOutOfTheStoreIsAFailureOfItsPurposeOnly() {
+        InMemoryKeyStore broken = new InMemoryKeyStore(clock) {
+            @Override
+            public Optional<StoredRecord> readRecord(String purpose) {
+                if (purpose.equals(OTHER)) {
+                    throw new NoClassDefFoundError("sdk");
+                }
+                return super.readRecord(purpose);
+            }
+        };
+        broken.createKey(PURPOSE, "v1", value(1), DataRule.CONVERT);
+        broken.writeRecord(PURPOSE, VersionRecord.first());
+        KeyRing ring = ring(broken, KeyTimings.defaults(), OTHER, PURPOSE);
+        List<KeyEvent> events = new CopyOnWriteArrayList<>();
+        ring.onEvent(events::add);
+
+        assertThat(ring.poll()).isEqualTo(RETRY);
+        assertInError(ring, OTHER);
+        assertCurrent(ring, 1);
+
+        pollAt(ring, START.plusSeconds(60));
+        assertThat(events).extracting(KeyEvent::purpose).containsExactly(OTHER);
     }
 
     @Test
@@ -494,24 +535,74 @@ class KeyRingTest {
     @Test
     void aFailureAndItsEndAreLoggedOnce() {
         KeyRing ring = withFirstKey(PURPOSE, OTHER);
-        Logger logger = (Logger) LoggerFactory.getLogger(KeyRing.class);
-        ListAppender<ILoggingEvent> log = new ListAppender<>();
-        log.start();
-        logger.addAppender(log);
-        try {
+
+        List<ILoggingEvent> log = logged(() -> {
             store.fail(PURPOSE, UNREACHABLE);
             ring.poll();
             ring.poll();
             store.recover(PURPOSE);
             ring.poll();
             ring.poll();
-        } finally {
-            logger.detachAppender(log);
-        }
+        });
 
-        assertThat(log.list).hasSize(2).allSatisfy(event ->
+        assertThat(log).hasSize(2).allSatisfy(event ->
                 assertThat(event.getFormattedMessage()).contains("'encryption'"));
-        assertThat(log.list.get(0).getThrowableProxy().getMessage()).isEqualTo("The store is unreachable");
+        assertThat(log.get(0).getThrowableProxy().getMessage()).isEqualTo("The store is unreachable");
+    }
+
+    @Test
+    void aFailedReadAfterTheHookIsLoggedOnce() {
+        KeyRing ring = polled(PURPOSE);
+        ring.onMissingRecord(purpose -> {
+            createFirstKey(purpose);
+            store.fail("readRecord encryption", UNREACHABLE);
+        });
+
+        List<ILoggingEvent> log = logged(() ->
+                assertThatThrownBy(() -> ring.current(PURPOSE)).isInstanceOf(KeyUnavailableException.class));
+        assertThat(log).singleElement().satisfies(event -> {
+            assertThat(event.getFormattedMessage()).contains("'encryption'");
+            assertThat(event.getThrowableProxy().getMessage()).isEqualTo("The store is unreachable");
+        });
+
+        assertThat(logged(ring::poll)).isEmpty();
+
+        store.recover("readRecord encryption");
+        assertThat(ring.poll()).isEqualTo(POLL);
+        assertCurrent(ring, 1);
+    }
+
+    @Test
+    void anotherProblemOfAPurposeInErrorIsLoggedToo() {
+        createKeys(PURPOSE, 1);
+        store.writeRecord(PURPOSE, new VersionRecord("v1", "v2", START));
+        KeyRing ring = ring(store, KeyTimings.defaults(), PURPOSE);
+
+        List<ILoggingEvent> log = logged(() -> {
+            ring.poll();
+            store.fail(PURPOSE, UNREACHABLE);
+            ring.poll();
+        });
+
+        assertThat(log).hasSize(2);
+        assertThat(log.get(0).getFormattedMessage()).contains("v2");
+        assertThat(log.get(1).getThrowableProxy().getMessage()).isEqualTo("The store is unreachable");
+    }
+
+    @Test
+    void aFailureThatEndsWithoutARecordIsNotLoggedAsAvailable() {
+        KeyRing ring = ring(store, KeyTimings.defaults(), PURPOSE);
+
+        List<ILoggingEvent> log = logged(() -> {
+            store.fail(PURPOSE, UNREACHABLE);
+            ring.poll();
+            store.recover(PURPOSE);
+            ring.poll();
+        });
+
+        assertThat(ring.available(PURPOSE)).isFalse();
+        assertThat(log).singleElement().satisfies(event ->
+                assertThat(event.getThrowableProxy().getMessage()).isEqualTo("The store is unreachable"));
     }
 
     @Test
@@ -689,9 +780,27 @@ class KeyRingTest {
         reading.await();
         assertThat(ringThreads()).isNotEmpty().allMatch(Thread::isDaemon);
 
-        ring.close();
+        List<ILoggingEvent> log = logged(() -> {
+            ring.close();
+            await().atMost(Duration.ofSeconds(2)).until(() -> ringThreads().isEmpty());
+        });
 
-        await().atMost(Duration.ofSeconds(2)).until(() -> ringThreads().isEmpty());
+        // The reads that close() interrupts are no failure of the store
+        assertThat(log).isEmpty();
+    }
+
+    /** What the ring logs while an action runs. */
+    private static List<ILoggingEvent> logged(Runnable action) {
+        Logger logger = (Logger) LoggerFactory.getLogger(KeyRing.class);
+        ListAppender<ILoggingEvent> log = new ListAppender<>();
+        log.start();
+        logger.addAppender(log);
+        try {
+            action.run();
+        } finally {
+            logger.detachAppender(log);
+        }
+        return log.list;
     }
 
     private static List<Thread> ringThreads() {
