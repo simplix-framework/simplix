@@ -38,7 +38,7 @@ public record KeyTimings(Duration poll, Duration retry, Duration pollTimeout, Du
         }
     }
 
-    private static String text(Duration duration) {
+    static String text(Duration duration) {
         long millis = duration.toMillis();
         return millis % 1000 == 0 ? millis / 1000 + "s" : millis + "ms";
     }

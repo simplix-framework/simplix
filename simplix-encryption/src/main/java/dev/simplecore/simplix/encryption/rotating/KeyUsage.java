@@ -3,7 +3,11 @@ package dev.simplecore.simplix.encryption.rotating;
 import java.util.List;
 import java.util.Map;
 
-/** Rows, files or other data made with the keys of one purpose. The application registers one bean per target. */
+/**
+ * Rows, files or other data made with the keys of one purpose. The application registers one bean per target.
+ * A usage must not depend on a bean that encrypts while it is created, since the first start of an
+ * environment, which asks the usages before it makes a key, then fails with a circular reference.
+ */
 public interface KeyUsage {
 
     /**

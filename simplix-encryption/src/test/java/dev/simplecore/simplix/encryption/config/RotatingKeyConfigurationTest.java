@@ -27,20 +27,25 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.MockedStatic;
 import org.springframework.boot.LazyInitializationBeanFactoryPostProcessor;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.FilteredClassLoader;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.boot.test.util.TestPropertyValues;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.SmartLifecycle;
 import org.springframework.context.event.EventListener;
+import org.springframework.core.env.ConfigurableEnvironment;
+import org.springframework.mock.env.MockEnvironment;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -48,10 +53,20 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
+import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.withSettings;
 
 @ExtendWith(OutputCaptureExtension.class)
 class RotatingKeyConfigurationTest {
@@ -59,6 +74,8 @@ class RotatingKeyConfigurationTest {
     private static final String PURPOSE = "encryption";
     private static final String ROTATING = "simplix.encryption.rotating.";
     private static final String ALLOW_MISSING = ROTATING + "allow-missing=";
+
+    private static final String WITHOUT_A_UNIT = "number without a unit is read as milliseconds";
 
     /** Short enough to wait for a switch, and long enough for a slow machine to keep up with the polls. */
     private static final String[] SHORT_TIMES = {ROTATING + "poll-interval=200ms", ROTATING + "retry-interval=200ms",
@@ -262,6 +279,31 @@ class RotatingKeyConfigurationTest {
         await().until(() -> ringThreads().isEmpty());
     }
 
+    @Test
+    void aRefusedStartEndsThePollingAndClosesTheStore() throws Exception {
+        KeyStore store = mock(KeyStore.class, withSettings().extraInterfaces(AutoCloseable.class)
+                .defaultAnswer(delegatesTo(keys("v1"))));
+        doNothing().when((AutoCloseable) store).close();
+        List<Thread> polling = new ArrayList<>();
+        KeyUsage usage = new Rows(PURPOSE, Map.of("v3", 2L)) {
+            @Override
+            public Map<String, Long> countByVersion() {
+                polling.addAll(ringThreads());
+                return super.countByVersion();
+            }
+        };
+
+        try (MockedStatic<KeyStores> stores = mockStatic(KeyStores.class, CALLS_REAL_METHODS)) {
+            stores.when(() -> KeyStores.create(any())).thenReturn(store);
+            rotating().withBean(KeyUsage.class, () -> usage).run(context -> assertThat(context).getFailure()
+                    .rootCause().hasMessageContaining(ALLOW_MISSING + "encryption:v3"));
+        }
+
+        assertThat(polling).isNotEmpty();
+        await().until(() -> ringThreads().isEmpty());
+        verify((AutoCloseable) store).close();
+    }
+
     // --- settings
 
     @Test
@@ -270,6 +312,66 @@ class RotatingKeyConfigurationTest {
                 assertThat(context).getFailure().hasStackTraceContaining("The times of simplix.encryption.rotating.* "
                         + "do not fit together. The switch-delay of 59s is below the 60s"));
         assertThat(directory).isEmptyDirectory();
+        rotating().withPropertyValues(ROTATING + "switch-delay=60").run(context ->
+                assertThat(context).getFailure().hasStackTraceContaining("The switch-delay of 60ms is below the 60s "
+                        + "that reference-time and clock-margin make together. A " + WITHOUT_A_UNIT));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"deletion-delay", "rotation-age", "recovery"})
+    void aTimeShorterThanTheSwitchDelayStopsTheStart(String name) {
+        assertRefused(name + "=24", ROTATING + name + " is 24ms", "switch-delay of 60s", WITHOUT_A_UNIT);
+        assertRefused(name + "=0", ROTATING + name + " is 0s", "switch-delay of 60s", WITHOUT_A_UNIT);
+        assertRefused(name + "=-24h", ROTATING + name + " is -86400s", "switch-delay of 60s", WITHOUT_A_UNIT);
+        assertRefused(name + "=59s", ROTATING + name + " is 59s", "switch-delay of 60s", WITHOUT_A_UNIT);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"poll-interval", "retry-interval", "poll-timeout", "reference-time", "switch-delay"})
+    void aTimeThatIsNotAboveZeroStopsTheStart(String name) {
+        assertRefused(name + "=0", ROTATING + name + " is 0s", "above zero", WITHOUT_A_UNIT);
+        assertRefused(name + "=-24", ROTATING + name + " is -24ms", "above zero", WITHOUT_A_UNIT);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"clock-margin", "unavailable-notice-after"})
+    void aNegativeTimeStopsTheStart(String name) {
+        assertRefused(name + "=-24", ROTATING + name + " is -24ms", "negative", WITHOUT_A_UNIT);
+    }
+
+    @Test
+    void theDefaultTimesAndTheShortestOnesPass() {
+        rotating().run(context -> assertThat(context).hasNotFailed());
+        rotating().withPropertyValues(SHORT_TIMES)
+                .withPropertyValues(ROTATING + "deletion-delay=4s", ROTATING + "rotation-age=4s",
+                        ROTATING + "recovery=4s", ROTATING + "clock-margin=0", ROTATING + "unavailable-notice-after=0")
+                .run(context -> assertThat(context).hasNotFailed());
+    }
+
+    @Test
+    void aPurposeOfAnEnvironmentVariableHasNoHyphenAndIsRefused() {
+        rotating().withInitializer(context -> TestPropertyValues
+                        .of("SIMPLIX_ENCRYPTION_ROTATING_PURPOSES_MEMBER_HASH=keep")
+                        .applyTo(context.getEnvironment(), TestPropertyValues.Type.SYSTEM_ENVIRONMENT))
+                .run(context -> assertThat(context).getFailure().rootCause()
+                        .hasMessageContaining("'member.hash'")
+                        .hasMessageContaining("configuration file"));
+        assertThat(directory).isEmptyDirectory();
+    }
+
+    @Test
+    void aPurposeIsNamedInLowerCaseWordsWithHyphens() {
+        for (String name : List.of("", "member.hash", "member_hash", "memberHash", "-hash", "hash-", "member--hash",
+                "../hash")) {
+            Rotating settings = settings();
+            settings.getPurposes().put(name, DataRule.KEEP);
+            assertThatThrownBy(() -> KeyStores.create(settings)).isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining(ROTATING + "purposes").hasMessageContaining("'" + name + "'");
+        }
+        Rotating settings = settings();
+        List.of("hash", "member-hash", "watchlist-hash-2").forEach(name ->
+                settings.getPurposes().put(name, DataRule.KEEP));
+        assertThatCode(() -> KeyStores.create(settings)).doesNotThrowAnyException();
     }
 
     @Test
@@ -291,7 +393,7 @@ class RotatingKeyConfigurationTest {
     @Test
     void declaredPurposesAreAddedToTheDefault() {
         rotating().withPropertyValues(ROTATING + "purposes.member-hash=keep").run(context ->
-                assertThat(context.getBean(SimpliXEncryptionProperties.class).getRotating().getPurposes())
+                assertThat(KeyStores.settings(context.getEnvironment()).getPurposes())
                         .isEqualTo(Map.of(PURPOSE, DataRule.CONVERT, "member-hash", DataRule.KEEP)));
     }
 
@@ -299,7 +401,7 @@ class RotatingKeyConfigurationTest {
     void anEmptyAllowMissingIsAnEmptyList() {
         rotating().withPropertyValues(ALLOW_MISSING + "${KEY_ALLOW_MISSING:}").run(context -> {
             assertThat(context).hasNotFailed();
-            assertThat(context.getBean(SimpliXEncryptionProperties.class).getRotating().getAllowMissing()).isEmpty();
+            assertThat(KeyStores.settings(context.getEnvironment()).getAllowMissing()).isEmpty();
         });
     }
 
@@ -350,9 +452,10 @@ class RotatingKeyConfigurationTest {
 
     @Test
     void theCommandClassesWorkWithoutAContext() {
-        KeyStore store = keys("v1");
+        keys("v1");
+        Rotating settings = KeyStores.settings(environment("purposes.member-hash=keep", "switch-delay=90s"));
+        KeyStore store = KeyStores.create(settings);
         byte[] value = store.readKey(PURPOSE, "v1").orElseThrow().value();
-        Rotating settings = settings();
 
         KeyRotation rotation = KeyRotation.create(settings, store);
         KeyRotation.Change change = rotation.next(PURPOSE, "v1");
@@ -361,13 +464,22 @@ class RotatingKeyConfigurationTest {
 
         assertThat(change).isEqualTo(new KeyRotation.Change(PURPOSE, "v1", "v2"));
         assertThat(record.current()).isEqualTo("v2");
-        assertThat(record.switchAt()).isAfterOrEqualTo(before.plusSeconds(60));
+        assertThat(record.switchAt()).isAfterOrEqualTo(before.plusSeconds(90));
         assertThat(store.readRecord(PURPOSE).orElseThrow().parsed()).isEqualTo(record);
 
         store.deleteKey(PURPOSE, "v1");
         KeyRestore.create(settings, store).restore(PURPOSE, "v1");
 
         assertThat(store.readKey(PURPOSE, "v1").orElseThrow().value()).isEqualTo(value);
+    }
+
+    @Test
+    void settingsReadWithoutAContextShowARuleLeftBlank() {
+        Rotating settings = KeyStores.settings(environment("purposes.encryption="));
+
+        assertThatThrownBy(() -> KeyStores.create(settings)).isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining(ROTATING + "purposes.encryption has no rule");
+        assertThat(KeyStores.settings(new MockEnvironment())).isEqualTo(new Rotating());
     }
 
     @Test
@@ -402,6 +514,20 @@ class RotatingKeyConfigurationTest {
     private static String[] fileStore(Path directory) {
         return new String[] {"simplix.encryption.provider=rotating", ROTATING + "store=file",
                 ROTATING + "file.directory=" + directory};
+    }
+
+    /** What a command starts from: the settings of the file store and these. */
+    private ConfigurableEnvironment environment(String... settings) {
+        ConfigurableEnvironment environment = new MockEnvironment();
+        TestPropertyValues.of(fileStore()).and(Stream.of(settings).map(setting -> ROTATING + setting)
+                .toArray(String[]::new)).applyTo(environment);
+        return environment;
+    }
+
+    private void assertRefused(String setting, String... parts) {
+        rotating().withPropertyValues(ROTATING + setting).run(context ->
+                assertThat(context).getFailure().rootCause().satisfies(cause ->
+                        assertThat(cause.getMessage()).contains(parts)));
     }
 
     private Rotating settings() {

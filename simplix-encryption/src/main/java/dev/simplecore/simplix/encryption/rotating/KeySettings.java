@@ -3,6 +3,7 @@ package dev.simplecore.simplix.encryption.rotating;
 import dev.simplecore.simplix.encryption.config.SimpliXEncryptionProperties.Rotating;
 import org.springframework.util.StringUtils;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -11,6 +12,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * The settings of the rotating key store, checked as a whole and in the form in which the classes of
@@ -22,8 +24,12 @@ import java.util.Set;
  */
 record KeySettings(Map<String, DataRule> rules, Map<String, Set<String>> allowMissing, KeyTimings timings) {
 
-    private static final String PREFIX = "simplix.encryption.rotating.";
+    static final String ROOT = "simplix.encryption.rotating";
+    private static final String PREFIX = ROOT + ".";
     static final String ALLOW_MISSING = PREFIX + "allow-missing";
+
+    private static final Pattern PURPOSE = Pattern.compile("[a-z0-9]+(-[a-z0-9]+)*");
+    private static final String WITHOUT_A_UNIT = ". A number without a unit is read as milliseconds";
 
     /** @throws IllegalArgumentException when a setting is missing or wrong, also one the caller does not need */
     static KeySettings of(Rotating settings) {
@@ -32,6 +38,7 @@ record KeySettings(Map<String, DataRule> rules, Map<String, Set<String>> allowMi
             throw new IllegalArgumentException(PREFIX + "batch-size is " + settings.getBatchSize()
                     + ", which is below 1");
         }
+        requireTimes(settings);
         Map<String, DataRule> rules = rules(settings);
         return new KeySettings(rules, allowMissing(settings, rules.keySet()), timings(settings));
     }
@@ -72,8 +79,55 @@ record KeySettings(Map<String, DataRule> rules, Map<String, Set<String>> allowMi
         }
     }
 
+    /**
+     * Refuses what a unit left out or a typing error makes of a time. {@link KeyTimings} checks how the
+     * times of the switch fit together, but not that of a job: with a deletion delay of 24ms it would
+     * delete a key that another server still writes with.
+     */
+    private static void requireTimes(Rotating settings) {
+        requireAboveZero("poll-interval", settings.getPollInterval());
+        requireAboveZero("retry-interval", settings.getRetryInterval());
+        requireAboveZero("poll-timeout", settings.getPollTimeout());
+        requireAboveZero("reference-time", settings.getReferenceTime());
+        requireAboveZero("switch-delay", settings.getSwitchDelay());
+        requireNotNegative("clock-margin", settings.getClockMargin());
+        requireNotNegative("unavailable-notice-after", settings.getUnavailableNoticeAfter());
+        requireSwitchDelay("rotation-age", settings.getRotationAge(), settings.getSwitchDelay());
+        requireSwitchDelay("deletion-delay", settings.getDeletionDelay(), settings.getSwitchDelay());
+        requireSwitchDelay("recovery", settings.getRecovery(), settings.getSwitchDelay());
+    }
+
+    private static void requireAboveZero(String property, Duration value) {
+        if (value.isZero() || value.isNegative()) {
+            throw refused(property, value, "has to be above zero");
+        }
+    }
+
+    private static void requireNotNegative(String property, Duration value) {
+        if (value.isNegative()) {
+            throw refused(property, value, "cannot be negative");
+        }
+    }
+
+    private static void requireSwitchDelay(String property, Duration value, Duration switchDelay) {
+        if (value.compareTo(switchDelay) < 0) {
+            throw refused(property, value, "cannot be below the switch-delay of " + KeyTimings.text(switchDelay));
+        }
+    }
+
+    private static IllegalArgumentException refused(String property, Duration value, String reason) {
+        return new IllegalArgumentException(PREFIX + property + " is " + KeyTimings.text(value) + " and " + reason
+                + WITHOUT_A_UNIT);
+    }
+
     private static Map<String, DataRule> rules(Rotating settings) {
         settings.getPurposes().forEach((purpose, rule) -> {
+            if (!PURPOSE.matcher(purpose).matches()) {
+                throw new IllegalArgumentException(PREFIX + "purposes has the purpose '" + purpose
+                        + "'. A name is made of lower-case letters and digits, with single hyphens between them. "
+                        + "An environment variable cannot name a purpose with a hyphen: it belongs in the "
+                        + "configuration file");
+            }
             if (rule == null) {
                 throw new IllegalArgumentException(PREFIX + "purposes." + purpose
                         + " has no rule. It is convert or keep");
@@ -107,7 +161,7 @@ record KeySettings(Map<String, DataRule> rules, Map<String, Set<String>> allowMi
                     settings.getUnavailableNoticeAfter());
         } catch (IllegalArgumentException e) {
             throw new IllegalArgumentException("The times of " + PREFIX + "* do not fit together. "
-                    + e.getMessage(), e);
+                    + e.getMessage() + WITHOUT_A_UNIT, e);
         }
     }
 }

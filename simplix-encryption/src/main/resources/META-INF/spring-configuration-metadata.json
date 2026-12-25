@@ -134,7 +134,7 @@
     {
       "name": "simplix.encryption.rotating.purposes",
       "type": "java.util.Map<java.lang.String,dev.simplecore.simplix.encryption.rotating.DataRule>",
-      "description": "Data rule per key purpose: convert moves the data to the new key, keep leaves it with the old one. Declared purposes are added to the default encryption: convert",
+      "description": "Data rule per key purpose: convert moves the data to the new key, keep leaves it with the old one. Declared purposes are added to the default encryption: convert. One with a hyphen in its name cannot be declared by an environment variable",
       "sourceType": "dev.simplecore.simplix.encryption.config.SimpliXEncryptionProperties$Rotating"
     },
     {
@@ -245,14 +245,14 @@
     {
       "name": "simplix.encryption.rotating.rotation-age",
       "type": "java.time.Duration",
-      "description": "Age of a key from which its rotation is due",
+      "description": "Age of a key from which its rotation is due. At least switch-delay",
       "sourceType": "dev.simplecore.simplix.encryption.config.SimpliXEncryptionProperties$Rotating",
       "defaultValue": "90d"
     },
     {
       "name": "simplix.encryption.rotating.deletion-delay",
       "type": "java.time.Duration",
-      "description": "Time after the switch to a new key before which no older one is deleted",
+      "description": "Time after the switch to a new key before which no older one is deleted. At least switch-delay",
       "sourceType": "dev.simplecore.simplix.encryption.config.SimpliXEncryptionProperties$Rotating",
       "defaultValue": "24h"
     },
@@ -266,7 +266,7 @@
     {
       "name": "simplix.encryption.rotating.recovery",
       "type": "java.time.Duration",
-      "description": "How long a file store keeps deleted keys and replaced version records",
+      "description": "How long a file store keeps deleted keys and replaced version records. At least switch-delay",
       "sourceType": "dev.simplecore.simplix.encryption.config.SimpliXEncryptionProperties$Rotating",
       "defaultValue": "30d"
     },
