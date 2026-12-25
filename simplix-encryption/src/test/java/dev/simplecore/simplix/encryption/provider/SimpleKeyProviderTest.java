@@ -182,7 +182,8 @@ class SimpleKeyProviderTest {
             // The first part of a stored text that was never encrypted
             provider.getKey("Kims");
 
-            assertThat(output).contains("Unknown key version requested: v7").doesNotContain("Kims");
+            assertThat(output).contains("Unknown key version requested: v7", "not of the form v<number>")
+                .doesNotContain("Kims");
             assertThat(output.getAll().lines().filter(line -> line.contains("Unknown key version"))).hasSize(2);
         }
 
