@@ -64,7 +64,9 @@ public interface JweKeyStore {
 
     /**
      * Finds the current active key.
-     * There should be at most one active key at any time.
+     * There should be at most one active key at any time. A rotation that was cut off can leave two;
+     * return the newest by createdAt then. With an older one every later rotation would be taken for
+     * one that another server has completed.
      *
      * @return Optional containing active key data if exists, empty otherwise
      */
