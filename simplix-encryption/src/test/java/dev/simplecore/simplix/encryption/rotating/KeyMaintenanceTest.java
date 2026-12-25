@@ -1,6 +1,9 @@
 package dev.simplecore.simplix.encryption.rotating;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -11,6 +14,7 @@ import java.util.NavigableMap;
 import java.util.Optional;
 import java.util.TreeMap;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -18,6 +22,7 @@ import java.util.stream.IntStream;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+@ExtendWith(OutputCaptureExtension.class)
 class KeyMaintenanceTest {
 
     private static final String PURPOSE = "encryption";
@@ -33,6 +38,7 @@ class KeyMaintenanceTest {
     private final LoggingStore store = new LoggingStore();
     private final List<KeyUsage> usages = new ArrayList<>();
     private final List<KeyEvent> events = new ArrayList<>();
+    private Consumer<KeyEvent> listener = events::add;
 
     @Test
     void nothingIsConvertedBeforeTheSwitch() {
@@ -317,12 +323,13 @@ class KeyMaintenanceTest {
     }
 
     @Test
-    void anErrorIsReportedWithWhatWasDone() {
+    void anErrorIsReportedWithWhatWasDone(CapturedOutput output) {
         rotated(PURPOSE, "v1", "v2");
         Table table = table("member", PURPOSE).rows(1201, "v1");
         table.onBatch = batch -> {
             if (batch == 2) {
-                throw new IllegalStateException("Duplicate entry 'a stored value'");
+                throw new IllegalStateException("Duplicate entry 'a stored value'",
+                        new IllegalArgumentException("Failing row contains (a personal value)"));
             }
         };
         clock.advance(DAY);
@@ -335,6 +342,9 @@ class KeyMaintenanceTest {
         assertThat(report.deleted()).isEmpty();
         assertThat(store.listVersions(PURPOSE)).containsExactly("v1", "v2");
         assertThat(events).containsExactly(failed(PURPOSE, null, "conversion", "IllegalStateException"));
+        assertThat(output).contains(IllegalStateException.class.getName(),
+                        "Caused by: " + IllegalArgumentException.class.getName(), "at " + getClass().getName())
+                .doesNotContain("a stored value", "a personal value");
     }
 
     @Test
@@ -350,7 +360,7 @@ class KeyMaintenanceTest {
         assertThat(report.deleted()).containsExactly("v1");
         assertThat(report.error()).isEqualTo("KeyStoreException");
         assertThat(events).containsExactly(deleted(PURPOSE, "v1"),
-                failed(PURPOSE, null, "deletion", "KeyStoreException"));
+                failed(PURPOSE, "v2", "deletion", "KeyStoreException"));
     }
 
     @Test
@@ -448,9 +458,190 @@ class KeyMaintenanceTest {
         assertThat(log).isEmpty();
     }
 
+    @Test
+    void aCurrentKeyTheStoreLacksConvertsAndDeletesNothing() {
+        rotated(PURPOSE, "v1", "v2");
+        store.deleteKey(PURPOSE, "v2");
+        Table table = table("member", PURPOSE).rows(2, "v1");
+        clock.advance(DAY);
+
+        KeyMaintenance.Report report = run(PURPOSE);
+
+        assertThat(report).isEqualTo(new KeyMaintenance.Report(PURPOSE, KeyMaintenance.State.ENDED, "v2", Map.of(),
+                0, List.of(), "KeyStoreException", List.of()));
+        assertThat(table.batches).isEmpty();
+        assertThat(table.countByVersion()).containsExactly(Map.entry("v1", 2L));
+        assertThat(store.listVersions(PURPOSE)).containsExactly("v1");
+        assertThat(events).containsExactly(failed(PURPOSE, null, "conversion", "KeyStoreException"));
+    }
+
+    @Test
+    void aCurrentKeyTheStoreLacksKeepsTheKeysOfAKeepPurpose() {
+        rotated(HASH, "v1", "v2");
+        store.deleteKey(HASH, "v2");
+        table("member", HASH);
+        clock.advance(DAY);
+
+        KeyMaintenance.Report report = run(HASH);
+
+        assertThat(report.error()).isEqualTo("KeyStoreException");
+        assertThat(report.deleted()).isEmpty();
+        assertThat(store.listVersions(HASH)).containsExactly("v1");
+        assertThat(events).containsExactly(failed(HASH, null, "deletion", "KeyStoreException"));
+    }
+
+    @Test
+    void aListenerThatThrowsLosesNoDeletionFromTheReport() {
+        rotated(PURPOSE, "v1", "v2", "v3");
+        store.writeRecord(PURPOSE, new VersionRecord(null, "v3", SWITCH));
+        table("member", PURPOSE);
+        clock.advance(DAY);
+        listener = event -> {
+            if (event.type() == KeyEvent.Type.KEY_DELETED) {
+                throw new IllegalStateException("No connection");
+            }
+        };
+
+        KeyMaintenance.Report report = run(PURPOSE);
+
+        assertThat(report.deleted()).containsExactly("v1", "v2");
+        assertThat(report.error()).isNull();
+    }
+
+    @Test
+    void aKeyAnotherRunHasDeletedIsSkipped() {
+        rotated(PURPOSE, "v1", "v2", "v3");
+        store.writeRecord(PURPOSE, new VersionRecord(null, "v3", SWITCH));
+        table("member", PURPOSE);
+        clock.advance(DAY);
+        // The other run deletes v1 between the listing and the read of its tag
+        store.onTag = version -> {
+            if (version.equals("v1")) {
+                store.deleteKey(PURPOSE, "v1");
+            }
+        };
+
+        KeyMaintenance.Report report = run(PURPOSE);
+
+        assertThat(report.deleted()).containsExactly("v2");
+        assertThat(report.error()).isNull();
+        assertThat(events).containsExactly(deleted(PURPOSE, "v2"));
+    }
+
+    @Test
+    void aDeletionWhoseAnswerIsLostNamesTheKey() {
+        rotated(PURPOSE, "v1", "v2");
+        table("member", PURPOSE);
+        clock.advance(DAY);
+        store.lostDeletion = new KeyStoreException("No answer");
+
+        KeyMaintenance.Report report = run(PURPOSE);
+
+        assertThat(report.deleted()).isEmpty();
+        assertThat(report.error()).isEqualTo("KeyStoreException");
+        assertThat(events).containsExactly(failed(PURPOSE, "v1", "deletion", "KeyStoreException"));
+    }
+
+    @Test
+    void aRecordThatGoesBetweenTwoBatchesEndsTheConversion() {
+        assertARecordBrokenBetweenTwoBatchesEndsTheConversion(() -> store.removeRecord(PURPOSE));
+    }
+
+    @Test
+    void aRecordThatBecomesUnreadableBetweenTwoBatchesEndsTheConversion() {
+        assertARecordBrokenBetweenTwoBatchesEndsTheConversion(() -> store.writeRawRecord(PURPOSE, "not a record"));
+    }
+
+    @Test
+    void aRecordThatGoesBeforeADeletionKeepsTheKey() {
+        assertARecordBrokenBeforeADeletionKeepsTheKey(() -> store.removeRecord(PURPOSE));
+    }
+
+    @Test
+    void aRecordThatBecomesUnreadableBeforeADeletionKeepsTheKey() {
+        assertARecordBrokenBeforeADeletionKeepsTheKey(() -> store.writeRawRecord(PURPOSE, "not a record"));
+    }
+
+    @Test
+    void aRowOfNoVersionFoundByTheSecondCountKeepsTheKey() {
+        rotated(PURPOSE, "v1", "v2");
+        Table table = table("member", PURPOSE);
+        table.onCount = count -> {
+            if (count == 3) {
+                table.rows.put("0001", "a stored value");
+            }
+        };
+        clock.advance(DAY);
+
+        assertThat(run(PURPOSE).deleted()).isEmpty();
+        assertThat(store.listVersions(PURPOSE)).containsExactly("v1", "v2");
+    }
+
+    @Test
+    void usagesGoneAtTheSecondCountKeepTheKey() {
+        rotated(PURPOSE, "v1", "v2");
+        table("member", PURPOSE);
+        clock.advance(DAY);
+        store.onTag = version -> usages.clear();
+
+        assertThat(run(PURPOSE).deleted()).isEmpty();
+        assertThat(log).contains("readRuleTag v1");
+        assertThat(store.listVersions(PURPOSE)).containsExactly("v1", "v2");
+    }
+
+    @Test
+    void anErrorInARunOfAKeepPurposeIsAFailureOfTheDeletion() {
+        rotated(HASH, "v1", "v2");
+        table("member", HASH).onCount = count -> {
+            if (count == 2) {
+                throw new IllegalStateException();
+            }
+        };
+        clock.advance(DAY);
+
+        KeyMaintenance.Report report = run(HASH);
+
+        assertThat(report.state()).isEqualTo(KeyMaintenance.State.ENDED);
+        assertThat(report.error()).isEqualTo("IllegalStateException");
+        assertThat(store.listVersions(HASH)).containsExactly("v1", "v2");
+        assertThat(events).containsExactly(failed(HASH, null, "deletion", "IllegalStateException"));
+    }
+
+    private void assertARecordBrokenBetweenTwoBatchesEndsTheConversion(Runnable breaking) {
+        rotated(PURPOSE, "v1", "v2");
+        Table table = table("member", PURPOSE).rows(600, "v1");
+        table.onBatch = batch -> breaking.run();
+        clock.advance(DAY);
+
+        KeyMaintenance.Report report = run(PURPOSE);
+
+        assertThat(report.state()).isEqualTo(KeyMaintenance.State.ENDED);
+        assertThat(report.converted()).isEqualTo(500);
+        assertThat(report.error()).isEqualTo("KeyStoreException");
+        assertThat(table.batches).hasSize(1);
+        assertThat(store.listVersions(PURPOSE)).containsExactly("v1", "v2");
+        assertThat(events).containsExactly(failed(PURPOSE, null, "conversion", "KeyStoreException"));
+    }
+
+    private void assertARecordBrokenBeforeADeletionKeepsTheKey(Runnable breaking) {
+        keys(PURPOSE, "v1", "v2");
+        // Without a previous version no write of the record comes before the read
+        store.writeRecord(PURPOSE, new VersionRecord(null, "v2", SWITCH));
+        table("member", PURPOSE);
+        store.onTag = version -> breaking.run();
+        clock.advance(DAY);
+
+        KeyMaintenance.Report report = run(PURPOSE);
+
+        assertThat(report.error()).isEqualTo("KeyStoreException");
+        assertThat(report.deleted()).isEmpty();
+        assertThat(store.listVersions(PURPOSE)).containsExactly("v1", "v2");
+        assertThat(events).containsExactly(failed(PURPOSE, "v1", "deletion", "KeyStoreException"));
+    }
+
     private KeyMaintenance maintenance() {
         return new KeyMaintenance(store, RULES, () -> usages, new KeyMaintenance.Settings(DAY, 500), clock,
-                events::add);
+                listener);
     }
 
     private KeyMaintenance.Report run(String purpose) {
@@ -495,6 +686,10 @@ class KeyMaintenanceTest {
     private class LoggingStore extends InMemoryKeyStore {
 
         private boolean refuseReplace;
+        private Consumer<String> onTag = version -> {
+        };
+        /** Thrown after a deletion that has been done. */
+        private RuntimeException lostDeletion;
 
         LoggingStore() {
             super(clock);
@@ -515,6 +710,7 @@ class KeyMaintenanceTest {
         @Override
         public Optional<String> readRuleTag(String purpose, String version) {
             log.add("readRuleTag " + version);
+            onTag.accept(version);
             return super.readRuleTag(purpose, version);
         }
 
@@ -522,6 +718,9 @@ class KeyMaintenanceTest {
         public void deleteKey(String purpose, String version) {
             log.add("deleteKey " + version);
             super.deleteKey(purpose, version);
+            if (lostDeletion != null) {
+                throw lostDeletion;
+            }
         }
     }
 
