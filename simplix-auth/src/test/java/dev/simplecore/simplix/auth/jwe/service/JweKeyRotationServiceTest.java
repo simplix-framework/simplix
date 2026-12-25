@@ -261,19 +261,6 @@ class JweKeyRotationServiceTest {
 
             verify(keyStore, never()).deleteExpired();
         }
-
-        @Test
-        @DisplayName("should report a cleanup that failed after the new key is stored")
-        void shouldReportAFailedCleanup() {
-            stubEncryption();
-            when(keyStore.deleteExpired()).thenThrow(new RuntimeException("unique constraint violation"));
-
-            assertThatThrownBy(() -> service.rotateKey())
-                    .isInstanceOf(JweKeyException.class)
-                    .hasMessageContaining("Failed to rotate JWE key");
-
-            verify(keyProvider).refresh();
-        }
     }
 
     private void stubEncryption() {
@@ -427,6 +414,24 @@ class JweKeyRotationServiceTest {
             assertThat(second).isNotEqualTo(first);
             assertThat(provider.getCurrentVersion()).isEqualTo(second);
             assertThat(provider.getAvailableVersions()).containsExactlyInAnyOrder(first, second);
+        }
+
+        @Test
+        @DisplayName("should not fail the rotation when the cleanup fails")
+        void aFailedCleanupDoesNotFailTheRotation() {
+            use(new InMemoryJweKeyStore(clock) {
+                @Override
+                public int deleteExpired() {
+                    throw new IllegalStateException("DB error");
+                }
+            });
+            String first = service.rotateKey();
+
+            String second = service.rotateKey();
+
+            assertThat(second).isNotNull().isNotEqualTo(first);
+            assertThat(provider.getCurrentVersion()).isEqualTo(second);
+            assertThat(expiryOf(first)).isEqualTo(clock.instant().plus(RETENTION));
         }
 
         @Test

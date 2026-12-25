@@ -171,8 +171,9 @@ public class JweKeyRotationService {
      *   <li>If autoCleanup is enabled, expired keys are deleted</li>
      * </ul>
      *
-     * <p>An error after the new key is stored is thrown as well. The new key is in use then, and the
-     * next rotation completes what is missing.</p>
+     * <p>An error while the old keys are deactivated, the provider is refreshed or the expiry is set
+     * is thrown although the new key is stored. The next rotation completes what is missing. A failed
+     * cleanup is only logged.</p>
      *
      * <p>Race condition protection:</p>
      * <p>Uses initializationMarker with unique constraint to prevent duplicate key creation
@@ -272,7 +273,7 @@ public class JweKeyRotationService {
 
             expireReplacedKeys(previousKeys);
             if (autoCleanup) {
-                deleteExpiredKeys();
+                cleanupExpiredKeys();
             }
 
             log.info("JWE key rotation completed, new version: {}", newVersion);
@@ -342,35 +343,32 @@ public class JweKeyRotationService {
      * Keys are considered expired when their expiresAt is before the current time.
      * The active key is never deleted: an expiry stored with it is taken off first.
      *
-     * <p>The same cleanup runs during rotation if autoCleanup is enabled. This method can be
-     * called for scheduled cleanup. It logs errors and does not throw them.</p>
+     * <p>This method is called automatically during rotation if autoCleanup is enabled,
+     * but can also be called manually for scheduled cleanup. An error is logged and not thrown;
+     * the next cleanup tries again.</p>
      *
-     * @return Number of keys deleted
+     * @return Number of keys deleted, 0 after an error
      */
     public int cleanupExpiredKeys() {
         try {
-            return deleteExpiredKeys();
+            // Up to 2.0.11 a key got its expiry when it was created, so the active one can be past it
+            for (JweKeyData key : keyStore.findAll()) {
+                if (key.isActive() && key.getExpiresAt() != null) {
+                    keyStore.expireAt(key.getVersion(), null);
+                }
+            }
+
+            int deleted = keyStore.deleteExpired();
+            if (deleted > 0) {
+                // Refresh provider cache to remove expired keys from memory
+                keyProvider.refresh();
+                log.info("Deleted {} expired JWE key(s)", deleted);
+            }
+            return deleted;
         } catch (Exception e) {
             log.warn("Failed to cleanup expired JWE keys: {}", e.getMessage());
             return 0;
         }
-    }
-
-    private int deleteExpiredKeys() {
-        // Up to 2.0.11 a key got its expiry when it was created, so the active one can be past it
-        for (JweKeyData key : keyStore.findAll()) {
-            if (key.isActive() && key.getExpiresAt() != null) {
-                keyStore.expireAt(key.getVersion(), null);
-            }
-        }
-
-        int deleted = keyStore.deleteExpired();
-        if (deleted > 0) {
-            // Refresh provider cache to remove expired keys from memory
-            keyProvider.refresh();
-            log.info("Deleted {} expired JWE key(s)", deleted);
-        }
-        return deleted;
     }
 
     /**
