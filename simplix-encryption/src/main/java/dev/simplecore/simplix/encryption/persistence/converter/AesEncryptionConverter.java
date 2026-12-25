@@ -28,7 +28,7 @@ import org.springframework.stereotype.Component;
  * Features:
  * - AES-GCM with 256-bit keys
  * - Authenticated encryption (prevents tampering)
- * - Automatic encryption detection (prevents double-encryption)
+ * - Every non-empty value is encrypted on write, including one shaped like ciphertext
  * - Thread-safe
  * <p>
  * NOTE: Hibernate obtains this converter from the Spring context (Spring registers itself as
@@ -62,8 +62,6 @@ public class AesEncryptionConverter implements AttributeConverter<String, String
 
     /**
      * Encrypt plain text before saving to database
-     * <p>
-     * If value is already encrypted, returns as-is to prevent double-encryption
      *
      * @param plainText Plain text value
      * @return Encrypted value
@@ -78,16 +76,6 @@ public class AesEncryptionConverter implements AttributeConverter<String, String
         if (encryptionService == null) {
             log.error("Encryption service not available - cannot store sensitive data");
             throw new IllegalStateException("Encryption service not initialized");
-        }
-
-        // Check if already encrypted to prevent double-encryption
-        try {
-            if (encryptionService.isEncrypted(plainText)) {
-                log.debug("Value already encrypted, skipping encryption");
-                return plainText;
-            }
-        } catch (Exception e) {
-            log.debug("Could not determine if value is encrypted, attempting encryption");
         }
 
         // Encrypt the plain text value
