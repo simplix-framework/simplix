@@ -1,7 +1,9 @@
 package dev.simplecore.simplix.auth.jwe.service;
 
+import dev.simplecore.simplix.auth.jwe.SettableClock;
 import dev.simplecore.simplix.auth.jwe.exception.JweKeyException;
 import dev.simplecore.simplix.auth.jwe.provider.DatabaseJweKeyProvider;
+import dev.simplecore.simplix.auth.jwe.store.InMemoryJweKeyStore;
 import dev.simplecore.simplix.auth.jwe.store.JweKeyData;
 import dev.simplecore.simplix.auth.jwe.store.JweKeyStore;
 import dev.simplecore.simplix.encryption.service.EncryptionService;
@@ -11,10 +13,13 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.security.KeyPair;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
@@ -71,7 +76,7 @@ class JweKeyRotationServiceTest {
             assertThat(saved.isActive()).isTrue();
             assertThat(saved.getEncryptedPublicKey()).isEqualTo("encrypted-data");
             assertThat(saved.getEncryptedPrivateKey()).isEqualTo("encrypted-data");
-            assertThat(saved.getExpiresAt()).isNotNull();
+            assertThat(saved.getExpiresAt()).isNull();
 
             verify(keyStore).deactivateAllExcept(version);
             verify(keyProvider).refresh();
@@ -140,6 +145,18 @@ class JweKeyRotationServiceTest {
 
             assertThat(deleted).isZero();
             verify(keyProvider, never()).refresh();
+        }
+
+        @Test
+        @DisplayName("should delete nothing when the active key cannot lose its expiry")
+        void shouldDeleteNothingWhenTheActiveKeyKeepsItsExpiry() {
+            when(keyStore.findAll()).thenReturn(List.of(
+                    JweKeyData.builder().version("v1").active(true).expiresAt(Instant.EPOCH).build()));
+            doThrow(new RuntimeException("DB error")).when(keyStore).expireAt("v1", null);
+
+            assertThat(service.cleanupExpiredKeys()).isZero();
+
+            verify(keyStore, never()).deleteExpired();
         }
 
         @Test
@@ -215,8 +232,8 @@ class JweKeyRotationServiceTest {
         }
 
         @Test
-        @DisplayName("should cleanup expired keys before rotation")
-        void shouldCleanupBeforeRotation() {
+        @DisplayName("should cleanup expired keys after the new key is stored and used")
+        void shouldCleanupAfterRotation() {
             when(keyStore.deleteExpired()).thenReturn(2);
             when(keyStore.findCurrent()).thenReturn(Optional.empty());
             when(keyStore.findAll()).thenReturn(Collections.emptyList());
@@ -225,9 +242,212 @@ class JweKeyRotationServiceTest {
             when(encResult.getData()).thenReturn("encrypted");
             when(encryptionService.encrypt(anyString())).thenReturn(encResult);
 
+            String version = service.rotateKey();
+
+            InOrder order = inOrder(keyStore, keyProvider);
+            order.verify(keyStore).save(any());
+            order.verify(keyStore).deactivateAllExcept(version);
+            order.verify(keyProvider).refresh();
+            order.verify(keyStore).deleteExpired();
+        }
+
+        @Test
+        @DisplayName("should delete nothing when another server has rotated")
+        void shouldNotCleanupWhenAnotherServerHasRotated() {
+            stubEncryption();
+            doThrow(new RuntimeException("unique constraint violation")).when(keyStore).save(any());
+
+            assertThat(service.rotateKey()).isNull();
+
+            verify(keyStore, never()).deleteExpired();
+        }
+
+        @Test
+        @DisplayName("should report a cleanup that failed after the new key is stored")
+        void shouldReportAFailedCleanup() {
+            stubEncryption();
+            when(keyStore.deleteExpired()).thenThrow(new RuntimeException("unique constraint violation"));
+
+            assertThatThrownBy(() -> service.rotateKey())
+                    .isInstanceOf(JweKeyException.class)
+                    .hasMessageContaining("Failed to rotate JWE key");
+
+            verify(keyProvider).refresh();
+        }
+    }
+
+    private void stubEncryption() {
+        when(encryptionService.encrypt(anyString()))
+                .thenReturn(new EncryptionService.EncryptedData("encrypted", "v1"));
+    }
+
+    @Nested
+    @DisplayName("life of a key")
+    class LifeOfAKey {
+
+        private static final int TOKEN_LIFETIME = 86400;
+        private static final int BUFFER = 86400;
+        private static final Duration RETENTION = Duration.ofDays(2);
+
+        private final SettableClock clock = new SettableClock(Instant.parse("2026-12-20T02:00:00Z"));
+        private JweKeyStore store;
+        private DatabaseJweKeyProvider provider;
+
+        @BeforeEach
+        void setUp() {
+            // The key material passes through unchanged
+            lenient().when(encryptionService.encrypt(anyString())).thenAnswer(invocation ->
+                    new EncryptionService.EncryptedData(invocation.getArgument(0), "v1"));
+            lenient().when(encryptionService.decrypt(anyString())).thenAnswer(invocation -> invocation.getArgument(0));
+            use(new InMemoryJweKeyStore(clock));
+        }
+
+        private void use(JweKeyStore keyStore) {
+            store = keyStore;
+            provider = new DatabaseJweKeyProvider(store, encryptionService);
+            service = new JweKeyRotationService(store, encryptionService, provider,
+                    2048, TOKEN_LIFETIME, BUFFER, true, clock);
+        }
+
+        private DatabaseJweKeyProvider restartedProvider() {
+            DatabaseJweKeyProvider restarted = new DatabaseJweKeyProvider(store, encryptionService);
+            restarted.initialize();
+            return restarted;
+        }
+
+        private void storeKey(String version, boolean active, Instant expiresAt) {
+            store.save(JweKeyData.builder()
+                    .version(version)
+                    .active(active)
+                    .createdAt(clock.instant().minus(Duration.ofDays(7)))
+                    .expiresAt(expiresAt)
+                    .build());
+        }
+
+        private Instant expiryOf(String version) {
+            return store.findByVersion(version).orElseThrow().getExpiresAt();
+        }
+
+        @Test
+        @DisplayName("should not delete the active key in a rotation a week later")
+        void theActiveKeyIsNotDeletedByARotationAWeekLater() {
+            String first = service.rotateKey();
+            KeyPair firstKeyPair = provider.getKeyPair(first);
+            clock.advance(Duration.ofDays(7));
+
+            String second = service.rotateKey();
+
+            // Tokens of the last day name the first key until they expire, after a restart too
+            clock.advance(Duration.ofDays(1));
+            service.cleanupExpiredKeys();
+            DatabaseJweKeyProvider restarted = restartedProvider();
+            assertThat(restarted.getCurrentVersion()).isEqualTo(second);
+            assertThat(restarted.getAvailableVersions()).containsExactlyInAnyOrder(first, second);
+            assertThat(restarted.getKeyPair(first).getPrivate()).isEqualTo(firstKeyPair.getPrivate());
+        }
+
+        @Test
+        @DisplayName("should keep a replaced key for the token lifetime and the buffer")
+        void aReplacedKeyIsKeptForTheTokenLifetimeAndTheBuffer() {
+            String first = service.rotateKey();
+            clock.advance(Duration.ofDays(7));
+            String second = service.rotateKey();
+
+            clock.advance(RETENTION);
+            assertThat(service.cleanupExpiredKeys()).isZero();
+            assertThat(provider.getAvailableVersions()).containsExactlyInAnyOrder(first, second);
+
+            clock.advance(Duration.ofSeconds(1));
+            assertThat(service.cleanupExpiredKeys()).isEqualTo(1);
+            assertThat(store.findAll()).extracting(JweKeyData::getVersion).containsExactly(second);
+            assertThat(provider.getAvailableVersions()).containsExactly(second);
+            assertThat(expiryOf(second)).isNull();
+        }
+
+        @Test
+        @DisplayName("should take the expiry off an active key before a cleanup")
+        void anActiveKeyStoredWithAnExpiryLosesItBeforeTheCleanup() {
+            storeKey("active", true, clock.instant().minus(Duration.ofDays(5)));
+            storeKey("expired", false, clock.instant().minus(Duration.ofDays(5)));
+
+            assertThat(service.cleanupExpiredKeys()).isEqualTo(1);
+
+            assertThat(store.findAll()).extracting(JweKeyData::getVersion).containsExactly("active");
+            assertThat(expiryOf("active")).isNull();
+        }
+
+        @Test
+        @DisplayName("should count the expiry of a key stored with one from its replacement")
+        void aReplacedKeyStoredWithAnExpiryGetsANewOne() {
+            storeKey("old", true, clock.instant().minus(Duration.ofDays(5)));
+
             service.rotateKey();
 
-            verify(keyStore).deleteExpired();
+            assertThat(expiryOf("old")).isEqualTo(clock.instant().plus(RETENTION));
+        }
+
+        @Test
+        @DisplayName("should give an expiry to the keys that a rotation cut off has left active or without one")
+        void keysLeftByARotationThatWasCutOffExpireAtTheNextRotation() {
+            Instant expiry = clock.instant().plus(Duration.ofHours(1));
+            storeKey("notDeactivated", true, clock.instant().minus(Duration.ofDays(5)));
+            storeKey("current", true, null);
+            storeKey("withoutExpiry", false, null);
+            storeKey("replaced", false, expiry);
+
+            service.rotateKey();
+
+            Instant newExpiry = clock.instant().plus(RETENTION);
+            assertThat(expiryOf("notDeactivated")).isEqualTo(newExpiry);
+            assertThat(expiryOf("current")).isEqualTo(newExpiry);
+            assertThat(expiryOf("withoutExpiry")).isEqualTo(newExpiry);
+            assertThat(expiryOf("replaced")).isEqualTo(expiry);
+        }
+
+        @Test
+        @DisplayName("should not read an error after the save as a rotation by another server")
+        void anErrorAfterTheSaveFailsTheRotation() {
+            use(new InMemoryJweKeyStore(clock) {
+                @Override
+                public JweKeyData save(JweKeyData keyData) {
+                    if (findByVersion(keyData.getVersion()).isPresent()) {
+                        throw new IllegalStateException("duplicate key value violates unique constraint");
+                    }
+                    return super.save(keyData);
+                }
+            });
+            String first = service.rotateKey();
+
+            assertThatThrownBy(() -> service.rotateKey())
+                    .isInstanceOf(JweKeyException.class)
+                    .hasMessageContaining("Failed to rotate JWE key");
+
+            // The new key is in use, and the replaced one is still there for its tokens
+            String second = store.findCurrent().orElseThrow().getVersion();
+            assertThat(second).isNotEqualTo(first);
+            assertThat(provider.getCurrentVersion()).isEqualTo(second);
+            assertThat(provider.getAvailableVersions()).containsExactlyInAnyOrder(first, second);
+        }
+
+        @Test
+        @DisplayName("should not overflow with a long token lifetime")
+        void aLongTokenLifetimeDoesNotOverflow() {
+            service = new JweKeyRotationService(store, encryptionService, provider,
+                    2048, Integer.MAX_VALUE, BUFFER, true, clock);
+            String first = service.rotateKey();
+
+            service.rotateKey();
+
+            assertThat(expiryOf(first)).isEqualTo(clock.instant().plusSeconds(Integer.MAX_VALUE).plusSeconds(BUFFER));
+        }
+
+        @Test
+        @DisplayName("should take the version and the creation time from the clock")
+        void theVersionAndTheCreationTimeComeFromTheClock() {
+            String version = service.rotateKey();
+
+            assertThat(version).startsWith("jwe-v" + clock.millis() + "-");
+            assertThat(store.findByVersion(version).orElseThrow().getCreatedAt()).isEqualTo(clock.instant());
         }
     }
 

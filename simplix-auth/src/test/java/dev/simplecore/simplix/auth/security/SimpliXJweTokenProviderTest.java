@@ -2,12 +2,18 @@ package dev.simplecore.simplix.auth.security;
 
 import com.nimbusds.jose.JOSEException;
 import com.nimbusds.jose.jwk.RSAKey;
+import com.nimbusds.jwt.EncryptedJWT;
 import com.nimbusds.jwt.JWTClaimsSet;
 import dev.simplecore.simplix.auth.exception.TokenValidationException;
+import dev.simplecore.simplix.auth.jwe.provider.DatabaseJweKeyProvider;
 import dev.simplecore.simplix.auth.jwe.provider.JweKeyProvider;
 import dev.simplecore.simplix.auth.jwe.provider.StaticJweKeyProvider;
+import dev.simplecore.simplix.auth.jwe.service.JweKeyRotationService;
+import dev.simplecore.simplix.auth.jwe.store.InMemoryJweKeyStore;
+import dev.simplecore.simplix.auth.jwe.store.JweKeyStore;
 import dev.simplecore.simplix.auth.properties.SimpliXAuthProperties;
 import dev.simplecore.simplix.auth.service.TokenBlacklistService;
+import dev.simplecore.simplix.encryption.service.EncryptionService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -30,6 +36,7 @@ import java.security.KeyPairGenerator;
 import java.security.interfaces.RSAPrivateKey;
 import java.security.interfaces.RSAPublicKey;
 import java.text.ParseException;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.ZonedDateTime;
 import java.util.Collections;
@@ -715,6 +722,178 @@ class SimpliXJweTokenProviderTest {
 
             JWTClaimsSet claims = provider.parseToken(tokens.getAccessToken());
             assertThat(claims.getSubject()).isEqualTo("testuser");
+        }
+    }
+
+    @Nested
+    @DisplayName("tokens with rotating keys")
+    class RotatingKeys {
+
+        private DatabaseJweKeyProvider keyProvider;
+        private JweKeyRotationService rotationService;
+
+        @BeforeEach
+        void setUp() {
+            // The key material passes through unchanged
+            EncryptionService encryptionService = mock(EncryptionService.class);
+            lenient().when(encryptionService.encrypt(anyString())).thenAnswer(invocation ->
+                    new EncryptionService.EncryptedData(invocation.getArgument(0), "v1"));
+            lenient().when(encryptionService.decrypt(anyString())).thenAnswer(invocation -> invocation.getArgument(0));
+
+            JweKeyStore keyStore = new InMemoryJweKeyStore(Clock.systemUTC());
+            keyProvider = new DatabaseJweKeyProvider(keyStore, encryptionService);
+            rotationService = new JweKeyRotationService(keyStore, encryptionService, keyProvider);
+            properties.getJwe().getKeyRolling().setEnabled(true);
+        }
+
+        private SimpliXJweTokenProvider startedWith(JweKeyProvider jweKeyProvider) throws Exception {
+            SimpliXJweTokenProvider provider = new SimpliXJweTokenProvider(
+                    properties, messageSource, userDetailsService,
+                    blacklistService, jweKeyProvider, auditPublisherProvider);
+            provider.init();
+            return provider;
+        }
+
+        private String staticKey() {
+            return new RSAKey.Builder((RSAPublicKey) testKeyPair.getPublic())
+                    .privateKey((RSAPrivateKey) testKeyPair.getPrivate())
+                    .build()
+                    .toJSONString();
+        }
+
+        private String keyIdOf(String token) throws ParseException {
+            return EncryptedJWT.parse(token).getHeader().getKeyID();
+        }
+
+        @Test
+        @DisplayName("should use the new key for tokens issued after a rotation, without a restart")
+        void aTokenIssuedAfterARotationCanBeUsedWithoutARestart() throws Exception {
+            rotationService.rotateKey();
+            tokenProvider = startedWith(keyProvider);
+            tokenProvider.createTokenPair("testuser", "127.0.0.1", "Agent");
+
+            String version = rotationService.rotateKey();
+            SimpliXJweTokenProvider.TokenResponse tokens =
+                    tokenProvider.createTokenPair("testuser", "127.0.0.1", "Agent");
+
+            assertThat(keyIdOf(tokens.getAccessToken())).isEqualTo(version);
+            assertThat(keyIdOf(tokens.getRefreshToken())).isEqualTo(version);
+            assertThat(tokenProvider.parseToken(tokens.getAccessToken()).getSubject()).isEqualTo("testuser");
+            assertThat(tokenProvider.parseToken(tokens.getRefreshToken()).getSubject()).isEqualTo("testuser");
+        }
+
+        @Test
+        @DisplayName("should use the new key also when the first one was made after the start")
+        void aProviderWithoutAKeyAtTheStartFollowsTheKeysMadeLater() throws Exception {
+            tokenProvider = startedWith(keyProvider);
+            assertThatThrownBy(() -> tokenProvider.createTokenPair("testuser", "127.0.0.1", "Agent"))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("not initialized");
+
+            for (int rotation = 0; rotation < 2; rotation++) {
+                rotationService.rotateKey();
+                String token = tokenProvider.createTokenPair("testuser", "127.0.0.1", "Agent").getAccessToken();
+                assertThat(tokenProvider.parseToken(token).getSubject()).isEqualTo("testuser");
+            }
+        }
+
+        @Test
+        @DisplayName("should still accept tokens issued before a rotation")
+        void aTokenIssuedBeforeARotationStaysUsable() throws Exception {
+            String version = rotationService.rotateKey();
+            tokenProvider = startedWith(keyProvider);
+            String token = tokenProvider.createTokenPair("testuser", "127.0.0.1", "Agent").getAccessToken();
+
+            rotationService.rotateKey();
+
+            assertThat(keyIdOf(token)).isEqualTo(version);
+            assertThat(tokenProvider.parseToken(token).getSubject()).isEqualTo("testuser");
+            assertThat(startedWith(keyProvider).parseToken(token).getSubject()).isEqualTo("testuser");
+        }
+
+        @Test
+        @DisplayName("should take key ID and key of a token from one version")
+        void keyIdAndKeyOfATokenComeFromOneVersion() throws Exception {
+            KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+            generator.initialize(2048);
+            JweKeyProvider changingProvider = mock(JweKeyProvider.class);
+            when(changingProvider.isConfigured()).thenReturn(true);
+            tokenProvider = startedWith(changingProvider);
+
+            // The version changes with every look at it
+            clearInvocations(changingProvider);
+            when(changingProvider.getCurrentVersion()).thenReturn("v1", "v2");
+            when(changingProvider.getKeyPair("v1")).thenReturn(testKeyPair);
+            when(changingProvider.getKeyPair("v2")).thenReturn(generator.generateKeyPair());
+
+            SimpliXJweTokenProvider.TokenResponse tokens =
+                    tokenProvider.createTokenPair("testuser", "127.0.0.1", "Agent");
+
+            verify(changingProvider, times(2)).getCurrentVersion();
+            verify(changingProvider, never()).getCurrentKeyPair();
+            assertThat(keyIdOf(tokens.getAccessToken())).isEqualTo("v1");
+            assertThat(keyIdOf(tokens.getRefreshToken())).isEqualTo("v2");
+            assertThat(tokenProvider.parseToken(tokens.getAccessToken()).getSubject()).isEqualTo("testuser");
+            assertThat(tokenProvider.parseToken(tokens.getRefreshToken()).getSubject()).isEqualTo("testuser");
+        }
+
+        @Test
+        @DisplayName("should keep working with a static key from the properties")
+        void aStaticKeyKeepsWorking() throws Exception {
+            properties.getJwe().getKeyRolling().setEnabled(false);
+            properties.getJwe().setEncryptionKey(staticKey());
+
+            SimpliXJweTokenProvider withoutProvider = startedWith(null);
+            String token = withoutProvider.createTokenPair("testuser", "127.0.0.1", "Agent").getAccessToken();
+            assertThat(keyIdOf(token)).isNull();
+            assertThat(withoutProvider.parseToken(token).getSubject()).isEqualTo("testuser");
+
+            SimpliXJweTokenProvider withProvider = startedWith(new StaticJweKeyProvider());
+            String tokenWithKeyId = withProvider.createTokenPair("testuser", "127.0.0.1", "Agent").getAccessToken();
+            assertThat(keyIdOf(tokenWithKeyId)).isEqualTo(StaticJweKeyProvider.STATIC_VERSION);
+            assertThat(withProvider.parseToken(tokenWithKeyId).getSubject()).isEqualTo("testuser");
+            assertThat(withProvider.parseToken(token).getSubject()).isEqualTo("testuser");
+        }
+
+        @Test
+        @DisplayName("should leave the static key for the keys of the provider once it has one")
+        void aStaticKeyIsReplacedByTheKeysOfTheProvider() throws Exception {
+            properties.getJwe().setEncryptionKey(staticKey());
+            tokenProvider = startedWith(keyProvider);
+            String staticToken = tokenProvider.createTokenPair("testuser", "127.0.0.1", "Agent").getAccessToken();
+            assertThat(tokenProvider.parseToken(staticToken).getSubject()).isEqualTo("testuser");
+
+            String version = rotationService.rotateKey();
+            String token = tokenProvider.createTokenPair("testuser", "127.0.0.1", "Agent").getAccessToken();
+
+            assertThat(keyIdOf(token)).isEqualTo(version);
+            assertThat(tokenProvider.parseToken(token).getSubject()).isEqualTo("testuser");
+            assertThat(tokenProvider.parseToken(staticToken).getSubject()).isEqualTo("testuser");
+        }
+
+        @Test
+        @DisplayName("should refuse a token without key ID as invalid while the provider is used")
+        void aTokenWithoutAKeyIdIsRefusedAsInvalid() throws Exception {
+            properties.getJwe().getKeyRolling().setEnabled(false);
+            properties.getJwe().setEncryptionKey(staticKey());
+            SimpliXJweTokenProvider.TokenResponse tokens =
+                    startedWith(null).createTokenPair("testuser", "127.0.0.1", "Agent");
+            assertThat(keyIdOf(tokens.getAccessToken())).isNull();
+
+            properties.getJwe().getKeyRolling().setEnabled(true);
+            properties.getJwe().setEncryptionKey(null);
+            properties.getToken().setEnableBlacklist(true);
+            when(messageSource.getMessage(anyString(), any(), anyString(), any())).thenReturn("Invalid token");
+            rotationService.rotateKey();
+            tokenProvider = startedWith(keyProvider);
+
+            assertThatThrownBy(() -> tokenProvider.parseToken(tokens.getAccessToken()))
+                    .isInstanceOf(JOSEException.class);
+            assertThatThrownBy(() -> tokenProvider.validateToken(tokens.getAccessToken(), "127.0.0.1", "Agent"))
+                    .isInstanceOf(TokenValidationException.class);
+            assertThatThrownBy(() -> tokenProvider.refreshTokens(tokens.getRefreshToken(), "127.0.0.1", "Agent"))
+                    .isInstanceOf(TokenValidationException.class);
+            assertThat(tokenProvider.revokeToken(tokens.getAccessToken())).isFalse();
         }
     }
 

@@ -1,5 +1,6 @@
 package dev.simplecore.simplix.auth.jwe.store;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
@@ -89,8 +90,27 @@ public interface JweKeyStore {
     void deactivateAllExcept(String exceptVersion);
 
     /**
+     * Sets when a key expires. Called for a key that a rotation has replaced, and to take the expiry off
+     * an active key. An unknown version changes nothing.
+     *
+     * <p>Default implementation reads the key and saves it with the new expiry. An implementation whose
+     * {@link #save} only inserts must override it. Prefer one update of the expiry alone, which cannot
+     * undo a change of the key made at the same time.</p>
+     *
+     * @param version   Key version to change
+     * @param expiresAt New expiry, null for none
+     */
+    default void expireAt(String version, Instant expiresAt) {
+        findByVersion(version).ifPresent(keyData -> {
+            keyData.setExpiresAt(expiresAt);
+            save(keyData);
+        });
+    }
+
+    /**
      * Finds all expired keys.
      * Keys are considered expired when their expiresAt is before the current time.
+     * A key without an expiry, such as the active one, is not expired.
      *
      * <p>Default implementation returns empty list for backward compatibility.</p>
      *

@@ -3,6 +3,8 @@ package dev.simplecore.simplix.auth.jwe.store;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.time.Clock;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
@@ -126,5 +128,43 @@ class JweKeyStoreTest {
 
         int deleted = store.deleteExpired();
         assertThat(deleted).isEqualTo(3);
+    }
+
+    @Test
+    @DisplayName("expireAt should save the key with the given expiry and nothing else changed")
+    void expireAtShouldSetTheExpiry() {
+        JweKeyStore store = new InMemoryJweKeyStore(Clock.systemUTC());
+        JweKeyData key = JweKeyData.builder()
+                .version("v1").encryptedPublicKey("pub").encryptedPrivateKey("priv")
+                .createdAt(Instant.parse("2026-12-01T00:00:00Z")).initializationMarker("INITIAL")
+                .build();
+        store.save(key);
+        Instant expiry = Instant.parse("2026-12-24T00:00:00Z");
+
+        store.expireAt("v1", expiry);
+
+        key.setExpiresAt(expiry);
+        assertThat(store.findAll()).containsExactly(key);
+    }
+
+    @Test
+    @DisplayName("expireAt should take the expiry off when given none")
+    void expireAtShouldTakeTheExpiryOff() {
+        JweKeyStore store = new InMemoryJweKeyStore(Clock.systemUTC());
+        store.save(JweKeyData.builder().version("v1").active(true).expiresAt(Instant.now()).build());
+
+        store.expireAt("v1", null);
+
+        assertThat(store.findAll()).containsExactly(JweKeyData.builder().version("v1").active(true).build());
+    }
+
+    @Test
+    @DisplayName("expireAt should change nothing for an unknown version")
+    void expireAtShouldIgnoreAnUnknownVersion() {
+        JweKeyStore store = new InMemoryJweKeyStore(Clock.systemUTC());
+
+        store.expireAt("v1", Instant.now());
+
+        assertThat(store.findAll()).isEmpty();
     }
 }
