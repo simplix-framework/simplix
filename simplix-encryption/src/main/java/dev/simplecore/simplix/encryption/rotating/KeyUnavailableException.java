@@ -4,8 +4,10 @@ import dev.simplecore.simplix.core.exception.ErrorCode;
 import dev.simplecore.simplix.core.exception.SimpliXGeneralException;
 
 /**
- * Thrown while the key of a purpose cannot be provided. It answers 503 and is passed to the caller
- * unwrapped, because the same request succeeds once the key can be read again.
+ * Thrown while the key of a purpose cannot be provided. The same request succeeds once the key can
+ * be read again, so its error code stands for 503. {@code EncryptionService} and the encryption
+ * converters pass it on as it is. A persistence provider wraps it when it is thrown from a converter,
+ * so whoever writes the answer looks for it in the cause chain.
  */
 public class KeyUnavailableException extends SimpliXGeneralException {
 
