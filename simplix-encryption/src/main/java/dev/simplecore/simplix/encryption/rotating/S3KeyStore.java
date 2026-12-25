@@ -40,7 +40,7 @@ import java.util.function.Supplier;
  * records replaced stay recoverable as noncurrent versions until the lifecycle of the bucket removes
  * them, and the store needs no permission to delete a version.
  */
-public class S3KeyStore implements KeyStore {
+public class S3KeyStore implements KeyStore, AutoCloseable {
 
     private static final String RECORD = "version";
     private static final String RULE_TAG = "data-rule";
@@ -50,7 +50,7 @@ public class S3KeyStore implements KeyStore {
     private final AwsRequestOverrideConfiguration requestConfiguration;
 
     /**
-     * @param client  Client of the server holding the bucket, closed by its owner
+     * @param client  Client of the server holding the bucket, closed with the store
      * @param bucket  Bucket of the store
      * @param timeout Longest a single request may take, its retries included
      */
@@ -58,6 +58,11 @@ public class S3KeyStore implements KeyStore {
         this.client = client;
         this.bucket = bucket;
         this.requestConfiguration = AwsRequestOverrideConfiguration.builder().apiCallTimeout(timeout).build();
+    }
+
+    @Override
+    public void close() {
+        client.close();
     }
 
     @Override

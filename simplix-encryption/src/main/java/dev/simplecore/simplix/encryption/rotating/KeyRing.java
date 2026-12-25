@@ -1,5 +1,6 @@
 package dev.simplecore.simplix.encryption.rotating;
 
+import dev.simplecore.simplix.encryption.config.SimpliXEncryptionProperties.Rotating;
 import dev.simplecore.simplix.encryption.provider.VersionedKey;
 import dev.simplecore.simplix.encryption.rotating.KeyStore.StoredRecord;
 import lombok.extern.slf4j.Slf4j;
@@ -85,6 +86,28 @@ public final class KeyRing implements AutoCloseable {
         this.readers = Executors.newCachedThreadPool(
                 task -> daemon(task, "read-" + readerNumber.incrementAndGet()));
         this.poller = daemon(this::pollUntilClosed, "poll");
+    }
+
+    /**
+     * Makes the ring of a server. The store is verified and read once before the polling starts.
+     *
+     * @param bootstrap Makes the first key of a purpose that {@link #current} is asked for before
+     *                  {@link KeyBootstrap#start}
+     * @param events    Told of a purpose that stays in error. Runs in the thread that polls, which waits for it
+     * @throws IllegalArgumentException when a setting is missing or wrong
+     * @throws KeyStoreException        when the store is unreadable or unsafe to keep keys in
+     */
+    public static KeyRing create(Rotating settings, KeyStore store, KeyBootstrap bootstrap,
+                                 Consumer<KeyEvent> events) {
+        KeySettings checked = KeySettings.of(settings);
+        store.verify();
+        KeyRing ring = new KeyRing(store, List.copyOf(checked.rules().keySet()), checked.timings(),
+                Clock.systemUTC(), checked.allowMissing());
+        ring.onMissingRecord(bootstrap::ensureFirstKey);
+        ring.onEvent(events);
+        ring.poll();
+        ring.start();
+        return ring;
     }
 
     /**
@@ -187,6 +210,29 @@ public final class KeyRing implements AutoCloseable {
     /** @return false while the purpose is in error or has no version record */
     public boolean available(String purpose) {
         return problem(purpose(purpose).state, clock.instant()) == null;
+    }
+
+    /** @return the version to write with now by the record as last read, also while the purpose is in error */
+    Optional<String> writeVersion(String purpose) {
+        return record(purpose).map(record -> record.writeVersion(clock.instant()));
+    }
+
+    /** @return why the purpose gives out no key; empty when it does */
+    Optional<Problem> problem(String purpose) {
+        return Optional.ofNullable(problem(purpose(purpose).state, clock.instant()));
+    }
+
+    /**
+     * Why a purpose gives out no key.
+     *
+     * @param reason     Text without details of the store
+     * @param missingKey Version to write with when it is its key that is not held; null for every other reason
+     */
+    record Problem(String reason, String missingKey) {
+
+        private Problem(String reason) {
+            this(reason, null);
+        }
     }
 
     /**
@@ -360,7 +406,8 @@ public final class KeyRing implements AutoCloseable {
         try {
             listener.accept(event);
         } catch (RuntimeException e) {
-            log.error("✖ The listener failed for {}", event, e);
+            // The message of a database can quote a whole row
+            log.error("✖ The listener failed for {}: {}", event, KeyMaintenance.traceWithoutMessages(e));
         }
     }
 
@@ -379,33 +426,35 @@ public final class KeyRing implements AutoCloseable {
     }
 
     private void requireAvailable(Purpose purpose, State state, Instant now) {
-        String problem = problem(state, now);
+        Problem problem = problem(state, now);
         if (problem != null) {
-            throw new KeyUnavailableException(purpose.name, problem);
+            throw new KeyUnavailableException(purpose.name, problem.reason());
         }
     }
 
     /** @return why the purpose is in error; null when it is not, also while it has no version record yet */
     private String error(State state) {
-        return state.withoutRecord() ? null : problem(state, clock.instant());
+        Problem problem = state.withoutRecord() ? null : problem(state, clock.instant());
+        return problem == null ? null : problem.reason();
     }
 
-    /** @return why no key is given out, without details of the store; null when nothing is wrong */
-    private String problem(State state, Instant now) {
+    /** @return why no key is given out; null when nothing is wrong */
+    private Problem problem(State state, Instant now) {
         if (state.failure() != null) {
-            return "the last poll of the key store failed";
+            return new Problem("the last poll of the key store failed");
         }
         if (state.pollStart() == null) {
-            return "the key store has not been polled yet";
+            return new Problem("the key store has not been polled yet");
         }
         if (state.record() == null) {
-            return "it has no version record yet";
+            return new Problem("it has no version record yet");
         }
         if (now.isAfter(state.pollStart().plus(timings.reference()))) {
-            return "the last good poll of the key store is too long ago";
+            return new Problem("the last good poll of the key store is too long ago");
         }
         String version = state.record().writeVersion(now);
-        return state.keys().containsKey(version) ? null : "the key " + version + " is not in the key store";
+        return state.keys().containsKey(version) ? null
+                : new Problem("the key " + version + " is not in the key store", version);
     }
 
     private static Thread daemon(Runnable task, String name) {

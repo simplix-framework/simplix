@@ -1,14 +1,21 @@
 package dev.simplecore.simplix.encryption.rotating;
 
+import dev.simplecore.simplix.encryption.config.SimpliXEncryptionProperties.Rotating;
+import lombok.extern.slf4j.Slf4j;
+
 import java.security.SecureRandom;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -23,9 +30,8 @@ import java.util.stream.Collectors;
  * of the {@link KeyStore} let one through. A lost or replaced key store is never taken for a new
  * environment, since a new key would hide that the data made with the old one cannot be read.
  */
+@Slf4j
 public final class KeyBootstrap {
-
-    private static final String ALLOW_MISSING = "simplix.encryption.rotating.allow-missing";
 
     /** Stands for every version text of a row that is no version: it may be anything, personal data too. */
     static final String INVALID = "invalid";
@@ -60,6 +66,69 @@ public final class KeyBootstrap {
         this.clock = clock;
         this.random = random;
         this.events = events;
+    }
+
+    /**
+     * @param usages Gives the data made with the keys, asked at every count
+     * @param events Told of missing and replaced keys. What it throws ends the start
+     * @throws IllegalArgumentException when a setting is missing or wrong
+     */
+    public static KeyBootstrap create(Rotating settings, KeyStore store, Supplier<List<KeyUsage>> usages,
+                                      Consumer<KeyEvent> events) {
+        KeySettings checked = KeySettings.of(settings);
+        return new KeyBootstrap(store, checked.rules(), usages, checked.allowMissing(), checked.timings(),
+                Clock.systemUTC(), new SecureRandom(), events);
+    }
+
+    /**
+     * Everything a server has to do before it accepts requests: first keys are made, the keys that data
+     * names are looked for, a lost current key that is declared missing is replaced, and the switch to
+     * its replacement is waited for. Afterwards every purpose has a key to write with.
+     *
+     * @param ring Ring of the server, by the same clock
+     * @throws IllegalStateException when keys are lost, a purpose is left without a key to write with, or
+     *                               the thread is interrupted while it waits
+     */
+    public void start(KeyRing ring) {
+        rules.keySet().forEach(this::ensureFirstKey);
+        requireUsedVersions();
+        allowMissing.keySet().stream()
+                .map(this::replaceMissingCurrent)
+                .flatMap(Optional::stream)
+                .max(Comparator.naturalOrder())
+                .ifPresent(this::awaitSwitch);
+        ring.poll();
+        requireAvailable(ring);
+    }
+
+    private void awaitSwitch(Instant switchAt) {
+        log.info("ℹ The start waits until {} for the switch to the keys made in the place of lost ones", switchAt);
+        try {
+            for (Instant now = clock.instant(); now.isBefore(switchAt); now = clock.instant()) {
+                TimeUnit.NANOSECONDS.sleep(Duration.between(now, switchAt).toNanos());
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("The start was interrupted while it waited for the switch of the "
+                    + "keys at " + switchAt, e);
+        }
+    }
+
+    private void requireAvailable(KeyRing ring) {
+        StringBuilder refused = new StringBuilder();
+        for (String purpose : new TreeSet<>(rules.keySet())) {
+            ring.problem(purpose).ifPresent(problem -> {
+                refused.append("\n  purpose '").append(purpose).append("': ").append(problem.reason());
+                if (problem.missingKey() != null) {
+                    refused.append(". Restore the key. To start without it, which leaves the data made with it "
+                            + "unreadable, set ").append(KeySettings.ALLOW_MISSING).append('=').append(purpose)
+                            .append(':').append(problem.missingKey());
+                }
+            });
+        }
+        if (!refused.isEmpty()) {
+            throw new IllegalStateException("No request can be accepted without a key to write with:" + refused);
+        }
     }
 
     /**
@@ -129,7 +198,7 @@ public final class KeyBootstrap {
                         .append(" (").append(rows).append(" rows, ")
                         .append(INVALID.equals(version)
                                 ? "whose version is no key version: no setting starts without them"
-                                : "setting " + ALLOW_MISSING + "=" + purpose + ":" + version)
+                                : "setting " + KeySettings.ALLOW_MISSING + "=" + purpose + ":" + version)
                         .append(')');
             }
         }));
@@ -262,7 +331,7 @@ public final class KeyBootstrap {
             return "No setting starts without the rows whose version is no key version.";
         }
         return "To start without these keys, which leaves the data made with them unreadable, set "
-                + ALLOW_MISSING + "=" + rows.keySet().stream()
+                + KeySettings.ALLOW_MISSING + "=" + rows.keySet().stream()
                 .map(version -> purpose + ":" + version)
                 .collect(Collectors.joining(",")) + ".";
     }

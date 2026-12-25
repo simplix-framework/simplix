@@ -1,5 +1,6 @@
 package dev.simplecore.simplix.encryption.rotating;
 
+import dev.simplecore.simplix.encryption.config.SimpliXEncryptionProperties.Rotating;
 import dev.simplecore.simplix.encryption.rotating.KeyRestoreException.Reason;
 import dev.simplecore.simplix.encryption.rotating.KeyStore.StoredKey;
 import dev.simplecore.simplix.encryption.rotating.KeyStore.StoredRecord;
@@ -26,6 +27,11 @@ public final class KeyRestore {
     public KeyRestore(KeyStore store, Map<String, DataRule> rules) {
         this.store = store;
         this.rules = Map.copyOf(rules);
+    }
+
+    /** @throws IllegalArgumentException when a setting is missing or wrong */
+    public static KeyRestore create(Rotating settings, KeyStore store) {
+        return new KeyRestore(store, KeySettings.of(settings).rules());
     }
 
     /**

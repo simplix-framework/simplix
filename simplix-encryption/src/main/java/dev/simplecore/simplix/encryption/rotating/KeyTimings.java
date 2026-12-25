@@ -20,9 +20,10 @@ public record KeyTimings(Duration poll, Duration retry, Duration pollTimeout, Du
 
     /** @throws IllegalArgumentException when the switch delay or the reference time is too short */
     public KeyTimings {
-        requireAtLeast("switch delay", switchDelay, reference.plus(clockMargin),
-                "reference time and clock margin");
-        requireAtLeast("reference time", reference, poll.plus(pollTimeout), "poll interval and poll timeout");
+        // Named as in the settings
+        requireAtLeast("switch-delay", switchDelay, reference.plus(clockMargin),
+                "reference-time and clock-margin");
+        requireAtLeast("reference-time", reference, poll.plus(pollTimeout), "poll-interval and poll-timeout");
     }
 
     public static KeyTimings defaults() {

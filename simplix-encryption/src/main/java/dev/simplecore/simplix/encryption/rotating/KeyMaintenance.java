@@ -1,5 +1,6 @@
 package dev.simplecore.simplix.encryption.rotating;
 
+import dev.simplecore.simplix.encryption.config.SimpliXEncryptionProperties.Rotating;
 import lombok.extern.slf4j.Slf4j;
 
 import java.time.Clock;
@@ -101,6 +102,17 @@ public final class KeyMaintenance {
     }
 
     /**
+     * @param usages Gives the data made with the keys, asked at every count
+     * @param events Told of missing and deleted keys and of failures
+     * @throws IllegalArgumentException when a setting is missing or wrong
+     */
+    public static KeyMaintenance create(Rotating settings, KeyStore store, Supplier<List<KeyUsage>> usages,
+                                        Consumer<KeyEvent> events) {
+        return new KeyMaintenance(store, KeySettings.of(settings).rules(), usages,
+                new Settings(settings.getDeletionDelay(), settings.getBatchSize()), Clock.systemUTC(), events);
+    }
+
+    /**
      * Converts the data of a purpose and then deletes its unused keys.
      *
      * @param purpose Purpose to work on
@@ -140,7 +152,7 @@ public final class KeyMaintenance {
     }
 
     /** The class names of an exception and its causes with their stack frames. */
-    private static String traceWithoutMessages(Throwable error) {
+    static String traceWithoutMessages(Throwable error) {
         StringBuilder trace = new StringBuilder();
         // A chain of causes may lead back to one of its own
         Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());

@@ -574,6 +574,26 @@ class KeyRingTest {
     }
 
     @Test
+    void aFailingListenerIsLoggedWithoutItsMessage() {
+        KeyRing ring = withFirstKey(PURPOSE);
+        ring.onEvent(event -> {
+            throw new IllegalStateException("Failing row contains (kim)", new SecurityException("kim again"));
+        });
+        store.fail(PURPOSE, UNREACHABLE);
+        pollAt(ring, START);
+        clock.set(START.plusSeconds(60));
+
+        List<ILoggingEvent> log = logged(ring::poll);
+
+        // The message of a database can quote a row
+        assertThat(log).singleElement().satisfies(event -> {
+            assertThat(event.getFormattedMessage()).contains("STORE_UNAVAILABLE", "IllegalStateException",
+                    "SecurityException", "KeyRingTest").doesNotContain("kim");
+            assertThat(event.getThrowableProxy()).isNull();
+        });
+    }
+
+    @Test
     void aFailureAndItsEndAreLoggedOnce() {
         KeyRing ring = withFirstKey(PURPOSE, OTHER);
 
