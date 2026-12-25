@@ -17,8 +17,6 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.boot.context.properties.bind.Bindable;
-import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.SmartLifecycle;
 import org.springframework.context.annotation.Bean;
@@ -27,7 +25,6 @@ import org.springframework.context.annotation.Primary;
 import org.springframework.core.env.Environment;
 
 import java.util.List;
-import java.util.Map;
 import java.util.function.Supplier;
 
 /**
@@ -41,18 +38,8 @@ public class RotatingKeyConfiguration {
 
     private final Rotating settings;
 
-    public RotatingKeyConfiguration(SimpliXEncryptionProperties properties, Environment environment) {
-        this.settings = properties.getRotating();
-        // Binding leaves out a purpose whose rule is blank, so that it would look like one never declared.
-        // Without a rule in the settings it is refused
-        Binder.get(environment)
-                .bind("simplix.encryption.rotating.purposes", Bindable.mapOf(String.class, String.class))
-                .orElse(Map.of())
-                .forEach((purpose, rule) -> {
-                    if (rule.isBlank()) {
-                        settings.getPurposes().put(purpose, null);
-                    }
-                });
+    public RotatingKeyConfiguration(Environment environment) {
+        this.settings = KeyStores.settings(environment);
     }
 
     @Bean

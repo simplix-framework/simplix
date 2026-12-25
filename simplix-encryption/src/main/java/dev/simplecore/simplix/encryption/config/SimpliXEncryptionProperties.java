@@ -180,7 +180,8 @@ public class SimpliXEncryptionProperties {
 
         /**
          * Data rule per key purpose: convert moves the data to the new key, keep leaves it with the
-         * old one. Declared purposes are added to the default.
+         * old one. Declared purposes are added to the default. One with a hyphen in its name cannot
+         * be declared by an environment variable.
          */
         private Map<String, DataRule> purposes = new LinkedHashMap<>(Map.of("encryption", DataRule.CONVERT));
 
@@ -238,12 +239,13 @@ public class SimpliXEncryptionProperties {
         private Duration clockMargin = Duration.ofSeconds(25);
 
         /**
-         * Age of a key from which its rotation is due
+         * Age of a key from which its rotation is due. At least switch-delay.
          */
         private Duration rotationAge = Duration.ofDays(90);
 
         /**
-         * Time after the switch to a new key before which no older one is deleted
+         * Time after the switch to a new key before which no older one is deleted. At least
+         * switch-delay.
          */
         private Duration deletionDelay = Duration.ofHours(24);
 
@@ -253,8 +255,8 @@ public class SimpliXEncryptionProperties {
         private Duration unavailableNoticeAfter = Duration.ofSeconds(60);
 
         /**
-         * How long a file store keeps deleted keys and replaced version records. The lifecycle of
-         * the bucket decides on that for an S3 store.
+         * How long a file store keeps deleted keys and replaced version records. At least
+         * switch-delay. The lifecycle of the bucket decides on that for an S3 store.
          */
         private Duration recovery = Duration.ofDays(30);
 
