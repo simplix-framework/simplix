@@ -9,6 +9,15 @@ SimpliX의 주요 변경 내용을 기록합니다. 항목에 연결된 GitHub �
 ### 2026-12
 
 #### 새로운 기능
+- **애플리케이션을 실행하면서 암호화 키 교체 (simplix-encryption)**
+  - `simplix.encryption.provider: rotating`에서 키를 S3 버킷이나 디렉터리(`simplix.encryption.rotating.store`)에 보관. 프로필과 관계없이 사용. 처음 시작할 때 첫 키를 생성하고, 모든 인스턴스가 저장소를 주기적으로 조회해 같은 시각부터 새 키로 기록
+  - 키는 용도별로 관리하고 용도마다 규칙을 지정. `convert`는 데이터를 새 키로 변환한 뒤 이전 키를 삭제하고, `keep`은 데이터를 만든 키를 그대로 사용. 용도 `encryption`은 기본으로 제공
+  - `KeyRotation`으로 오래된 키를 교체하거나 즉시 교체하고, `KeyMaintenance`로 데이터를 변환하고 사용하지 않는 키를 삭제. `KeyRotation`과 `KeyMaintenance`는 애플리케이션의 작업에서 호출하며, 키로 만든 데이터마다 `KeyUsage`를 등록해야 함
+  - `KeyedHasher`로 용도별 키를 사용한 HMAC-SHA256을 계산. 행을 검색하는 해시 컬럼에 사용
+  - `KeyRestore`로 삭제한 키나 유실된 버전 기록을 복원. 행에 기록된 버전의 키가 저장소에 없으면 애플리케이션이 시작되지 않으며, 복원할 수 없는 키는 `simplix.encryption.rotating.allow-missing`에 지정해 그 키 없이 시작
+  - 저장소 장애, 유실된 키, 교체된 키, 삭제된 키, 실패한 작업을 `KeyEvent`로 발행. 사용할 수 있는 키가 없는 동안 암호화와 복호화는 503에 해당하는 오류 코드의 `KeyUnavailableException`으로 실패
+  - `KeyProvider.current()`로 현재 키와 버전을 한 번에 조회. 직접 구현한 프로바이더는 변경할 필요가 없음
+
 - **PostgreSQL을 스트림 브로커로 사용 (simplix-stream)**
   - `simplix.stream.distributed.broker: POSTGRES`에서 애플리케이션의 `DataSource`로 `LISTEN`/`NOTIFY`를 실행해 인스턴스 간에 스트림 데이터를 전달하고, 권고 잠금으로 수집 인스턴스를 선출. 다른 서버가 필요 없음
   - 인스턴스는 풀의 연결 하나로 `LISTEN`하고, 그 연결이 끊기면 5초마다 다시 시도. `DataSource`가 PostgreSQL이 아니면 시작을 거부
@@ -44,11 +53,27 @@ SimpliX의 주요 변경 내용을 기록합니다. 항목에 연결된 GitHub �
   - 로컬 저장소는 이 값을 무시. 레코드 `FileProcessingRequest`에 여덟 번째 구성 요소를 추가했으며, 인자 일곱 개 생성자는 기존처럼 `Cache-Control`이 없는 요청을 생성
 
 #### 수정 사항
+- **키를 사용할 수 없는 동안 토큰 요청에 503으로 응답하도록 수정 (simplix-auth)**
+  - 암호화한 컬럼의 키나 로그인 키를 암호화한 키를 읽을 수 없을 때 토큰 필터, `/auth/token/issue`, `/auth/token/refresh`가 401로 응답해, 장애 중에 클라이언트가 사용자를 로그아웃시키던 문제를 수정. `EXT_SERVICE_UNAVAILABLE`과 기본 메시지로 503을 응답하고, 원인은 로그에만 기록
+  - 리프레시 토큰은 새 토큰을 만든 뒤에만 폐기하므로 503 이후에도 사용할 수 있음. 기존 세션의 사용자는 토큰이 발급될 때까지 유지하고, 로그인 시도의 실패 핸들러는 호출하지 않음
+  - 애플리케이션의 핸들러에서는 `UnavailableCause.of(exception)`으로 예외의 원인을 확인할 수 있음
+  - 업그레이드 시 조치: 클라이언트는 503을 받으면 사용자를 로그아웃시키지 않고 토큰을 보관한 채 나중에 다시 요청해야 함
+
+- **마지막 토큰이 만료될 때까지 로그인 키를 보관하도록 수정 (simplix-auth)**
+  - `JweKeyRotationService`가 키를 생성할 때 만료 시각을 지정해, 토큰이 아직 유효한 교체된 키를 정리 과정에서 삭제할 수 있던 문제를 수정. 활성 키에는 만료 시각을 지정하지 않고, 교체된 키는 교체 시각에 리프레시 토큰 유효 시간과 `retention.buffer-seconds`를 더한 시각에 만료
+  - `DatabaseJweKeyProvider.refresh()`가 가장 최근의 활성 키로 새 토큰을 암호화하고, 일시적으로 복호화할 수 없는 키는 보유한 키를 유지. `cleanupExpiredKeys()`는 활성 키를 삭제하지 않으며, 정리에 실패해도 교체는 실패하지 않음. 중간에 중단된 교체는 다음 교체에서 완료
+  - 업그레이드 시 조치: `expires_at` 컬럼은 `null`을 허용하고 `initialization_marker` 컬럼은 33자를 저장할 수 있어야 함. `save`가 행을 추가하기만 하는 `JweKeyStore`는 새 메서드 `expireAt(version, expiresAt)`을 재정의해야 함. 모든 인스턴스에서 `buffer-seconds`보다 짧은 주기로 `refresh()`를 호출해야 함
+  - 업그레이드하기 전에 교체된 키의 만료 시각은 바뀌지 않음
+
+- **암호화 변환기가 모든 값을 암호화하도록 수정 (simplix-encryption)**
+  - `AesEncryptionConverter`와 `AesEncryptionBytesConverter`가 값의 형식만으로 암호화 여부를 판단해, 암호문으로 판단한 평문을 암호화하지 않고 저장하던 문제를 수정. 비어 있지 않은 값을 모두 암호화. 읽는 방식은 기존과 같음
+  - 업그레이드 시 조치: `EncryptionService`로 암호화한 값을 변환기에 전달하는 코드는 동작이 바뀜. 이런 값은 두 번 암호화되어 저장되고, 엔티티를 다시 읽으면 암호문이 나옴. 변환기에 평문을 전달하거나 컬럼에서 변환기를 제거해야 함
+
 - **S3에서도 파일을 삭제하면 썸네일을 함께 삭제하도록 수정 (simplix-file)**
   - `S3FileStorageService.delete`가 객체만 삭제해, `getThumbnail`이 `simplix.file.thumbnail.s3-prefix` 아래에 저장한 썸네일이 이미지를 삭제한 뒤에도 버킷에 남던 문제를 수정
   - `delete`는 썸네일 접두어 아래의 크기 폴더를 한 번 나열하고, 각 폴더의 그 파일 키를 존재 여부를 확인하지 않고 한 번의 `DeleteObjects` 요청으로 삭제한 뒤 파일을 마지막에 삭제. 키 구조 `<s3-prefix>/<너비>x<높이>/<저장 경로>`는 그대로여서 업그레이드 전에 저장한 썸네일도 찾음
   - 나열이나 썸네일 삭제가 실패하면 파일을 남기고 `false`를 반환하므로, 실패한 삭제를 다시 시도하는 호출이 그때 썸네일을 삭제. 로컬 저장소도 썸네일을 먼저 삭제하고 같은 경우 `false`를 반환. 이전에는 파일 다음에 삭제하고 실패를 로그에만 남겼음
-  - 두 저장소 모두 원본과 썸네일이 하나도 남지 않으면 `delete`가 `true`를 반환. 로컬 저장소는 이미 없는 파일에 `false`를 반환해, 이를 "아직 있음"으로 읽은 호출이 `exists`를 따로 확인했고 썸네일이 남은 경우를 구분하지 못했음. 호출하는 쪽은 반환값만 보면 됨
+  - 두 저장소 모두 원본과 썸네일이 하나도 남지 않으면 `delete`가 `true`를 반환. 로컬 저장소는 이미 없는 파일에 `false`를 반환해, 이를 "아직 있음"으로 읽은 호출이 `exists`를 따로 확인했고 썸네일이 남은 경우를 구분하지 못하던 문제도 수정. 호출하는 쪽은 반환값만 확인하면 됨
   - `simplix.file.thumbnail.cache-enabled`가 false이면 S3도 로컬 저장소처럼 삭제할 때 썸네일을 찾지 않음
   - 업그레이드: 삭제에 버킷의 `s3:ListBucket`(시작 확인 `HeadBucket`이 이미 요구함)과 썸네일 접두어 아래의 삭제 권한이 필요. 버전 관리를 켠 버킷에서는 그 파일에 없던 크기의 키에 삭제 마커가 남음
 

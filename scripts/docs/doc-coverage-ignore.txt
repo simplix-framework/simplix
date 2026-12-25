@@ -52,6 +52,10 @@ simplix-encryption:KeyProviderConfiguration.ConfigurableKeyProviderConfig  # nes
 simplix-encryption:KeyProviderConfiguration.ManagedKeyProviderConfig  # nested wiring of one provider
 simplix-encryption:KeyProviderConfiguration.SimpleKeyProviderConfig  # nested wiring of one provider
 simplix-encryption:KeyProviderConfiguration.VaultKeyProviderConfig  # nested wiring of one provider
+simplix-encryption:RotatingKeyConfiguration.KeyEventPublisher  # nested wiring: logs the events and publishes them to the context
+simplix-encryption:RotatingKeyConfiguration.KeyStart  # nested wiring: checks the keys before the web server starts
+simplix-encryption:KeyMaintenance.Settings  # built from simplix.encryption.rotating; the keys are documented
+simplix-encryption:KeyTimings  # built from simplix.encryption.rotating; the keys are documented
 
 simplix-scheduler:SchedulerProperties  # binding class of simplix.scheduler; the keys are documented
 
@@ -125,6 +129,9 @@ simplix-auth:SimpliXCorsConfigurations.*  # builds the CORS source of the chains
 simplix-auth:TrustedIssuerAuthenticationManagers.*  # factory behind the resource server configuration
 simplix-encryption:ManagedKeyProvider.validateConfiguration  # start-up check the module calls
 simplix-encryption:AbstractKeyProvider.validateConfiguration  # start-up check the module calls
+simplix-encryption:KeyBootstrap.*  # makes and checks the keys at the start; the module calls it
+simplix-encryption:KeyStore.*  # access to the store behind the rotation, the maintenance and the restore
+simplix-encryption:VersionRecord.*  # stored form of the version record; its components are documented
 simplix-excel:DefaultCellStyle.*  # adds the Normal style while a workbook is written
 simplix-excel:ExcelConverter.configure  # applied from the properties by the auto-configuration
 simplix-excel:ValueFormatter.configure  # applied from the properties by the auto-configuration

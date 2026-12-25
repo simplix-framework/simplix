@@ -19,7 +19,7 @@ Every property of the module, under `simplix.auth`.
 | `jwe.key-rolling.enabled` | `false` | keeps the keys in a `JweKeyStore` and rotates them |
 | `jwe.key-rolling.key-size` | `2048` | the size of a generated RSA key, in bits |
 | `jwe.key-rolling.auto-initialize` | `true` | creates the first key when the store is empty |
-| `jwe.key-rolling.retention.buffer-seconds` | `86400` | added to the refresh token lifetime to set when a key expires |
+| `jwe.key-rolling.retention.buffer-seconds` | `86400` | added to the refresh token lifetime to set when a replaced key expires; every instance has to call `refresh()` more often than this |
 | `jwe.key-rolling.retention.auto-cleanup` | `false` | deletes expired keys during a rotation |
 
 ## Tokens

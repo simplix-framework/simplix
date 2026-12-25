@@ -11,9 +11,38 @@ Symptoms an application meets with encryption, the cause of each and what to cha
 | A save fails because the value is too long for the column | an encrypted value is longer than its text | size the column with the table in [Encrypting columns](./encrypting-columns.md) |
 | A query by an encrypted column finds nothing | every encryption of the same text gives a different value | search by a hash column |
 | Some rows show plain text in the table | they were written before the converter was added and not saved since | read and save them in batches |
-| The log shows `SimpleKeyProvider initialized - DO NOT USE IN PRODUCTION` | the simple provider is active | choose `configurable`, `managed` or `vault` outside development |
+| The log shows `SimpleKeyProvider initialized - DO NOT USE IN PRODUCTION` | the simple provider is active | choose `configurable`, `managed`, `vault` or `rotating` outside development |
 | `simplix.encryption.vault.namespace` has no effect | no code reads the property | set the namespace with `spring.cloud.vault.namespace` |
 | The application does not start: `Vault initialization failed` | the `secret/` mount is a key-value engine of version 2, or `secret/encryption/keys/current` does not exist | use a version 1 mount at `secret/`, and write the first key and the `current` entry before the first start |
+
+## The application does not start with the rotating provider
+
+| Message | Cause | What to do |
+|---|---|---|
+| `simplix.encryption.rotating.store is not set. It is file or s3`, or `Not set, and required with ...` | a required property is missing | set the properties the message names |
+| `... is 24ms and cannot be below the switch-delay of 60s. A number without a unit is read as milliseconds`, or `The times of simplix.encryption.rotating.* do not fit together` | a time without a unit, or times that break a rule | write the unit, and keep to the rules in the [Configuration reference](./configuration-reference.md) |
+| `simplix.encryption.rotating.purposes has the purpose 'email.hash'` | the purpose `email-hash` was set by an environment variable, which cannot carry the hyphen | declare it in the configuration file |
+| `The key store bucket '...' does not have versioning enabled`, `... has no default encryption` or `... does not exist` | the bucket is not prepared | prepare it as in [Choosing a key provider](./choosing-a-key-provider.md) |
+| `Cannot ... in the key store bucket '...'` | the bucket cannot be reached, or the role lacks a permission | check the endpoint, the credentials and the permissions |
+| `Cannot use the key store directory ...` or `Cannot write to the key store directory ...` | the application user may not write there | correct the owner of the directory, or `rotating.file.directory` |
+| `Rows name key versions that the key store does not hold` | a key was deleted or lost, or the application uses another key store than before | check that bucket or directory are the right ones, then restore the key; [Keeping keys safe](./keeping-keys-safe.md) describes the start without it |
+| the same message with `version invalid` | a `KeyUsage` counts rows that name no version, such as plain rows of a table that is being migrated | leave plain rows out of the count until they are converted, and correct the other ones |
+| `Purpose '...' has no version record, the key store holds no key of it, and rows name keys of it` | the whole key store is lost, or another one is configured | bring the bucket or directory back; the message names the setting for a start without the keys |
+| `Purpose '...' has no version record, the key store holds the keys ... Restore the version record.` | only the version record is lost | call `KeyRestore.restoreRecord` from an operator command |
+| `No request can be accepted without a key to write with` | the current key is missing although no row names it, or the store cannot be read | restore the key, or do what the message says after the purpose |
+| `The new key v1 of purpose '...' does not read back as it was written` | the store returned something else than was written | check the store; no data was encrypted with this key |
+| `The key usage '...' is of purpose '...', which has no data rule` | a `KeyUsage` names a purpose that is not declared | declare it under `rotating.purposes` |
+| a circular reference that includes a `KeyUsage` bean, at the first start only | the usage depends on a bean that encrypts while it is created | read the data in the usage with `JdbcTemplate`, without that bean |
+
+## While the application runs with the rotating provider
+
+| Symptom | Cause | What to do |
+|---|---|---|
+| `Key for purpose '...' is unavailable: ...` | the instance has not been able to read the key store, or the store lacks the key to write with | bring the store back; the instance goes on by itself after the next good poll |
+| the same outage is answered with 500 instead of 503 | Hibernate wrapped the exception, and no handler looks for it in the causes | add the handler of [Keeping keys safe](./keeping-keys-safe.md) |
+| an encrypted column holds a value like `v2:...` after it was read | the code encrypted the value before the converter did | give the converter the plain value, or remove it from the column |
+| a key stays older than `rotation-age` | no job calls `KeyRotation.due` and `rotate` | schedule it as in [Rotating keys](./rotating-keys.md) |
+| an old key is never deleted | rows still name it, a row is `invalid`, the purpose has no `KeyUsage`, or the stored rule differs from the configured one | read `remaining` of the report and the `JOB_FAILED` events |
 
 ## Related documents
 

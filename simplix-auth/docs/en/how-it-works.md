@@ -23,6 +23,7 @@ Before any of this, `SimpliXAuthEnvironmentPostProcessor` adds defaults to the e
 |---|---|---|
 | `POST /auth/token/issue` | `SimpliXAuthTokenController`, which checks the Basic credentials through your `SimpliXUserDetailsService` | a `SimpliXJweTokenProvider.TokenResponse` with the tokens and their expiry times |
 | a path under `/api` with a bearer token | `SimpliXTokenAuthenticationFilter`, which decrypts the token, checks its expiry and the blacklist, and sets the authentication | the controller runs as the user of the token |
+| an issue, a refresh or a path under `/api` with a token, while a key it needs is unavailable | the controller or the filter, which looks for the cause with `UnavailableCause` | a 503 JSON answer with `EXT_SERVICE_UNAVAILABLE`; the controller of the path is not called |
 | a path under `/api` without valid credentials | `SimpliXAuthenticationEntryPoint` | a 401 JSON answer with an `AUTH_` code |
 | a call the user may not make | `SimpliXAccessDeniedHandler`, or the exception handler of the starter for method security | a 403 JSON answer with an `AUTHZ_` code |
 | any other path | the web chain with form login; `SimpliXAuthLoginController` serves the login page | a redirect to the login page, or the page for a signed-in session |
@@ -56,6 +57,7 @@ An application that configures security by hand imports the same beans with `@En
 |---|---|
 | `TokenValidationException` | a token is malformed, expired, revoked or fails the IP or User-Agent check |
 | `JweKeyException` | a key cannot be loaded, decrypted, rotated or stored |
+| `SimpliXGeneralException` with `EXT_SERVICE_UNAVAILABLE` | a service that the token needs, such as the key store of simplix-encryption, is unavailable at the moment |
 | `OAuth2AuthenticationException` | a social login fails; it carries an error code for the client |
 
 ## Other public methods
@@ -76,6 +78,7 @@ The guides show the methods a task needs. The types they name also have these pu
 | `JweKeyProvider` | `isConfigured()` | says whether the provider is ready to provide keys |
 | `JweKeyRotationService` | `initializeIfEmpty()` | creates the first key when the store holds none, and says whether it did |
 | `JweKeyRotationService` | `getRsaKeySize()` | returns the size of new RSA keys in bits |
+| `UnavailableCause` | `of(error)` | returns the first exception with `EXT_SERVICE_UNAVAILABLE` among an error and its causes, or an empty `Optional` |
 | `OAuth2UserInfoExtractor` | `extract(authentication)` | returns the `OAuth2UserInfo` of a social login authentication |
 | `OAuth2UserInfoExtractor` | `registerExtractor(strategy)` | adds an `OAuth2UserInfoExtractorStrategy`, or replaces the built-in one of the same provider |
 | `OAuth2UserInfoExtractor` | `hasExtractor(provider)` | says whether an extractor is registered for the provider |
