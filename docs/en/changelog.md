@@ -64,10 +64,14 @@ The notable changes of SimpliX. An entry that links a GitHub commit shows the ch
   - `DatabaseJweKeyProvider.refresh()` uses the newest active key for new tokens and keeps the keys it holds when one cannot be decrypted at the moment. `cleanupExpiredKeys()` never deletes the active key, a failed cleanup no longer fails the rotation, and a rotation that was cut off is completed by the next one
   - Upgrading: the column `expires_at` has to accept `null`, and the column `initialization_marker` has to hold 33 characters. A `JweKeyStore` whose `save` only inserts overrides the new method `expireAt(version, expiresAt)`. Call `refresh()` on every instance more often than `buffer-seconds`
   - A key that was replaced before the upgrade keeps the expiry it has
+  - `rotateKey()` took every refusal of the new row for the rotation of another instance and returned `null`, also when `expires_at` did not accept `null`. It now returns `null` only when the store shows the key of the other instance, and throws a `JweKeyException` for any other refusal
 
 - **The encryption converters encrypt every value (simplix-encryption)**
   - `AesEncryptionConverter` and `AesEncryptionBytesConverter` judged by the look of a value whether it was encrypted already, and stored it unencrypted when they took it for ciphertext. They now encrypt every value that is not empty. Reading is unchanged
   - Upgrading: this changes the behaviour for code that hands a converter a value it has encrypted with `EncryptionService`. Such a value is now stored encrypted twice, and the entity holds the ciphertext after a read. Give the converter the plain value, or remove the converter from the column
+
+- **The log shows nothing of a value that cannot be decrypted (simplix-encryption)**
+  - `EncryptionService.decrypt` logged the first 20 characters of such a value, which is personal data when the column holds plain text. The log line now names the key version, or `unknown` when the value has none, and the class of the exception
 
 - **Deleting a file deletes its thumbnails in S3 too (simplix-file)**
   - `S3FileStorageService.delete` removed the object alone, so every thumbnail `getThumbnail` had stored under `simplix.file.thumbnail.s3-prefix` stayed in the bucket after its image was deleted
