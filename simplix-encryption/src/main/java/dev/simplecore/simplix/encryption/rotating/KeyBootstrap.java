@@ -28,7 +28,7 @@ public final class KeyBootstrap {
     private static final String ALLOW_MISSING = "simplix.encryption.rotating.allow-missing";
 
     /** Stands for every version text of a row that is no version: it may be anything, personal data too. */
-    private static final String INVALID = "invalid";
+    static final String INVALID = "invalid";
 
     private final KeyStore store;
     private final Map<String, DataRule> rules;
@@ -275,14 +275,22 @@ public final class KeyBootstrap {
         return rows;
     }
 
-    private static void add(Map<String, Long> rows, KeyUsage usage) {
+    /** Adds the rows of a usage per version, those of a version text that is no version as {@code invalid}. */
+    static void add(Map<String, Long> rows, KeyUsage usage) {
         usage.countByVersion().forEach((version, count) -> rows.merge(
                 version != null && VersionRecord.VERSION.matcher(version).matches() ? version : INVALID,
                 count, Long::sum));
     }
 
     private List<KeyUsage> usages() {
-        List<KeyUsage> all = usages.get();
+        return requireRules(usages.get(), rules);
+    }
+
+    /**
+     * @return the usages as given
+     * @throws IllegalStateException when the purpose of one has no data rule
+     */
+    static List<KeyUsage> requireRules(List<KeyUsage> all, Map<String, DataRule> rules) {
         for (KeyUsage usage : all) {
             if (!rules.containsKey(usage.purpose())) {
                 throw new IllegalStateException("The key usage '" + usage.name() + "' is of purpose '"
