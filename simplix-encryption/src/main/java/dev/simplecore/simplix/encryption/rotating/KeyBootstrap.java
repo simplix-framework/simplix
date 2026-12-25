@@ -149,22 +149,26 @@ public final class KeyBootstrap {
      * <p>A store that is lost whole has no record. When rows name keys and all of them are declared
      * missing, the record is made, with the highest version the rows name as the lost one.
      *
+     * <p>{@link #requireUsedVersions} has to have passed: for a purpose with a record only the current
+     * version is looked at here, not what else rows name.
+     *
      * @return the instant of the switch the start has to wait for, also when another server has made
      *         the key already; empty when there is nothing to wait for
-     * @throws IllegalStateException    when the new key reads back differently
+     * @throws IllegalStateException    when the new key reads back differently, or the store holds keys
+     *                                  of the purpose and no record
      * @throws IllegalArgumentException when the purpose has no data rule
      */
     public Optional<Instant> replaceMissingCurrent(String purpose) {
         DataRule rule = rule(purpose);
+        // The key this call has made, and the version it was made to replace
         String made = null;
-        // A name found taken: keys that are in the store from then on are those of other servers
+        String lost = null;
+        // Another server was found to be at it: keys without a record are then the ones being made
         boolean contested = false;
         while (true) {
             Optional<KeyStore.StoredRecord> stored = store.readRecord(purpose);
-            VersionRecord record;
-            Map<String, Long> rows;
-            if (stored.isPresent()) {
-                record = stored.get().parsed();
+            VersionRecord record = stored.map(KeyStore.StoredRecord::parsed).orElse(null);
+            if (record != null) {
                 // Only the maker of a key publishes it: the write went through and its answer was lost
                 if (record.current().equals(made)) {
                     return replaced(purpose, record);
@@ -175,33 +179,47 @@ public final class KeyBootstrap {
                 if (!allowed(purpose, record.current())) {
                     return Optional.empty();
                 }
-                rows = rows(purpose);
-            } else {
-                rows = rows(purpose);
-                if (!allAllowed(purpose, rows) || !contested && !store.listVersions(purpose).isEmpty()) {
-                    return Optional.empty();
+            }
+            // A key made already is published as long as what it replaces is still current
+            if (made == null || record != null && !record.current().equals(lost)) {
+                Map<String, Long> rows = rows(purpose);
+                VersionRecord replacedRecord = record;
+                if (record == null) {
+                    if (!allAllowed(purpose, rows)) {
+                        return Optional.empty();
+                    }
+                    List<String> versions = contested ? List.of() : store.listVersions(purpose);
+                    if (!versions.isEmpty()) {
+                        // Another server may have published since the record was read
+                        if (store.readRecord(purpose).isPresent()) {
+                            continue;
+                        }
+                        requireNewEnvironment(purpose, versions, rows);
+                    }
+                    // Stands for the lost record
+                    replacedRecord = new VersionRecord(null,
+                            Collections.max(rows.keySet(), VersionRecord.BY_NUMBER), null);
                 }
-                // Stands for the lost record
-                record = new VersionRecord(null, Collections.max(rows.keySet(), VersionRecord.BY_NUMBER), null);
+                String version = NewKeys.nextVersion(store, purpose, replacedRecord, rows.keySet());
+                NewKeys.Result result = NewKeys.create(store, random, purpose, version, rule);
+                if (result == NewKeys.Result.READS_BACK_DIFFERENTLY) {
+                    throw readsBackDifferently(purpose, version);
+                }
+                if (result == NewKeys.Result.NAME_TAKEN) {
+                    contested = true;
+                    continue;
+                }
+                made = version;
+                lost = replacedRecord.current();
             }
-            String version = NewKeys.nextVersion(store, purpose, record, rows.keySet());
-            NewKeys.Result result = NewKeys.create(store, random, purpose, version, rule);
-            if (result == NewKeys.Result.READS_BACK_DIFFERENTLY) {
-                throw readsBackDifferently(purpose, version);
-            }
-            if (result == NewKeys.Result.NAME_TAKEN) {
-                contested = true;
-                continue;
-            }
-            VersionRecord replacement = new VersionRecord(record.current(), version,
-                    clock.instant().plus(timings.switchDelay()));
-            boolean written = stored.isPresent()
+            VersionRecord replacement = new VersionRecord(lost, made, clock.instant().plus(timings.switchDelay()));
+            boolean written = record != null
                     ? store.replaceRecord(purpose, replacement, stored.get().etag())
                     : store.createRecord(purpose, replacement);
             if (written) {
                 return replaced(purpose, replacement);
             }
-            made = version;
+            contested |= record == null;
         }
     }
 
@@ -259,7 +277,8 @@ public final class KeyBootstrap {
 
     private static void add(Map<String, Long> rows, KeyUsage usage) {
         usage.countByVersion().forEach((version, count) -> rows.merge(
-                VersionRecord.VERSION.matcher(version).matches() ? version : INVALID, count, Long::sum));
+                version != null && VersionRecord.VERSION.matcher(version).matches() ? version : INVALID,
+                count, Long::sum));
     }
 
     private List<KeyUsage> usages() {
