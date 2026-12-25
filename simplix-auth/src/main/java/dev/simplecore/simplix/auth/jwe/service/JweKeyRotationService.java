@@ -41,6 +41,7 @@ import java.util.UUID;
  *
  * <h2>Rotation Flow</h2>
  * <ol>
+ *   <li>Take the expiry off the active key if it was stored with one</li>
  *   <li>Generate new RSA key pair</li>
  *   <li>Encode keys to Base64</li>
  *   <li>Encrypt key material via EncryptionService</li>
@@ -198,6 +199,9 @@ public class JweKeyRotationService {
         log.info("Starting JWE key rotation...");
 
         try {
+            // First of all: once deactivated, a key past an expiry looks like one that may be deleted
+            removeExpiryOfActiveKeys();
+
             // Determine marker for race condition protection
             String marker = initMarker;
             if (marker == null) {
@@ -288,6 +292,18 @@ public class JweKeyRotationService {
     }
 
     /**
+     * Takes the expiry off every active key that has one. Up to 2.0.11 a key got its expiry when it
+     * was created, so the active one can be past it.
+     */
+    private void removeExpiryOfActiveKeys() {
+        for (JweKeyData key : keyStore.findAll()) {
+            if (key.isActive() && key.getExpiresAt() != null) {
+                keyStore.expireAt(key.getVersion(), null);
+            }
+        }
+    }
+
+    /**
      * Sets the expiry of the keys that no longer encrypt tokens, counted from now.
      *
      * @param previousKeys Keys as stored before the new one was saved
@@ -351,12 +367,7 @@ public class JweKeyRotationService {
      */
     public int cleanupExpiredKeys() {
         try {
-            // Up to 2.0.11 a key got its expiry when it was created, so the active one can be past it
-            for (JweKeyData key : keyStore.findAll()) {
-                if (key.isActive() && key.getExpiresAt() != null) {
-                    keyStore.expireAt(key.getVersion(), null);
-                }
-            }
+            removeExpiryOfActiveKeys();
 
             int deleted = keyStore.deleteExpired();
             if (deleted > 0) {

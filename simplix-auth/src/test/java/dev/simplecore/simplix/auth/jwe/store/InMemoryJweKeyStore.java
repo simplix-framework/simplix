@@ -1,6 +1,7 @@
 package dev.simplecore.simplix.auth.jwe.store;
 
 import java.time.Clock;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -39,7 +40,10 @@ public class InMemoryJweKeyStore implements JweKeyStore {
 
     @Override
     public Optional<JweKeyData> findCurrent() {
-        return rows.values().stream().filter(JweKeyData::isActive).findFirst().map(InMemoryJweKeyStore::copy);
+        return rows.values().stream()
+                .filter(JweKeyData::isActive)
+                .max(Comparator.comparing(JweKeyData::getCreatedAt))
+                .map(InMemoryJweKeyStore::copy);
     }
 
     @Override

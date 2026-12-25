@@ -6,6 +6,8 @@ import dev.simplecore.simplix.auth.jwe.provider.DatabaseJweKeyProvider;
 import dev.simplecore.simplix.auth.jwe.store.InMemoryJweKeyStore;
 import dev.simplecore.simplix.auth.jwe.store.JweKeyData;
 import dev.simplecore.simplix.auth.jwe.store.JweKeyStore;
+import dev.simplecore.simplix.auth.properties.SimpliXAuthProperties;
+import dev.simplecore.simplix.auth.security.SimpliXJweTokenProvider;
 import dev.simplecore.simplix.encryption.service.EncryptionService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -24,6 +26,8 @@ import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -296,6 +300,18 @@ class JweKeyRotationServiceTest {
                     2048, TOKEN_LIFETIME, BUFFER, true, clock);
         }
 
+        private JweKeyStore storeThatOnlyInserts() {
+            return new InMemoryJweKeyStore(clock) {
+                @Override
+                public JweKeyData save(JweKeyData keyData) {
+                    if (findByVersion(keyData.getVersion()).isPresent()) {
+                        throw new IllegalStateException("duplicate key value violates unique constraint");
+                    }
+                    return super.save(keyData);
+                }
+            };
+        }
+
         private DatabaseJweKeyProvider restartedProvider() {
             DatabaseJweKeyProvider restarted = new DatabaseJweKeyProvider(store, encryptionService);
             restarted.initialize();
@@ -309,6 +325,18 @@ class JweKeyRotationServiceTest {
                     .createdAt(clock.instant().minus(Duration.ofDays(7)))
                     .expiresAt(expiresAt)
                     .build());
+        }
+
+        /** Stores the active key as 2.0.11 did, with an expiry counted from its creation, a week ago. */
+        private String keyOfAWeekAgoStoredWithAnExpiry() {
+            String version = service.rotateKey();
+            store.expireAt(version, clock.instant().plus(RETENTION));
+            clock.advance(Duration.ofDays(7));
+            return version;
+        }
+
+        private SimpliXJweTokenProvider tokenProvider(DatabaseJweKeyProvider keys) {
+            return new SimpliXJweTokenProvider(new SimpliXAuthProperties(), null, null, null, keys, null);
         }
 
         private Instant expiryOf(String version) {
@@ -392,17 +420,101 @@ class JweKeyRotationServiceTest {
         }
 
         @Test
-        @DisplayName("should not read an error after the save as a rotation by another server")
-        void anErrorAfterTheSaveFailsTheRotation() {
+        @DisplayName("should keep a key stored with an expiry when its rotation is cut off after the deactivation")
+        void aKeyOf2011SurvivesARotationThatIsCutOffAfterTheDeactivation() throws Exception {
+            AtomicBoolean cutOff = new AtomicBoolean();
             use(new InMemoryJweKeyStore(clock) {
                 @Override
-                public JweKeyData save(JweKeyData keyData) {
-                    if (findByVersion(keyData.getVersion()).isPresent()) {
-                        throw new IllegalStateException("duplicate key value violates unique constraint");
+                public void deactivateAllExcept(String exceptVersion) {
+                    super.deactivateAllExcept(exceptVersion);
+                    if (cutOff.getAndSet(false)) {
+                        throw new IllegalStateException("Server stopped");
                     }
-                    return super.save(keyData);
                 }
             });
+            String old = keyOfAWeekAgoStoredWithAnExpiry();
+            String token = tokenProvider(provider).createTokenPair("testuser", "127.0.0.1", "Agent").getAccessToken();
+
+            cutOff.set(true);
+            assertThatThrownBy(() -> service.rotateKey()).isInstanceOf(JweKeyException.class);
+            clock.advance(Duration.ofMinutes(1));
+            service.rotateKey();
+
+            assertThat(expiryOf(old)).isEqualTo(clock.instant().plus(RETENTION));
+            assertThat(tokenProvider(restartedProvider()).parseToken(token).getSubject()).isEqualTo("testuser");
+        }
+
+        @Test
+        @DisplayName("should keep the replaced key when another server cleans up before it has its new expiry")
+        void aCleanupBesideARotationKeepsTheReplacedKey() {
+            AtomicInteger deleted = new AtomicInteger(-1);
+            use(new InMemoryJweKeyStore(clock) {
+                @Override
+                public void deactivateAllExcept(String exceptVersion) {
+                    super.deactivateAllExcept(exceptVersion);
+                    deleted.set(new JweKeyRotationService(this, encryptionService, restartedProvider(),
+                            2048, TOKEN_LIFETIME, BUFFER, true, clock).cleanupExpiredKeys());
+                }
+            });
+            String old = keyOfAWeekAgoStoredWithAnExpiry();
+
+            String version = service.rotateKey();
+
+            assertThat(deleted).hasValue(0);
+            assertThat(expiryOf(old)).isEqualTo(clock.instant().plus(RETENTION));
+            assertThat(provider.getAvailableVersions()).containsExactlyInAnyOrder(old, version);
+        }
+
+        @Test
+        @DisplayName("should change nothing when the store cannot take the expiry off the active key")
+        void aRotationThatCannotTakeTheExpiryOffChangesNothing() {
+            use(storeThatOnlyInserts());
+            storeKey("old", true, clock.instant().minus(Duration.ofDays(5)));
+            List<JweKeyData> before = store.findAll();
+
+            assertThatThrownBy(() -> service.rotateKey())
+                    .isInstanceOf(JweKeyException.class)
+                    .hasMessageContaining("Failed to rotate JWE key");
+
+            assertThat(store.findAll()).isEqualTo(before);
+        }
+
+        @Test
+        @DisplayName("should complete a rotation that was cut off before the deactivation")
+        void aRotationCutOffBeforeTheDeactivationIsCompletedByTheNextOne() {
+            AtomicBoolean cutOff = new AtomicBoolean();
+            use(new InMemoryJweKeyStore(clock) {
+                @Override
+                public void deactivateAllExcept(String exceptVersion) {
+                    if (cutOff.getAndSet(false)) {
+                        throw new IllegalStateException("Server stopped");
+                    }
+                    super.deactivateAllExcept(exceptVersion);
+                }
+            });
+            String first = service.rotateKey();
+            clock.advance(Duration.ofDays(7));
+            cutOff.set(true);
+            assertThatThrownBy(() -> service.rotateKey()).isInstanceOf(JweKeyException.class);
+            assertThat(store.findAll()).hasSize(2).allMatch(JweKeyData::isActive);
+            String second = store.findCurrent().orElseThrow().getVersion();
+            assertThat(second).isNotEqualTo(first);
+            clock.advance(Duration.ofMinutes(1));
+
+            String third = service.rotateKey();
+
+            assertThat(third).isNotNull();
+            assertThat(store.findAll()).filteredOn(JweKeyData::isActive)
+                    .extracting(JweKeyData::getVersion).containsExactly(third);
+            assertThat(expiryOf(first)).isEqualTo(clock.instant().plus(RETENTION));
+            assertThat(expiryOf(second)).isEqualTo(clock.instant().plus(RETENTION));
+            assertThat(expiryOf(third)).isNull();
+        }
+
+        @Test
+        @DisplayName("should not read an error after the save as a rotation by another server")
+        void anErrorAfterTheSaveFailsTheRotation() {
+            use(storeThatOnlyInserts());
             String first = service.rotateKey();
 
             assertThatThrownBy(() -> service.rotateKey())
