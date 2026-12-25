@@ -16,7 +16,8 @@ import java.util.Arrays;
  * work is done.
  *
  * <p>The column holds the same AES ciphertext text that {@link AesEncryptionConverter} writes for the same UTF-8
- * plaintext, so a {@code String} attribute can switch to this converter without a schema or data change.
+ * plaintext, so a {@code String} attribute can switch to this converter without a schema or data change. As
+ * there, a value whose key is declared missing reads as empty, here an empty array.
  *
  * <p>The decrypted text exists briefly as a {@code String} inside {@link #convertToEntityAttribute(String)};
  * JPA offers no way to avoid that. What this removes is the copy that would otherwise live on the entity for as

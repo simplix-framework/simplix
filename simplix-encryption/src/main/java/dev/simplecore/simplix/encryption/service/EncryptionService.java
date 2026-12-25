@@ -2,6 +2,7 @@ package dev.simplecore.simplix.encryption.service;
 
 import dev.simplecore.simplix.encryption.provider.KeyProvider;
 import dev.simplecore.simplix.encryption.provider.VersionedKey;
+import dev.simplecore.simplix.encryption.rotating.KeyDeclaredMissingException;
 import dev.simplecore.simplix.encryption.rotating.KeyUnavailableException;
 import lombok.Data;
 import lombok.Getter;
@@ -107,6 +108,8 @@ public class EncryptionService {
      *
      * @param encryptedData Data in format version:iv:ciphertext
      * @return Decrypted plain text
+     * @throws KeyUnavailableException     while the key cannot be provided
+     * @throws KeyDeclaredMissingException when the key is lost and declared missing
      */
     public String decrypt(String encryptedData) {
         if (encryptedData == null || encryptedData.isEmpty()) {
@@ -140,7 +143,7 @@ public class EncryptionService {
             byte[] plainBytes = cipher.doFinal(cipherText);
             return new String(plainBytes, StandardCharsets.UTF_8);
 
-        } catch (KeyUnavailableException e) {
+        } catch (KeyUnavailableException | KeyDeclaredMissingException e) {
             throw e;
         } catch (Exception e) {
             log.error("Decryption failed for data: {}",

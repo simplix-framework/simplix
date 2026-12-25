@@ -1,6 +1,12 @@
 package dev.simplecore.simplix.encryption.persistence.converter;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import dev.simplecore.simplix.encryption.provider.KeyProvider;
 import dev.simplecore.simplix.encryption.provider.SimpleKeyProvider;
+import dev.simplecore.simplix.encryption.rotating.KeyDeclaredMissingException;
 import dev.simplecore.simplix.encryption.rotating.KeyUnavailableException;
 import dev.simplecore.simplix.encryption.service.EncryptionService;
 import org.junit.jupiter.api.BeforeEach;
@@ -10,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.slf4j.LoggerFactory;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -216,6 +223,33 @@ class AesEncryptionConverterTest {
 
             assertThatThrownBy(() -> converter.convertToEntityAttribute("v1:iv:cipher"))
                 .isExactlyInstanceOf(KeyUnavailableException.class);
+        }
+
+        @Test
+        @DisplayName("Should read a value under a key declared missing as empty, without a log per value")
+        void aValueUnderADeclaredMissingKeyReadsAsAnEmptyString() {
+            KeyProvider keyProvider = mock(KeyProvider.class);
+            when(keyProvider.getKey("v1")).thenThrow(new KeyDeclaredMissingException("encryption", "v1"));
+            EncryptionService service = new EncryptionService(keyProvider);
+            AesEncryptionConverter text = new AesEncryptionConverter();
+            text.setEncryptionService(service);
+            AesEncryptionBytesConverter bytes = new AesEncryptionBytesConverter();
+            bytes.setEncryptionService(service);
+            ListAppender<ILoggingEvent> log = new ListAppender<>();
+            log.start();
+            Logger logger = (Logger) LoggerFactory.getLogger("dev.simplecore.simplix.encryption");
+            logger.addAppender(log);
+
+            try {
+                assertThatThrownBy(() -> service.decrypt("v1:aXY=:Y2lwaGVy"))
+                    .isExactlyInstanceOf(KeyDeclaredMissingException.class);
+                assertThat(text.convertToEntityAttribute("v1:aXY=:Y2lwaGVy")).isEqualTo("");
+                assertThat(bytes.convertToEntityAttribute("v1:aXY=:Y2lwaGVy")).isEmpty();
+            } finally {
+                logger.detachAppender(log);
+            }
+
+            assertThat(log.list).noneMatch(event -> event.getLevel().isGreaterOrEqual(Level.WARN));
         }
 
         @Test
