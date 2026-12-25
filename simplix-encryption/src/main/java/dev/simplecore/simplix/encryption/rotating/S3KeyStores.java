@@ -29,12 +29,7 @@ final class S3KeyStores {
         var builder = S3Client.builder()
                 .credentialsProvider(credentials(s3))
                 .region(Region.of(s3.getRegion()))
-                .forcePathStyle(s3.isPathStyleAccess())
-                // Older SDK versions compare the ETag of a write with the MD5 of its content. A server that
-                // encrypts may answer another ETag, and the SDK then repeats a write that has succeeded.
-                // A new key does not need the check, since it is read back and compared before a record
-                // names it. The setting also ends the checksum of reads, and in newer versions that of writes
-                .serviceConfiguration(configuration -> configuration.checksumValidationEnabled(false));
+                .forcePathStyle(s3.isPathStyleAccess());
         if (StringUtils.hasText(s3.getEndpoint())) {
             builder.endpointOverride(URI.create(s3.getEndpoint()));
         }
