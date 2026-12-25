@@ -115,8 +115,7 @@ class JweKeyRotationServiceTest {
             EncryptionService.EncryptedData encResult = mock(EncryptionService.EncryptedData.class);
             when(encResult.getData()).thenReturn("encrypted");
             when(encryptionService.encrypt(anyString())).thenReturn(encResult);
-            doThrow(new RuntimeException("unique constraint violation"))
-                    .when(keyStore).save(any());
+            anotherServerSavesFirst(new RuntimeException("unique constraint violation"));
 
             String result = service.rotateKey();
 
@@ -215,8 +214,7 @@ class JweKeyRotationServiceTest {
             EncryptionService.EncryptedData encResult = mock(EncryptionService.EncryptedData.class);
             when(encResult.getData()).thenReturn("encrypted");
             when(encryptionService.encrypt(anyString())).thenReturn(encResult);
-            doThrow(new RuntimeException("unique constraint violation"))
-                    .when(keyStore).save(any());
+            anotherServerSavesFirst(new RuntimeException("unique constraint violation"));
 
             boolean result = service.initializeIfEmpty();
 
@@ -259,12 +257,25 @@ class JweKeyRotationServiceTest {
         @DisplayName("should delete nothing when another server has rotated")
         void shouldNotCleanupWhenAnotherServerHasRotated() {
             stubEncryption();
-            doThrow(new RuntimeException("unique constraint violation")).when(keyStore).save(any());
+            anotherServerSavesFirst(new RuntimeException("unique constraint violation"));
 
             assertThat(service.rotateKey()).isNull();
 
             verify(keyStore, never()).deleteExpired();
         }
+    }
+
+    /** Has the store refuse the key to be saved, since it holds one with the same marker by then. */
+    private void anotherServerSavesFirst(RuntimeException refusal) {
+        doAnswer(save -> {
+            JweKeyData refused = save.getArgument(0);
+            when(keyStore.findAll()).thenReturn(List.of(JweKeyData.builder()
+                    .version("of-another")
+                    .active(true)
+                    .initializationMarker(refused.getInitializationMarker())
+                    .build()));
+            throw refusal;
+        }).when(keyStore).save(any());
     }
 
     private void stubEncryption() {
@@ -529,6 +540,75 @@ class JweKeyRotationServiceTest {
         }
 
         @Test
+        @DisplayName("should fail when the store refuses the key for a reason of its own")
+        void aRefusalWithoutAnotherRotationFailsTheRotation() {
+            AtomicBoolean refusing = new AtomicBoolean(true);
+            use(new InMemoryJweKeyStore(clock) {
+                @Override
+                public JweKeyData save(JweKeyData keyData) {
+                    if (refusing.get()) {
+                        // As MySQL answers, with the state of a unique constraint
+                        throw new IllegalStateException("could not execute statement",
+                                new SQLException("Column 'expires_at' cannot be null", "23000"));
+                    }
+                    return super.save(keyData);
+                }
+            });
+            assertThatThrownBy(() -> service.rotateKey())
+                    .isInstanceOf(JweKeyException.class)
+                    .hasRootCauseMessage("Column 'expires_at' cannot be null");
+
+            refusing.set(false);
+            String first = service.rotateKey();
+            refusing.set(true);
+
+            assertThatThrownBy(() -> service.rotateKey())
+                    .isInstanceOf(JweKeyException.class)
+                    .hasRootCauseMessage("Column 'expires_at' cannot be null");
+            assertThat(store.findCurrent().orElseThrow().getVersion()).isEqualTo(first);
+            assertThat(provider.getCurrentVersion()).isEqualTo(first);
+        }
+
+        @Test
+        @DisplayName("should see the rotation of another server by its current key when the store returns no marker")
+        void theCurrentKeyOfAnotherServerEndsTheRotation() {
+            use(new InMemoryJweKeyStore(clock) {
+                private boolean overtaken;
+
+                @Override
+                public JweKeyData save(JweKeyData keyData) {
+                    if (keyData.getVersion().equals("of-another") || overtaken || findAll().isEmpty()) {
+                        return super.save(keyData);
+                    }
+                    overtaken = true;
+                    clock.advance(Duration.ofSeconds(1));
+                    super.save(JweKeyData.builder()
+                            .version("of-another")
+                            .encryptedPublicKey(keyData.getEncryptedPublicKey())
+                            .encryptedPrivateKey(keyData.getEncryptedPrivateKey())
+                            .active(true)
+                            .createdAt(clock.instant())
+                            .initializationMarker(keyData.getInitializationMarker())
+                            .build());
+                    deactivateAllExcept("of-another");
+                    return super.save(keyData);
+                }
+
+                @Override
+                public List<JweKeyData> findAll() {
+                    List<JweKeyData> keys = super.findAll();
+                    keys.forEach(key -> key.setInitializationMarker(null));
+                    return keys;
+                }
+            });
+            service.rotateKey();
+
+            assertThat(service.rotateKey()).isNull();
+
+            assertThat(provider.getCurrentVersion()).isEqualTo("of-another");
+        }
+
+        @Test
         @DisplayName("should not fail the rotation when the cleanup fails")
         void aFailedCleanupDoesNotFailTheRotation() {
             use(new InMemoryJweKeyStore(clock) {
@@ -647,8 +727,7 @@ class JweKeyRotationServiceTest {
             when(encryptionService.encrypt(anyString())).thenReturn(encResult);
 
             SQLException sqlEx = new SQLException("dup", "23505");
-            doThrow(new RuntimeException("wrap", sqlEx))
-                    .when(keyStore).save(any());
+            anotherServerSavesFirst(new RuntimeException("wrap", sqlEx));
 
             String result = service.rotateKey();
             assertThat(result).isNull();
@@ -664,8 +743,7 @@ class JweKeyRotationServiceTest {
             EncryptionService.EncryptedData encResult = mock(EncryptionService.EncryptedData.class);
             when(encResult.getData()).thenReturn("encrypted");
             when(encryptionService.encrypt(anyString())).thenReturn(encResult);
-            doThrow(new RuntimeException("duplicate key value violates unique constraint"))
-                    .when(keyStore).save(any());
+            anotherServerSavesFirst(new RuntimeException("duplicate key value violates unique constraint"));
 
             String result = service.rotateKey();
             assertThat(result).isNull();

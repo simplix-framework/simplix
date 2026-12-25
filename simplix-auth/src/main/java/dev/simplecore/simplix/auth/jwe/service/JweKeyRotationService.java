@@ -181,7 +181,8 @@ public class JweKeyRotationService {
      * in distributed environments. The marker is based on the current active key version,
      * ensuring all servers attempting the same rotation use the same marker value.
      * If another server wins the race, this method logs a warning and returns null
-     * instead of throwing an exception.</p>
+     * instead of throwing an exception. A key that the store refuses although it shows no rotation
+     * of another server is an error and is thrown.</p>
      *
      * @return The new key version identifier, or null if another server already rotated
      */
@@ -261,8 +262,9 @@ public class JweKeyRotationService {
             try {
                 keyStore.save(keyData);
             } catch (Exception e) {
-                // Only here a unique constraint violation means that another server won the race
-                if (isUniqueConstraintViolation(e)) {
+                // A database may refuse the key for a reason of its own with the same SQL state, such as a
+                // column that must not be null, so the store has to show the rotation of the other server
+                if (isUniqueConstraintViolation(e) && isRotatedByAnother(marker)) {
                     log.warn("JWE key rotation skipped - another server already completed rotation (marker constraint violation)");
                     // Refresh cache to pick up the key created by the other server
                     keyProvider.refresh();
@@ -317,6 +319,20 @@ public class JweKeyRotationService {
                 log.debug("JWE key {} replaced, expires at: {}", key.getVersion(), expiresAt);
             }
         }
+    }
+
+    /**
+     * Checks if the store shows that another server has made the rotation.
+     *
+     * @param marker The marker of this rotation
+     * @return true if there is a key with the same marker, or a current key other than the one the marker
+     *         was made of
+     */
+    private boolean isRotatedByAnother(String marker) {
+        return keyStore.findAll().stream().anyMatch(key -> marker.equals(key.getInitializationMarker()))
+            || keyStore.findCurrent()
+                .filter(current -> !marker.equals(ROTATION_MARKER_PREFIX + current.getVersion()))
+                .isPresent();
     }
 
     /**

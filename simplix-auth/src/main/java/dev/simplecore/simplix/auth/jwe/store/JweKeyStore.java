@@ -16,6 +16,10 @@ import java.util.Optional;
  * <ul>
  *   <li>Keys are stored encrypted (using simplix-encryption) - this interface
  *       receives already-encrypted key material</li>
+ *   <li>The key material is encrypted under the key purpose {@code encryption}. With a rotating key store
+ *       the application registers a {@code dev.simplecore.simplix.encryption.rotating.KeyUsage} for the
+ *       table. Without one the key it is encrypted with is deleted after the next rotation of that purpose,
+ *       and the stored keys cannot be read any more</li>
  *   <li>Only one key should be active at a time</li>
  *   <li>Old keys must be retained for decryption of existing tokens</li>
  *   <li>Thread-safety should be considered for concurrent access</li>
