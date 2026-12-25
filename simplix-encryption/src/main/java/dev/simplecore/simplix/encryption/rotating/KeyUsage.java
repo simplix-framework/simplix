@@ -1,0 +1,47 @@
+package dev.simplecore.simplix.encryption.rotating;
+
+import java.util.List;
+import java.util.Map;
+
+/** Rows, files or other data made with the keys of one purpose. The application registers one bean per target. */
+public interface KeyUsage {
+
+    /**
+     * A row that could not be converted.
+     *
+     * @param rowId  ID of the row
+     * @param reason A code, never a value
+     */
+    record Failure(String rowId, String reason) {
+    }
+
+    /**
+     * Result of one batch of a conversion.
+     *
+     * @param lastId    ID of the last row looked at; null when there are no more rows
+     * @param converted Number of rows converted
+     * @param failures  Rows that could not be converted
+     */
+    record Batch(String lastId, int converted, List<Failure> failures) {
+    }
+
+    /** @return the name of the data, such as a table */
+    String name();
+
+    /** @return the key purpose the data is made with */
+    String purpose();
+
+    /** @return the number of rows per key version they name; a version no row names is left out */
+    Map<String, Long> countByVersion();
+
+    /**
+     * Moves rows of a version numbered below {@code toVersion} to it, in the order of their IDs.
+     * Called for purposes of rule {@link DataRule#CONVERT} only.
+     *
+     * @param toVersion Version to convert to
+     * @param afterId   Rows after this ID; null to begin with the first
+     * @param limit     Most rows to take
+     * @throws UnsupportedOperationException for data of a purpose of rule {@link DataRule#KEEP}
+     */
+    Batch convert(String toVersion, String afterId, int limit);
+}
