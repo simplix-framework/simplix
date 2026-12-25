@@ -39,6 +39,9 @@ import java.util.function.Consumer;
  * the reference time, or when the key to write with is not held. It then gives out no key at all: a
  * server that may have missed a rotation must not write with the version it knows.
  *
+ * <p>A key is read when the ring does not hold it, and every listed one again when the version record
+ * has been written: a store that was lost and made anew holds other keys under the same numbers.
+ *
  * <p>Only {@link #poll()} asks the store, so a caller of the other methods never waits for it. The one
  * exception is {@link #current} of a purpose that has no version record yet. The store has to limit
  * the time its requests take.
@@ -79,8 +82,9 @@ public final class KeyRing implements AutoCloseable {
     }
 
     /**
-     * Reads the version records of all purposes at the same time, and the keys that are new. A purpose
-     * that cannot be read is in error at once and leaves the others alone.
+     * Reads the version records of all purposes at the same time, and the keys that are new or, with a
+     * record written since, listed. A purpose that cannot be read is in error at once and leaves the
+     * others alone.
      *
      * @return the time to wait until the next call
      */
@@ -286,15 +290,17 @@ public final class KeyRing implements AutoCloseable {
         // Asked for in every poll until it is there. key() cannot remember it, since it gives no answer
         // once the purpose is in error for lack of this key
         wanted.add(record.current());
+        List<String> listed = List.of();
         if (written) {
-            List<String> listed = store.listVersions(purpose.name);
+            listed = store.listVersions(purpose.name);
             wanted.addAll(listed);
             // A server that holds a key the store has lost goes on with it as long as the record names it
-            keys.keySet().removeIf(version -> !listed.contains(version)
-                    && !version.equals(record.current()) && !version.equals(record.previous()));
+            keys.keySet().removeIf(version ->
+                    !version.equals(record.current()) && !version.equals(record.previous()));
         }
         for (String version : wanted) {
-            if (!keys.containsKey(version)) {
+            // What the store lists replaces what is held
+            if (listed.contains(version) || !keys.containsKey(version)) {
                 store.readKey(purpose.name, version)
                         .ifPresent(key -> keys.put(version, new SecretKeySpec(key.value(), "AES")));
             }
