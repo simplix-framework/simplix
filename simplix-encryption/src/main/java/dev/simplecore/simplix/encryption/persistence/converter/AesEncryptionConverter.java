@@ -1,5 +1,6 @@
 package dev.simplecore.simplix.encryption.persistence.converter;
 
+import dev.simplecore.simplix.encryption.rotating.KeyUnavailableException;
 import dev.simplecore.simplix.encryption.service.EncryptionService;
 import jakarta.persistence.AttributeConverter;
 import jakarta.persistence.Converter;
@@ -88,6 +89,8 @@ public class AesEncryptionConverter implements AttributeConverter<String, String
                 log.error("Encryption returned null, cannot store data securely");
                 throw new IllegalStateException("Encryption service returned null");
             }
+        } catch (KeyUnavailableException e) {
+            throw e;
         } catch (Exception e) {
             log.error("Failed to encrypt value", e);
             throw new RuntimeException("Failed to encrypt sensitive data", e);
@@ -129,6 +132,8 @@ public class AesEncryptionConverter implements AttributeConverter<String, String
             String decrypted = encryptionService.decrypt(encryptedText);
             log.debug("Value decrypted successfully");
             return decrypted;
+        } catch (KeyUnavailableException e) {
+            throw e;
         } catch (Exception e) {
             log.error("Failed to decrypt value", e);
             throw new RuntimeException("Failed to decrypt sensitive data", e);

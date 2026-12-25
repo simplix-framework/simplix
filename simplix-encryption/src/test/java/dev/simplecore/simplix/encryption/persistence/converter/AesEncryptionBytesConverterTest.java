@@ -1,6 +1,7 @@
 package dev.simplecore.simplix.encryption.persistence.converter;
 
 import dev.simplecore.simplix.encryption.provider.SimpleKeyProvider;
+import dev.simplecore.simplix.encryption.rotating.KeyUnavailableException;
 import dev.simplecore.simplix.encryption.service.EncryptionService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -13,6 +14,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import java.nio.charset.StandardCharsets;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -69,6 +71,21 @@ class AesEncryptionBytesConverterTest {
 
         assertThat(converter.convertToEntityAttribute("v1:cipher"))
                 .isEqualTo("secret-key".getBytes(StandardCharsets.UTF_8));
+    }
+
+    @Test
+    @DisplayName("passes KeyUnavailableException through unwrapped both ways")
+    void unavailableKeyIsNotWrapped() {
+        when(encryptionService.encrypt("secret-key"))
+                .thenThrow(new KeyUnavailableException("encryption", "poll failed"));
+        when(encryptionService.isEncrypted("v1:cipher")).thenReturn(true);
+        when(encryptionService.decrypt("v1:cipher"))
+                .thenThrow(new KeyUnavailableException("encryption", "poll failed"));
+
+        assertThatThrownBy(() -> converter.convertToDatabaseColumn("secret-key".getBytes(StandardCharsets.UTF_8)))
+                .isExactlyInstanceOf(KeyUnavailableException.class);
+        assertThatThrownBy(() -> converter.convertToEntityAttribute("v1:cipher"))
+                .isExactlyInstanceOf(KeyUnavailableException.class);
     }
 
     @Test

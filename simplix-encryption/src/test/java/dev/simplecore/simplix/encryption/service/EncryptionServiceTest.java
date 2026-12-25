@@ -1,6 +1,9 @@
 package dev.simplecore.simplix.encryption.service;
 
+import dev.simplecore.simplix.core.exception.ErrorCode;
 import dev.simplecore.simplix.encryption.provider.KeyProvider;
+import dev.simplecore.simplix.encryption.provider.VersionedKey;
+import dev.simplecore.simplix.encryption.rotating.KeyUnavailableException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -80,8 +83,7 @@ class EncryptionServiceTest {
         @Test
         @DisplayName("Should encrypt plainText successfully")
         void shouldEncryptPlainTextSuccessfully() {
-            when(keyProvider.getCurrentKey()).thenReturn(testKey);
-            when(keyProvider.getCurrentVersion()).thenReturn("v1");
+            when(keyProvider.current()).thenReturn(new VersionedKey("v1", testKey));
 
             EncryptionService.EncryptedData result = encryptionService.encrypt("Hello World");
 
@@ -98,8 +100,7 @@ class EncryptionServiceTest {
         @Test
         @DisplayName("Should produce different ciphertexts for same plainText (due to random IV)")
         void shouldProduceDifferentCiphertextsForSamePlainText() {
-            when(keyProvider.getCurrentKey()).thenReturn(testKey);
-            when(keyProvider.getCurrentVersion()).thenReturn("v1");
+            when(keyProvider.current()).thenReturn(new VersionedKey("v1", testKey));
 
             EncryptionService.EncryptedData result1 = encryptionService.encrypt("Hello World");
             EncryptionService.EncryptedData result2 = encryptionService.encrypt("Hello World");
@@ -110,11 +111,55 @@ class EncryptionServiceTest {
         @Test
         @DisplayName("Should throw EncryptionException when key provider fails")
         void shouldThrowEncryptionExceptionWhenKeyProviderFails() {
-            when(keyProvider.getCurrentKey()).thenThrow(new RuntimeException("Key error"));
+            when(keyProvider.current()).thenThrow(new RuntimeException("Key error"));
 
             assertThatThrownBy(() -> encryptionService.encrypt("Hello"))
                 .isInstanceOf(EncryptionService.EncryptionException.class)
                 .hasMessageContaining("Failed to encrypt data");
+        }
+    }
+
+    @Nested
+    @DisplayName("key and version")
+    class KeyAndVersionTests {
+
+        @Test
+        @DisplayName("Should take the key and its version from one call")
+        void encryptTakesKeyAndVersionFromOneCall() {
+            when(keyProvider.current()).thenReturn(new VersionedKey("v2", testKey));
+
+            String data = encryptionService.encrypt("x").getData();
+
+            assertThat(data).startsWith("v2:");
+            verify(keyProvider, never()).getCurrentKey();
+            verify(keyProvider, never()).getCurrentVersion();
+        }
+
+        @Test
+        @DisplayName("Should pass KeyUnavailableException through unwrapped")
+        void unavailableKeyIsNotWrapped() {
+            when(keyProvider.current()).thenThrow(new KeyUnavailableException("encryption", "poll failed"));
+            assertThatThrownBy(() -> encryptionService.encrypt("x"))
+                .isExactlyInstanceOf(KeyUnavailableException.class);
+
+            when(keyProvider.getKey("v1")).thenThrow(new KeyUnavailableException("encryption", "poll failed"));
+            assertThatThrownBy(() -> encryptionService.decrypt("v1:AAAA:AAAA"))
+                .isExactlyInstanceOf(KeyUnavailableException.class);
+        }
+
+        @Test
+        @DisplayName("Should answer 503 when the key is unavailable")
+        void unavailableKeyIsServiceUnavailable() {
+            KeyUnavailableException e = new KeyUnavailableException("encryption", "poll failed");
+
+            assertThat(e.getErrorCode()).isEqualTo(ErrorCode.EXT_SERVICE_UNAVAILABLE);
+            assertThat(e.getMessage()).contains("encryption", "poll failed");
+        }
+
+        @Test
+        @DisplayName("Should name the version only in the VersionedKey string")
+        void versionedKeyStringNamesTheVersionOnly() {
+            assertThat(new VersionedKey("v2", testKey)).hasToString("VersionedKey[version=v2]");
         }
     }
 
@@ -141,8 +186,7 @@ class EncryptionServiceTest {
         @Test
         @DisplayName("Should decrypt encrypted data successfully")
         void shouldDecryptEncryptedDataSuccessfully() {
-            when(keyProvider.getCurrentKey()).thenReturn(testKey);
-            when(keyProvider.getCurrentVersion()).thenReturn("v1");
+            when(keyProvider.current()).thenReturn(new VersionedKey("v1", testKey));
             when(keyProvider.getKey("v1")).thenReturn(testKey);
 
             EncryptionService.EncryptedData encrypted = encryptionService.encrypt("Hello World");
@@ -177,8 +221,7 @@ class EncryptionServiceTest {
         @Test
         @DisplayName("Should throw DecryptionException when key provider fails")
         void shouldThrowDecryptionExceptionWhenKeyProviderFails() {
-            when(keyProvider.getCurrentKey()).thenReturn(testKey);
-            when(keyProvider.getCurrentVersion()).thenReturn("v1");
+            when(keyProvider.current()).thenReturn(new VersionedKey("v1", testKey));
             when(keyProvider.getKey("v1")).thenThrow(new RuntimeException("Key not found"));
 
             EncryptionService.EncryptedData encrypted = encryptionService.encrypt("Hello");
@@ -197,13 +240,11 @@ class EncryptionServiceTest {
             SecretKey keyV2 = keyGen.generateKey();
 
             // Encrypt with v1
-            when(keyProvider.getCurrentKey()).thenReturn(keyV1);
-            when(keyProvider.getCurrentVersion()).thenReturn("v1");
+            when(keyProvider.current()).thenReturn(new VersionedKey("v1", keyV1));
             EncryptionService.EncryptedData encryptedV1 = encryptionService.encrypt("Data V1");
 
             // Encrypt with v2
-            when(keyProvider.getCurrentKey()).thenReturn(keyV2);
-            when(keyProvider.getCurrentVersion()).thenReturn("v2");
+            when(keyProvider.current()).thenReturn(new VersionedKey("v2", keyV2));
             EncryptionService.EncryptedData encryptedV2 = encryptionService.encrypt("Data V2");
 
             // Decrypt v1 data
@@ -223,8 +264,7 @@ class EncryptionServiceTest {
         @Test
         @DisplayName("Should encrypt and decrypt plain text correctly")
         void shouldEncryptAndDecryptCorrectly() {
-            when(keyProvider.getCurrentKey()).thenReturn(testKey);
-            when(keyProvider.getCurrentVersion()).thenReturn("v1");
+            when(keyProvider.current()).thenReturn(new VersionedKey("v1", testKey));
             when(keyProvider.getKey("v1")).thenReturn(testKey);
 
             String original = "Sensitive data to protect";
@@ -237,8 +277,7 @@ class EncryptionServiceTest {
         @Test
         @DisplayName("Should handle Unicode text in roundtrip")
         void shouldHandleUnicodeTextInRoundtrip() {
-            when(keyProvider.getCurrentKey()).thenReturn(testKey);
-            when(keyProvider.getCurrentVersion()).thenReturn("v1");
+            when(keyProvider.current()).thenReturn(new VersionedKey("v1", testKey));
             when(keyProvider.getKey("v1")).thenReturn(testKey);
 
             String original = "Multi-language text: English, Korean, Japanese, Chinese";
@@ -251,8 +290,7 @@ class EncryptionServiceTest {
         @Test
         @DisplayName("Should handle long text in roundtrip")
         void shouldHandleLongTextInRoundtrip() {
-            when(keyProvider.getCurrentKey()).thenReturn(testKey);
-            when(keyProvider.getCurrentVersion()).thenReturn("v1");
+            when(keyProvider.current()).thenReturn(new VersionedKey("v1", testKey));
             when(keyProvider.getKey("v1")).thenReturn(testKey);
 
             String original = "A".repeat(10000);
@@ -265,8 +303,7 @@ class EncryptionServiceTest {
         @Test
         @DisplayName("Should handle special characters in roundtrip")
         void shouldHandleSpecialCharactersInRoundtrip() {
-            when(keyProvider.getCurrentKey()).thenReturn(testKey);
-            when(keyProvider.getCurrentVersion()).thenReturn("v1");
+            when(keyProvider.current()).thenReturn(new VersionedKey("v1", testKey));
             when(keyProvider.getKey("v1")).thenReturn(testKey);
 
             String original = "Special chars: !@#$%^&*()_+-={}[]|\\:\";<>?,./~`";
@@ -290,14 +327,12 @@ class EncryptionServiceTest {
             SecretKey newKey = keyGen.generateKey();
 
             // Encrypt with old key
-            when(keyProvider.getCurrentKey()).thenReturn(oldKey);
-            when(keyProvider.getCurrentVersion()).thenReturn("v1");
+            when(keyProvider.current()).thenReturn(new VersionedKey("v1", oldKey));
             EncryptionService.EncryptedData originalEncrypted = encryptionService.encrypt("Secret");
 
             // Re-encrypt: decrypt uses old key, encrypt uses new key
             when(keyProvider.getKey("v1")).thenReturn(oldKey);
-            when(keyProvider.getCurrentKey()).thenReturn(newKey);
-            when(keyProvider.getCurrentVersion()).thenReturn("v2");
+            when(keyProvider.current()).thenReturn(new VersionedKey("v2", newKey));
 
             EncryptionService.EncryptedData reencrypted = encryptionService.reencrypt(originalEncrypted.getData());
 
@@ -367,8 +402,7 @@ class EncryptionServiceTest {
         @Test
         @DisplayName("Should correctly identify actually encrypted data")
         void shouldIdentifyActuallyEncryptedData() {
-            when(keyProvider.getCurrentKey()).thenReturn(testKey);
-            when(keyProvider.getCurrentVersion()).thenReturn("v1");
+            when(keyProvider.current()).thenReturn(new VersionedKey("v1", testKey));
 
             EncryptionService.EncryptedData encrypted = encryptionService.encrypt("Test");
 
@@ -407,8 +441,7 @@ class EncryptionServiceTest {
         @Test
         @DisplayName("Should return version from actually encrypted data")
         void shouldReturnVersionFromActuallyEncryptedData() {
-            when(keyProvider.getCurrentKey()).thenReturn(testKey);
-            when(keyProvider.getCurrentVersion()).thenReturn("v2");
+            when(keyProvider.current()).thenReturn(new VersionedKey("v2", testKey));
 
             EncryptionService.EncryptedData encrypted = encryptionService.encrypt("Test");
 
