@@ -44,8 +44,8 @@ The rotating provider reports what needs attention as a `KeyEvent`. Each one is 
 
 | `type()` | Sent when | Holds besides `purpose` | What to do |
 |---|---|---|---|
-| `STORE_UNAVAILABLE` | a purpose has had no key to give out for `unavailable-notice-after`, 60 seconds by default; once per outage | `reason` | bring the key store back; requests that need the key fail until then |
-| `KEY_MISSING` | rows name a version that is not in the key store, at the start and in every maintenance run; or the maintenance finds the current key missing, whether rows name it or not | `version`, or `invalid` for rows whose version is no version; `reason` is `current` when the maintenance misses the current key; `forced` is `true` only at a start with the version listed in `allow-missing` | restore the key; with the reason `current` rotate the purpose first and restart no instance: see [When no key is available](#when-no-key-is-available) |
+| `STORE_UNAVAILABLE` | a purpose has had no key to give out for `unavailable-notice-after`, 60 seconds by default; once per outage. The time does not run while only a key listed in `allow-missing` is missing | `reason` | bring the key store back; requests that need the key fail until then |
+| `KEY_MISSING` | rows name a version that is not in the key store, at the start and in every maintenance run; or the key to write with is missing, whether rows name it or not, in a maintenance run and at a start that is refused for it | `version`, or `invalid` for rows whose version is no version; `reason` is `current` when the maintenance misses the current key; `forced` is `true` only at a start with the version listed in `allow-missing` | restore the key; with the reason `current` rotate the purpose first and restart no instance: see [When no key is available](#when-no-key-is-available) |
 | `JOB_FAILED` | a conversion or a deletion ended with an error or left rows behind | `job`, which is `conversion` or `deletion`; `reason`, which is the codes of the failed rows, the class name of an exception, or `data-rule` for a key whose stored rule is not the configured one; `version` when it was about one key | read the log of the run, and correct the rows or the setting |
 | `KEY_REPLACED` | a start without a lost key made a new one | `version`, the new key; `forced` is `true` | record it for an audit |
 | `KEY_DELETED` | a key was deleted because no row uses it | `version` | record it for an audit |
@@ -67,7 +67,9 @@ public class KeyEventListener {
 }
 ```
 
-`KeyNotices` stands for a bean of the application that sends or stores the event in a thread of its own, for example with `@Async`. The listener runs in the thread that polls the key store, or in that of the start or the job. While it blocks the poll, the keys grow too old to be used. An exception a listener throws during the start ends the start; at any other time it is only logged.
+`KeyNotices` stands for a bean of the application that sends or stores the event in a thread of its own, for example with `@Async`. The listener runs in the thread that polls the key store, or in that of the start or the job. While it blocks the poll, the keys grow too old to be used. An exception a listener throws during the start ends the start; at any other time it is only logged. A start that is refused for a missing key shows the message of the refusal even when a listener fails.
+
+A start that is refused for a missing key first sends `KEY_MISSING`, once for every version it has found missing in any purpose. It sends no event when no key is known to be missing: when the version record alone is lost and the keys are all there, when the key store cannot be read, or when a setting is wrong. It sends none either when a bean that encrypts while it is created ends the start, since `@EventListener` methods receive no events by then. The message of the exception names the cause in all of these cases.
 
 A rotation sends no event: it returns or throws, and the job that calls it writes the log.
 
@@ -223,7 +225,7 @@ java -jar library.jar --simplix.encryption.rotating.allow-missing=encryption:v1
 
 - The data made with the lost key stays unreadable. The converters read it as empty, `EncryptionService.decrypt` throws a `KeyDeclaredMissingException`, and the maintenance reports the rows as failed or remaining.
 - When the lost key is the current one, the start makes a new key and sends `KEY_REPLACED`. It then waits for the switch, 60 seconds by default, since other instances may still write with the lost key they hold in memory. Stopping the application during this wait takes until the switch.
-- An instance that still runs without the lost key can report `STORE_UNAVAILABLE` shortly before the switch.
+- The started instance sends no `STORE_UNAVAILABLE` for the lost key while it waits. Another instance that runs without the setting and does not hold the lost key can still send it before the switch.
 - When the whole store is lost, list every version the rows name, separated by commas, such as `encryption:v1,encryption:v2`. The message contains the setting of one purpose, and the next start is refused for the next purpose. Collect the values of all purposes in one setting, such as `encryption:v1,encryption:v2,email-hash:v1`. A purpose of which no row names a key gets its first key like a new environment.
 - An entity without `@DynamicUpdate` stores the empty values over the ciphertext at its next save, and a key that turns up later cannot bring them back: see [Encrypting columns](./encrypting-columns.md). The entity `LicenseRegistration` of simplix-license writes all of its columns.
 - The login keys of simplix-auth are stored under the purpose `encryption`. After a start without its key they cannot be read, and no token can be issued. Call `JweKeyRotationService.rotateKey()` once: it makes a new login key, and all users sign in again.

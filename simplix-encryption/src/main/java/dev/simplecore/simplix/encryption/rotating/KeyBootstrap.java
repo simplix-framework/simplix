@@ -70,7 +70,8 @@ public final class KeyBootstrap {
 
     /**
      * @param usages Gives the data made with the keys, asked at every count
-     * @param events Told of missing and replaced keys. What it throws ends the start
+     * @param events Told of missing and replaced keys. What it throws ends the start; when the start is refused
+     *               anyway, it is a suppressed exception of the refusal
      * @throws IllegalArgumentException when a setting is missing or wrong
      */
     public static KeyBootstrap create(Rotating settings, KeyStore store, Supplier<List<KeyUsage>> usages,
@@ -85,13 +86,15 @@ public final class KeyBootstrap {
      * names are looked for, a lost current key that is declared missing is replaced, and the switch to
      * its replacement is waited for. Afterwards every purpose has a key to write with.
      *
+     * <p>A start that is refused for lack of a key reports every missing one it knows of first.
+     *
      * @param ring Ring of the server, by the same clock
      * @throws IllegalStateException when keys are lost, a purpose is left without a key to write with, or
      *                               the thread is interrupted while it waits
      */
     public void start(KeyRing ring) {
         warnOfPurposesWithoutUsage();
-        rules.keySet().forEach(this::ensureFirstKey);
+        makeFirstKeys();
         requireUsedVersions();
         allowMissing.keySet().stream()
                 .map(this::replaceMissingCurrent)
@@ -109,6 +112,15 @@ public final class KeyBootstrap {
                 + "store cannot be told from a new environment, and no key of the purpose is ever deleted", purpose));
     }
 
+    private void makeFirstKeys() {
+        try {
+            rules.keySet().forEach(this::ensureFirstKey);
+        } catch (LostStoreException refusal) {
+            // Ends the start before the check of the rows, which would have reported what every purpose lacks
+            throw reported(refusal, () -> reportMissing(missingVersions()));
+        }
+    }
+
     private void awaitSwitch(Instant switchAt) {
         log.info("ℹ The start waits until {} for the switch to the keys made in the place of lost ones", switchAt);
         try {
@@ -124,10 +136,12 @@ public final class KeyBootstrap {
 
     private void requireAvailable(KeyRing ring) {
         StringBuilder refused = new StringBuilder();
+        Map<String, String> missing = new TreeMap<>();
         for (String purpose : new TreeSet<>(rules.keySet())) {
             ring.problem(purpose).ifPresent(problem -> {
                 refused.append("\n  purpose '").append(purpose).append("': ").append(problem.reason());
                 if (problem.missingKey() != null) {
+                    missing.put(purpose, problem.missingKey());
                     refused.append(". Restore the key. To start without it, which leaves the data made with it "
                             + "unreadable, set ").append(KeySettings.ALLOW_MISSING).append('=').append(purpose)
                             .append(':').append(problem.missingKey());
@@ -135,7 +149,8 @@ public final class KeyBootstrap {
             });
         }
         if (!refused.isEmpty()) {
-            throw new IllegalStateException("No request can be accepted without a key to write with:" + refused);
+            throw reported(new IllegalStateException("No request can be accepted without a key to write with:"
+                    + refused), () -> missing.forEach(this::reportMissing));
         }
     }
 
@@ -203,11 +218,10 @@ public final class KeyBootstrap {
      * @throws IllegalStateException when one of them is not declared missing
      */
     public void requireUsedVersions() {
+        Map<String, Map<String, Long>> missing = missingVersions();
         StringBuilder refused = new StringBuilder();
-        missingVersions().forEach((purpose, versions) -> versions.forEach((version, rows) -> {
-            boolean forced = allowed(purpose, version);
-            events.accept(new KeyEvent(KeyEvent.Type.KEY_MISSING, purpose, version, null, null, forced));
-            if (!forced) {
+        missing.forEach((purpose, versions) -> versions.forEach((version, rows) -> {
+            if (!allowed(purpose, version)) {
                 refused.append("\n  purpose '").append(purpose).append("' version ").append(version)
                         .append(" (").append(rows).append(" rows, ")
                         .append(INVALID.equals(version)
@@ -217,12 +231,38 @@ public final class KeyBootstrap {
             }
         }));
         if (!refused.isEmpty()) {
-            throw new IllegalStateException("Rows name key versions that the key store does not hold. Restore a key "
-                    + "that was deleted within the recovery time (KeyRestore.restore). Otherwise bring the bucket or "
-                    + "directory of the key store back that holds it. When neither is possible, start without the "
-                    + "key: the data made with it stays unreadable. For that, set what is named with it, several "
-                    + "separated by commas:" + refused);
+            throw reported(new IllegalStateException("Rows name key versions that the key store does not hold. "
+                    + "Restore a key that was deleted within the recovery time (KeyRestore.restore). Otherwise bring "
+                    + "the bucket or directory of the key store back that holds it. When neither is possible, start "
+                    + "without the key: the data made with it stays unreadable. For that, set what is named with it, "
+                    + "several separated by commas:" + refused), () -> reportMissing(missing));
         }
+        reportMissing(missing);
+    }
+
+    private void reportMissing(Map<String, Map<String, Long>> missing) {
+        missing.forEach((purpose, versions) ->
+                versions.keySet().forEach(version -> reportMissing(purpose, version)));
+    }
+
+    private void reportMissing(String purpose, String version) {
+        events.accept(new KeyEvent(KeyEvent.Type.KEY_MISSING, purpose, version, null, null,
+                allowed(purpose, version)));
+    }
+
+    /**
+     * Runs a report before the start is refused. When it fails, the refusal is thrown all the same: its message
+     * says what to do.
+     *
+     * @return the refusal
+     */
+    private static IllegalStateException reported(IllegalStateException refusal, Runnable report) {
+        try {
+            report.run();
+        } catch (RuntimeException e) {
+            refusal.addSuppressed(e);
+        }
+        return refusal;
     }
 
     /**
@@ -334,12 +374,12 @@ public final class KeyBootstrap {
                 + (versions.isEmpty() ? "no key" : "the keys " + String.join(", ", versions)) + " of it, and "
                 + named + ". ";
         if (versions.isEmpty()) {
-            throw new IllegalStateException(found + "The key store is lost or has been replaced, and a new key "
+            throw new LostStoreException(found + "The key store is lost or has been replaced, and a new key "
                     + "could not read these rows. Restore the keys when they were deleted within the recovery time "
                     + "(KeyRestore.restore for each, then KeyRestore.restoreRecord). Otherwise bring the bucket or "
                     + "directory of the key store back. " + startWithout(purpose, rows));
         }
-        throw new IllegalStateException(found + "Restore the version record (KeyRestore.restoreRecord), or bring the "
+        throw new LostStoreException(found + "Restore the version record (KeyRestore.restoreRecord), or bring the "
                 + "bucket or directory of the key store back that holds it.");
     }
 
@@ -406,5 +446,13 @@ public final class KeyBootstrap {
     private static IllegalStateException readsBackDifferently(String purpose, String version) {
         return new IllegalStateException("The new key " + version + " of purpose '" + purpose + "' does not "
                 + "read back as it was written, so no version record names it. Check the key store.");
+    }
+
+    /** The store has lost the version record of a purpose, and maybe its keys, so that no key may be made. */
+    private static final class LostStoreException extends IllegalStateException {
+
+        private LostStoreException(String message) {
+            super(message);
+        }
     }
 }
