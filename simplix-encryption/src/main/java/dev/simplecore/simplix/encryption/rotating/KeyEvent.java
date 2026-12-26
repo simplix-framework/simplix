@@ -18,8 +18,8 @@ public record KeyEvent(Type type, String purpose, String version, String job, St
     public enum Type {
 
         /**
-         * A purpose has been in error for the time after which this is reported. The time does not run while all
-         * it lacks is a key to write with that the operator has declared missing.
+         * A purpose has been in error for the time after which this is reported. The lack of a key to write with
+         * that the operator has declared missing is no such error: the time starts anew with the next other one.
          */
         STORE_UNAVAILABLE,
 

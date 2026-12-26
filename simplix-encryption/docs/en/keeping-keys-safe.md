@@ -44,7 +44,7 @@ The rotating provider reports what needs attention as a `KeyEvent`. Each one is 
 
 | `type()` | Sent when | Holds besides `purpose` | What to do |
 |---|---|---|---|
-| `STORE_UNAVAILABLE` | a purpose has had no key to give out for `unavailable-notice-after`, 60 seconds by default; once per outage. The time does not run while only a key listed in `allow-missing` is missing | `reason` | bring the key store back; requests that need the key fail until then |
+| `STORE_UNAVAILABLE` | a purpose has had no key to give out for `unavailable-notice-after`, 60 seconds by default; once per outage. While a purpose lacks only a key listed in `allow-missing`, that is no outage: the time starts anew with the next other error | `reason` | bring the key store back; requests that need the key fail until then |
 | `KEY_MISSING` | rows name a version that is not in the key store, at the start and in every maintenance run; or the key to write with is missing, whether rows name it or not, in a maintenance run and at a start that is refused for it | `version`, or `invalid` for rows whose version is no version; `reason` is `current` when the maintenance misses the current key; `forced` is `true` only at a start with the version listed in `allow-missing` | restore the key; with the reason `current` rotate the purpose first and restart no instance: see [When no key is available](#when-no-key-is-available) |
 | `JOB_FAILED` | a conversion or a deletion ended with an error or left rows behind | `job`, which is `conversion` or `deletion`; `reason`, which is the codes of the failed rows, the class name of an exception, or `data-rule` for a key whose stored rule is not the configured one; `version` when it was about one key | read the log of the run, and correct the rows or the setting |
 | `KEY_REPLACED` | a start without a lost key made a new one | `version`, the new key; `forced` is `true` | record it for an audit |
@@ -67,7 +67,7 @@ public class KeyEventListener {
 }
 ```
 
-`KeyNotices` stands for a bean of the application that sends or stores the event in a thread of its own, for example with `@Async`. The listener runs in the thread that polls the key store, or in that of the start or the job. While it blocks the poll, the keys grow too old to be used. An exception a listener throws during the start ends the start; at any other time it is only logged. A start that is refused for a missing key shows the message of the refusal even when a listener fails.
+`KeyNotices` stands for a bean of the application that sends or stores the event in a thread of its own, for example with `@Async`. The listener runs in the thread that polls the key store, or in that of the start or the job. While it blocks the poll, the keys grow too old to be used. An exception a listener throws during the start ends the start; at any other time it is only logged. When a start is refused for a missing key, the exception is only logged as well: the start ends with the message of the refusal, and the remaining events are still sent.
 
 A start that is refused for a missing key first sends `KEY_MISSING`, once for every version it has found missing in any purpose. It sends no event when no key is known to be missing: when the version record alone is lost and the keys are all there, when the key store cannot be read, or when a setting is wrong. It sends none either when a bean that encrypts while it is created ends the start, since `@EventListener` methods receive no events by then. The message of the exception names the cause in all of these cases.
 

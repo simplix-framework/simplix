@@ -218,6 +218,11 @@ public final class KeyRing implements AutoCloseable {
         return record(purpose).map(record -> record.writeVersion(clock.instant()));
     }
 
+    /** @return whether the key of a version is held, also while the purpose is in error */
+    boolean holds(String purpose, String version) {
+        return purpose(purpose).state.keys().containsKey(version);
+    }
+
     /** @return why the purpose gives out no key; empty when it does */
     Optional<Problem> problem(String purpose) {
         return Optional.ofNullable(problem(purpose(purpose).state, clock.instant()));
@@ -233,6 +238,10 @@ public final class KeyRing implements AutoCloseable {
 
         private Problem(String reason) {
             this(reason, null);
+        }
+
+        static Problem missing(String version) {
+            return new Problem("the key " + version + " is not in the key store", version);
         }
     }
 
@@ -459,8 +468,7 @@ public final class KeyRing implements AutoCloseable {
             return new Problem("the last good poll of the key store is too long ago");
         }
         String version = state.record().writeVersion(now);
-        return state.keys().containsKey(version) ? null
-                : new Problem("the key " + version + " is not in the key store", version);
+        return state.keys().containsKey(version) ? null : Problem.missing(version);
     }
 
     private static Thread daemon(Runnable task, String name) {
