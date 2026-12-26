@@ -14,7 +14,10 @@ import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Base64;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -291,7 +294,7 @@ public class JweKeyRotationService {
         } catch (NoSuchAlgorithmException e) {
             throw new JweKeyException("RSA algorithm not available", e);
         } catch (Exception e) {
-            log.error("JWE key rotation failed", e);
+            log.error("JWE key rotation failed: {}", traceWithoutMessages(e));
             throw new JweKeyException("Failed to rotate JWE key", e);
         }
     }
@@ -374,6 +377,23 @@ public class JweKeyRotationService {
     }
 
     /**
+     * The class names of an exception and its causes with their stack frames. The message of a database can
+     * quote the refused row, which holds the encrypted keys.
+     */
+    private static String traceWithoutMessages(Throwable error) {
+        StringBuilder trace = new StringBuilder();
+        // A chain of causes may lead back to one of its own
+        Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (Throwable cause = error; cause != null && seen.add(cause); cause = cause.getCause()) {
+            trace.append(cause == error ? "" : "\nCaused by: ").append(cause.getClass().getName());
+            for (StackTraceElement frame : cause.getStackTrace()) {
+                trace.append("\n\tat ").append(frame);
+            }
+        }
+        return trace.toString();
+    }
+
+    /**
      * Cleans up expired keys from storage.
      * Keys are considered expired when their expiresAt is before the current time.
      * The active key is never deleted: an expiry stored with it is taken off first.
@@ -396,7 +416,7 @@ public class JweKeyRotationService {
             }
             return deleted;
         } catch (Exception e) {
-            log.warn("Failed to cleanup expired JWE keys: {}", e.getMessage());
+            log.warn("Failed to cleanup expired JWE keys: {}", traceWithoutMessages(e));
             return 0;
         }
     }
@@ -438,7 +458,8 @@ public class JweKeyRotationService {
                     return false;
                 }
                 // Log error but don't throw - allow application to start
-                log.error("Failed to initialize JWE key, but continuing application startup: {}", e.getMessage());
+                log.error("Failed to initialize JWE key, but continuing application startup: {}",
+                    traceWithoutMessages(e));
                 return false;
             }
         }

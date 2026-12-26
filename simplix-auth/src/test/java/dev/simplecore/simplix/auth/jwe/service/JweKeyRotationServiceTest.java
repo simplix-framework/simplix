@@ -18,6 +18,8 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 
 import java.security.KeyPair;
 import java.sql.SQLException;
@@ -36,7 +38,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
 
 @DisplayName("JweKeyRotationService")
-@ExtendWith(MockitoExtension.class)
+@ExtendWith({MockitoExtension.class, OutputCaptureExtension.class})
 class JweKeyRotationServiceTest {
 
     @Mock
@@ -773,6 +775,61 @@ class JweKeyRotationServiceTest {
             boolean result = service.initializeIfEmpty();
 
             assertThat(result).isFalse();
+        }
+    }
+
+    @Nested
+    @DisplayName("log of a failure")
+    class LogOfAFailure {
+
+        /** As PostgreSQL quotes the row it refuses, which holds the encrypted login keys. */
+        private static final String ROW = "Failing row contains (jwe-v1, ENCRYPTED-LOGIN-KEY, t)";
+
+        private final RuntimeException refusal =
+                new IllegalStateException("could not execute statement: " + ROW, new SQLException(ROW, "23502"));
+
+        @Test
+        @DisplayName("should name a failed rotation without the messages of the store")
+        void aFailedRotationIsLoggedWithoutMessages(CapturedOutput output) {
+            stubEncryption();
+            doThrow(refusal).when(keyStore).save(any());
+
+            // The caller gets the exception of the store as it is
+            assertThatThrownBy(() -> service.rotateKey()).isInstanceOf(JweKeyException.class).hasCause(refusal);
+
+            assertLoggedWithoutMessages(output, "ERROR", "JWE key rotation failed", IllegalStateException.class);
+        }
+
+        @Test
+        @DisplayName("should name a failed cleanup without the messages of the store")
+        void aFailedCleanupIsLoggedWithoutMessages(CapturedOutput output) {
+            when(keyStore.deleteExpired()).thenThrow(refusal);
+
+            assertThat(service.cleanupExpiredKeys()).isZero();
+
+            assertLoggedWithoutMessages(output, "WARN", "Failed to cleanup expired JWE keys",
+                    IllegalStateException.class);
+        }
+
+        @Test
+        @DisplayName("should name a failed initialization without the messages of the store")
+        void aFailedInitializationIsLoggedWithoutMessages(CapturedOutput output) {
+            stubEncryption();
+            doThrow(refusal).when(keyStore).save(any());
+
+            assertThat(service.initializeIfEmpty()).isFalse();
+
+            assertLoggedWithoutMessages(output, "ERROR", "Failed to initialize JWE key", JweKeyException.class);
+        }
+
+        /** The line of the failure begins a trace of the exception and its causes that has no message. */
+        private void assertLoggedWithoutMessages(CapturedOutput output, String level, String line, Class<?> thrown) {
+            assertThat(output.getAll()).doesNotContain("ENCRYPTED-LOGIN-KEY").doesNotContain("could not execute");
+            assertThat(output.getAll().lines().filter(logged -> logged.contains(line))).singleElement()
+                    .satisfies(logged -> assertThat(logged).contains(level).endsWith(": " + thrown.getName()));
+            assertThat(output.getAll().substring(output.getAll().indexOf(line))).containsSubsequence(
+                    IllegalStateException.class.getName() + "\n\tat ", JweKeyRotationServiceTest.class.getName(),
+                    "\nCaused by: " + SQLException.class.getName() + "\n\tat ");
         }
     }
 
