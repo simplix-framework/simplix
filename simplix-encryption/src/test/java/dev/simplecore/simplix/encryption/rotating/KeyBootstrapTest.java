@@ -1,14 +1,16 @@
 package dev.simplecore.simplix.encryption.rotating;
 
 import org.assertj.core.api.AbstractThrowableAssert;
+import org.assertj.core.util.Throwables;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 
 import java.security.SecureRandom;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -39,6 +41,7 @@ class KeyBootstrapTest {
     private static final Instant START = Instant.parse("2026-01-01T00:00:00Z");
     private static final Instant SWITCH = START.plusSeconds(60);
     private static final Map<String, DataRule> RULES = Map.of(PURPOSE, DataRule.CONVERT, HASH, DataRule.KEEP);
+    private static final String ROW = "Failing row contains (17, somebody@example.com, null)";
     private static final String SETTING = "simplix.encryption.rotating.allow-missing=";
 
     private final SettableClock clock = new SettableClock(START);
@@ -744,20 +747,131 @@ class KeyBootstrapTest {
     }
 
     @Test
-    void aFailingListenerDoesNotHideWhyTheStartIsRefused() {
-        IllegalArgumentException failure = new IllegalArgumentException("listener");
-        Consumer<KeyEvent> failing = event -> {
-            throw failure;
-        };
+    void aFailingListenerIsToldOfEveryMissingKeyOfARefusedStart() {
+        // The current keys are lost and no row names them
+        store.writeRecord(PURPOSE, new VersionRecord(null, "v2", null));
+        store.writeRecord(HASH, new VersionRecord(null, "v3", null));
+        assertRefused(Map.of(), this::failWithARow, SETTING + "encryption:v2", SETTING + "member-hash:v3");
+        assertThat(events).containsExactly(missing(PURPOSE, "v2", false), missing(HASH, "v3", false));
+        // Rows name lost keys
+        events.clear();
+        usage("member", PURPOSE, Map.of("v1", 1L, "v2", 1L));
+        assertRefused(Map.of(), this::failWithARow, SETTING + "encryption:v1", SETTING + "encryption:v2");
+        assertThat(events).containsExactly(missing(PURPOSE, "v1", false), missing(PURPOSE, "v2", false));
+        // The store is lost whole
+        events.clear();
+        store.removeRecord(PURPOSE);
+        assertRefused(Map.of(), this::failWithARow, SETTING + "encryption:v1,encryption:v2");
+        assertThat(events).containsExactly(missing(PURPOSE, "v1", false), missing(PURPOSE, "v2", false));
+    }
+
+    @Test
+    void theMessageOfAFailingListenerStaysOutOfARefusedStart(CapturedOutput output) {
         // The current key is lost and no row names it
         store.writeRecord(PURPOSE, new VersionRecord(null, "v2", null));
-        assertRefused(Map.of(), failing, SETTING + "encryption:v2").hasSuppressedException(failure);
+        assertHoldsNoRow(assertRefused(Map.of(), this::failWithARow, SETTING + "encryption:v2"));
         // Rows name it
         usage("member", PURPOSE, Map.of("v2", 1L));
-        assertRefused(Map.of(), failing, SETTING + "encryption:v2").hasSuppressedException(failure);
+        assertHoldsNoRow(assertRefused(Map.of(), this::failWithARow, SETTING + "encryption:v2"));
         // The store is lost whole
         store.removeRecord(PURPOSE);
-        assertRefused(Map.of(), failing, SETTING + "encryption:v2").hasSuppressedException(failure);
+        assertHoldsNoRow(assertRefused(Map.of(), this::failWithARow, SETTING + "encryption:v2"));
+
+        assertThat(output.getAll()).doesNotContain(ROW);
+        assertThat(output.getAll().lines().filter(line -> line.contains("The listener failed"))).hasSize(3)
+                .allSatisfy(line -> assertThat(line).contains("ERROR", "KEY_MISSING", "v2",
+                        IllegalArgumentException.class.getName()));
+        assertThat(output.getAll()).contains("Caused by: " + SQLException.class.getName(), "failWithARow");
+    }
+
+    @Test
+    void aFailingCountHidesNoLossThatIsKnown(CapturedOutput output) {
+        usage("member", PURPOSE, Map.of("v1", 2L, "v2", 1L));
+        keys(HASH, "v1");
+        store.writeRecord(HASH, VersionRecord.first());
+        usages.add(new Usage("card", HASH) {
+            @Override
+            public Map<String, Long> countByVersion() {
+                throw new IllegalArgumentException(ROW);
+            }
+        });
+
+        assertHoldsNoRow(assertRefused(Map.of(), "the key store holds no key of it",
+                SETTING + "encryption:v1,encryption:v2"));
+        assertThat(events).containsExactly(missing(PURPOSE, "v1", false), missing(PURPOSE, "v2", false));
+
+        // Only the record and one of the keys are lost
+        events.clear();
+        keys(PURPOSE, "v1");
+        assertHoldsNoRow(assertRefused(Map.of(), "Restore the version record"));
+        assertThat(events).containsExactly(missing(PURPOSE, "v2", false));
+
+        assertThat(output.getAll()).doesNotContain(ROW);
+        assertThat(output.getAll().lines().filter(line -> line.contains("ERROR"))).hasSize(2)
+                .allSatisfy(line -> assertThat(line).contains(IllegalArgumentException.class.getName()));
+    }
+
+    @Test
+    void aLostCurrentKeyBehindADeclaredPreviousOneIsTheOneThatIsReported() {
+        VersionRecord record = new VersionRecord("v1", "v2", SWITCH);
+        store.writeRecord(PURPOSE, record);
+        usage("member", PURPOSE, Map.of("v1", 1L));
+
+        // The key to write with until the switch is v1, which the operator has declared
+        assertRefused(Map.of(PURPOSE, Set.of("v1")), "the key v2 is not in the key store",
+                SETTING + "encryption:v1,encryption:v2")
+                .hasMessageNotContaining("the key v1 is not in the key store");
+
+        assertThat(events).containsExactly(missing(PURPOSE, "v1", true), missing(PURPOSE, "v2", false));
+        assertThat(record(PURPOSE)).isEqualTo(record);
+        assertThat(store.listVersions(PURPOSE)).isEmpty();
+
+        // The setting the message names starts
+        Map<String, Set<String>> allowed = Map.of(PURPOSE, Set.of("v1", "v2"));
+        try (KeyRing ring = ring(allowed)) {
+            bootstrap(store, allowed, event -> {
+                if (event.type() == KeyEvent.Type.KEY_REPLACED) {
+                    clock.set(SWITCH);
+                }
+            }).start(ring);
+
+            assertThat(ring.current(PURPOSE).version()).isEqualTo("v3");
+        }
+    }
+
+    /**
+     * Another server ends its forced start while this one counts the rows for its own replacement. By the clock
+     * of this one, which is behind, the switch is still to come.
+     */
+    @Test
+    void aCurrentKeyThatIsThereIsNotReportedForADeclaredPreviousOne() {
+        AtomicInteger counts = new AtomicInteger();
+        usages.add(new Usage("member", PURPOSE) {
+            @Override
+            public Map<String, Long> countByVersion() {
+                // After the count before the first key and the one of the check
+                if (counts.incrementAndGet() < 3) {
+                    return Map.of("v1", 1L);
+                }
+                keys(PURPOSE, "v2");
+                store.writeRecord(PURPOSE, new VersionRecord("v1", "v2", SWITCH));
+                return Map.of("v1", 1L, "v2", 1L);
+            }
+        });
+        Map<String, Set<String>> allowed = Map.of(PURPOSE, Set.of("v1"));
+
+        assertRefused(allowed, "the key v1 is not in the key store", "v2", SWITCH.toString(), "Start again")
+                .hasMessageNotContaining("the key v2 is not in the key store")
+                .hasMessageNotContaining(SETTING);
+        assertThat(events).containsExactly(missing(PURPOSE, "v1", true));
+
+        clock.set(SWITCH);
+        usages.clear();
+        try (KeyRing ring = ring(allowed)) {
+            bootstrap(store, allowed).start(ring);
+
+            assertThat(ring.current(PURPOSE).version()).isEqualTo("v2");
+        }
     }
 
     @Test
@@ -770,6 +884,27 @@ class KeyBootstrapTest {
         }, "listener");
 
         assertThat(store.listVersions(PURPOSE)).isEmpty();
+    }
+
+    /** The audit log of the application depends on the event, so its failure must not go unnoticed. */
+    @Test
+    void aListenerThatFailsForTheNewKeyEndsAForcedStart() {
+        store.writeRecord(PURPOSE, new VersionRecord(null, "v2", null));
+        usage("member", PURPOSE, Map.of("v2", 1L));
+        IllegalStateException failure = new IllegalStateException("listener");
+
+        assertRefused(Map.of(PURPOSE, Set.of("v2")), event -> {
+            events.add(event);
+            if (event.type() == KeyEvent.Type.KEY_REPLACED) {
+                // Nothing left to wait for, so a start that went on would come to its end
+                clock.set(SWITCH);
+                throw failure;
+            }
+        }, "listener").isSameAs(failure);
+
+        assertThat(events).containsExactly(missing(PURPOSE, "v2", true), replaced("v3"));
+        // The key was published before
+        assertThat(record(PURPOSE)).isEqualTo(new VersionRecord("v2", "v3", SWITCH));
     }
 
     @Test
@@ -802,15 +937,18 @@ class KeyBootstrapTest {
     }
 
     /**
-     * The second server is held after a count of its rows, and the first one starts and writes a row
-     * before the second goes on to look at the store.
+     * The second server is held at a count of its rows. The first one starts and writes a row, which the count
+     * sees, before the second goes on to look at the store.
      *
-     * @param count Number of the count: the one before the first key is made, or the one of the check
-     * @param seen  Whether the count still sees the row of the first server
+     * <p>At the first count the second server has not looked for a key yet, so the row could pass for one of a
+     * lost store. At the second count it has the first key already and cannot take the row for lost, as long as
+     * first keys are made before the rows are checked: that case guards against a change of this order.
+     *
+     * @param count Number of the count at which the server is held
      */
     @ParameterizedTest
-    @CsvSource({"1, false", "1, true", "2, false", "2, true"})
-    void aSecondServerOfANewEnvironmentTakesTheRowsOfTheFirstForNoLoss(int count, boolean seen) {
+    @ValueSource(ints = {1, 2})
+    void aSecondServerOfANewEnvironmentTakesTheRowsOfTheFirstForNoLoss(int count) {
         Map<String, Long> table = new HashMap<>();
         AtomicInteger counts = new AtomicInteger();
         KeyBootstrap first = new KeyBootstrap(store, RULES, List::of, Map.of(), KeyTimings.defaults(), clock,
@@ -818,15 +956,13 @@ class KeyBootstrapTest {
         usages.add(new Usage("member", PURPOSE) {
             @Override
             public Map<String, Long> countByVersion() {
-                Map<String, Long> before = Map.copyOf(table);
-                if (counts.incrementAndGet() != count) {
-                    return before;
+                if (counts.incrementAndGet() == count) {
+                    try (KeyRing ring = ring(Map.of())) {
+                        first.start(ring);
+                        table.put(ring.current(PURPOSE).version(), 1L);
+                    }
                 }
-                try (KeyRing ring = ring(Map.of())) {
-                    first.start(ring);
-                    table.put(ring.current(PURPOSE).version(), 1L);
-                }
-                return seen ? Map.copyOf(table) : before;
+                return Map.copyOf(table);
             }
         });
 
@@ -835,7 +971,6 @@ class KeyBootstrapTest {
 
             assertThat(ring.current(PURPOSE).version()).isEqualTo("v1");
         }
-        assertThat(counts).hasValue(2);
         assertThat(table).isEqualTo(Map.of("v1", 1L));
         assertThat(store.listVersions(PURPOSE)).containsExactly("v1");
         assertThat(record(PURPOSE)).isEqualTo(VersionRecord.first());
@@ -905,8 +1040,8 @@ class KeyBootstrapTest {
                 new SecureRandom(), listener);
     }
 
-    private void assertRefused(Map<String, Set<String>> allowMissing, String... parts) {
-        assertRefused(allowMissing, events::add, parts);
+    private AbstractThrowableAssert<?, ?> assertRefused(Map<String, Set<String>> allowMissing, String... parts) {
+        return assertRefused(allowMissing, events::add, parts);
     }
 
     /** Starts a server whose start has to be refused with a message that contains the parts. */
@@ -917,6 +1052,17 @@ class KeyBootstrapTest {
                     .isInstanceOf(IllegalStateException.class)
                     .satisfies(refused -> assertThat(refused.getMessage()).contains(parts));
         }
+    }
+
+    /** A listener that writes to a database which quotes the refused row. */
+    private void failWithARow(KeyEvent event) {
+        events.add(event);
+        throw new IllegalArgumentException("could not execute statement [" + ROW + "]", new SQLException(ROW));
+    }
+
+    /** As a log prints the exception, with its causes and the suppressed ones. */
+    private static void assertHoldsNoRow(AbstractThrowableAssert<?, ?> refused) {
+        refused.satisfies(refusal -> assertThat(Throwables.getStackTrace(refusal)).doesNotContain(ROW));
     }
 
     private void usage(String name, String purpose, Map<String, Long> rows) {
