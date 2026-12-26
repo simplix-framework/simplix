@@ -160,6 +160,9 @@ public final class KeyBootstrap {
      * made either when the store holds no key and every version the rows name is declared missing:
      * {@link #replaceMissingCurrent} answers that.
      *
+     * <p>A refusal is reported by {@link #start} alone. A bean that needs a key while it is created gets here
+     * before that, when no {@code @EventListener} method of the application receives events yet.
+     *
      * @throws IllegalStateException    when the store has lost keys or the record, so that no key may be
      *                                  made, or the new key reads back differently
      * @throws IllegalArgumentException when the purpose has no data rule
