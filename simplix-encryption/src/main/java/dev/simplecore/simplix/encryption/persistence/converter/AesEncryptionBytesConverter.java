@@ -3,6 +3,7 @@ package dev.simplecore.simplix.encryption.persistence.converter;
 import dev.simplecore.simplix.encryption.service.EncryptionService;
 import jakarta.persistence.AttributeConverter;
 import jakarta.persistence.Converter;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 
 import java.nio.charset.StandardCharsets;
@@ -17,7 +18,8 @@ import java.util.Arrays;
  *
  * <p>The column holds the same AES ciphertext text that {@link AesEncryptionConverter} writes for the same UTF-8
  * plaintext, so a {@code String} attribute can switch to this converter without a schema or data change. As
- * there, a value whose key is declared missing reads as empty, here an empty array.
+ * there, a value whose key is declared missing reads as empty, here an empty array, and the encryption service
+ * is asked for with the first value.
  *
  * <p>The decrypted text exists briefly as a {@code String} inside {@link #convertToEntityAttribute(String)};
  * JPA offers no way to avoid that. What this removes is the copy that would otherwise live on the entity for as
@@ -37,14 +39,19 @@ public class AesEncryptionBytesConverter implements AttributeConverter<byte[], S
     private final AesEncryptionConverter text = new AesEncryptionConverter();
 
     /**
-     * Injects the encryption service of the context this converter belongs to; the text converter it delegates to
-     * writes and reads with it.
+     * Gives a converter that Spring does not create its service; the text converter it delegates to writes and
+     * reads with it. It takes precedence over the service of the application context.
      *
-     * @param service the encryption service of this converter's application context
+     * @param service the encryption service to write and read with
      */
-    @Autowired
     public void setEncryptionService(EncryptionService service) {
         text.setEncryptionService(service);
+    }
+
+    /** @param service Finds the encryption service of the application context this converter belongs to */
+    @Autowired
+    void setContextService(ObjectProvider<EncryptionService> service) {
+        text.setContextService(service);
     }
 
     @Override

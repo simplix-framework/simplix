@@ -23,7 +23,7 @@
 | `... is 24ms and cannot be below the switch-delay of 60s. A number without a unit is read as milliseconds`, `... is 30ms and cannot be below 100ms. A number without a unit is read as milliseconds` 또는 `The times of simplix.encryption.rotating.* do not fit together` | 단위가 없는 시간이거나, 시간 사이의 규칙에 맞지 않습니다 | 단위를 지정하고 [설정 레퍼런스](./configuration-reference.md)의 규칙에 맞추세요 |
 | `simplix.encryption.rotating.purposes has the purpose 'email.hash'` | 용도 `email-hash`를 환경 변수로 지정했습니다. 환경 변수에는 붙임표를 표현할 방법이 없습니다 | 설정 파일에 선언하세요 |
 | `The key store bucket '...' does not have versioning enabled`, `... has no default encryption` 또는 `... does not exist` | 버킷이 준비되지 않았습니다 | [키 프로바이더 선택](./choosing-a-key-provider.md)의 방법으로 버킷을 준비하세요 |
-| `Cannot ... in the key store bucket '...'` | 버킷에 연결할 수 없거나, 역할에 권한이 없습니다 | 엔드포인트, 자격 증명, 권한을 확인하세요 |
+| `Cannot ... in the key store bucket '...'` | 버킷에 연결할 수 없거나, 역할에 권한이 없습니다. 확인이 한 번만 실패해도 시작되지 않습니다 | 엔드포인트, 자격 증명, 권한을 확인하세요. 일시적인 장애였으면 복구된 뒤에 애플리케이션을 다시 시작하세요 |
 | `Cannot use the key store directory ...` 또는 `Cannot write to the key store directory ...` | 애플리케이션 사용자에게 디렉터리의 쓰기 권한이 없습니다 | 디렉터리의 소유자나 `rotating.file.directory`를 바로잡으세요 |
 | `Rows name key versions that the key store does not hold` | 키가 삭제되었거나 유실되었습니다. 또는 이전과 다른 키 저장소를 사용합니다 | 버킷이나 디렉터리가 맞는지 확인하세요. 맞으면 다음 순서로 조치합니다. 복원할 수 있는 기간 안에 삭제한 키는 복원하고, 복원할 수 없으면 그 키가 있는 버킷이나 디렉터리를 복구하고, 둘 다 불가능하면 키 없이 시작하세요. 각 방법은 [키 안전하게 운영하기](./keeping-keys-safe.md)에서 설명합니다 |
 | `provider`를 `rotating`으로 변경한 뒤 같은 메시지가 표시됨 | 프로바이더를 변경해도 기존 키를 가져오지 않습니다. 저장된 값에 이전 프로바이더의 버전이 기록되어 있습니다 | 이전 프로바이더로 되돌리세요. 저장된 값을 옮기는 절차를 마련한 뒤에 다시 변경해야 합니다 |

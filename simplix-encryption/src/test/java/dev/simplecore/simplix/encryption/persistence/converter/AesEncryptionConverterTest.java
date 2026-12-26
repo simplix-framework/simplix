@@ -17,6 +17,8 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.BeanCreationException;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -315,6 +317,69 @@ class AesEncryptionConverterTest {
 
             assertThat(converter.convertToEntityAttribute("v1:iv:cipher")).isEqualTo("from its own context");
             verifyNoInteractions(other);
+        }
+    }
+
+    @Nested
+    @DisplayName("Service of the application context")
+    class ContextServiceTests {
+
+        @Mock
+        private ObjectProvider<EncryptionService> contextService;
+
+        private final AesEncryptionConverter wired = new AesEncryptionConverter();
+
+        @BeforeEach
+        void wire() {
+            wired.setContextService(contextService);
+        }
+
+        @Test
+        @DisplayName("Should ask for the service with the first value, and once")
+        void asksWithTheFirstValue() {
+            verifyNoInteractions(contextService);
+            when(contextService.getIfAvailable()).thenReturn(realEncryptionService());
+
+            String column = wired.convertToDatabaseColumn("secret");
+
+            assertThat(wired.convertToEntityAttribute(column)).isEqualTo("secret");
+            verify(contextService).getIfAvailable();
+        }
+
+        @Test
+        @DisplayName("Should use the service set by hand instead, whichever came first")
+        void aServiceSetByHandWins() {
+            AesEncryptionConverter setBefore = new AesEncryptionConverter();
+            setBefore.setEncryptionService(encryptionService);
+            setBefore.setContextService(contextService);
+            wired.setEncryptionService(encryptionService);
+            when(encryptionService.encrypt("secret"))
+                .thenReturn(new EncryptionService.EncryptedData("v1:iv:cipher", "v1"));
+
+            assertThat(setBefore.convertToDatabaseColumn("secret")).isEqualTo("v1:iv:cipher");
+            assertThat(wired.convertToDatabaseColumn("secret")).isEqualTo("v1:iv:cipher");
+            verifyNoInteractions(contextService);
+        }
+
+        @Test
+        @DisplayName("Should pass on why the service cannot be created, and ask again for the next value")
+        void aServiceThatCannotBeCreatedIsAskedForAgain() {
+            BeanCreationException failure = new BeanCreationException("Cannot read the key store");
+            when(contextService.getIfAvailable()).thenThrow(failure).thenThrow(failure)
+                .thenReturn(realEncryptionService());
+
+            assertThatThrownBy(() -> wired.convertToDatabaseColumn("secret")).isSameAs(failure);
+            assertThatThrownBy(() -> wired.convertToEntityAttribute("v1:iv:cipher")).isSameAs(failure);
+            assertThat(wired.convertToDatabaseColumn("secret")).isNotEqualTo("secret");
+        }
+
+        @Test
+        @DisplayName("Should throw when the context has no service")
+        void aContextWithoutAService() {
+            assertThatThrownBy(() -> wired.convertToDatabaseColumn("secret"))
+                .isInstanceOf(IllegalStateException.class).hasMessage("Encryption service not initialized");
+            assertThatThrownBy(() -> wired.convertToEntityAttribute("v1:iv:cipher"))
+                .isInstanceOf(IllegalStateException.class).hasMessage("Encryption service not initialized");
         }
     }
 }

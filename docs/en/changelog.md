@@ -70,6 +70,11 @@ The notable changes of SimpliX. An entry that links a GitHub commit shows the ch
   - `AesEncryptionConverter` and `AesEncryptionBytesConverter` judged by the look of a value whether it was encrypted already, and stored it unencrypted when they took it for ciphertext. They now encrypt every value that is not empty. Reading is unchanged
   - Upgrading: this changes the behaviour for code that hands a converter a value it has encrypted with `EncryptionService`. Such a value is now stored encrypted twice, and the entity holds the ciphertext after a read. Give the converter the plain value, or remove the converter from the column
 
+- **The application does not start when the encryption service cannot be created (simplix-encryption)**
+  - Hibernate creates `AesEncryptionConverter` and `AesEncryptionBytesConverter` while the entity manager factory is built, and the encryption service was created with them. When that failed, for example because the key store could not be read for a moment, Hibernate went on with a converter that had no service. The application started, and every value of that converter failed with `Encryption service not initialized` until a restart
+  - A converter now asks the application context for the service with the first value it converts, so a service that cannot be created stops the start. A `KeyProvider` of the application that needs the entity manager factory led to the same state and now works
+  - Spring no longer calls `setEncryptionService`. The method stays for a converter created by hand, and the service it is given takes precedence
+
 - **The log shows nothing of a value that cannot be decrypted (simplix-encryption)**
   - `EncryptionService.decrypt` logged the first 20 characters of such a value, which is personal data when the column holds plain text. The log line now names the key version, or `unknown` when the value has none, and the class of the exception
 
