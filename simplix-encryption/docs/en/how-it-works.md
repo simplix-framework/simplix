@@ -12,7 +12,7 @@ The parts of the module, how a value is encrypted and read back, and how the key
 
 `SimpliXEncryptionAutoConfiguration` registers them and binds `simplix.encryption` to `SimpliXEncryptionProperties`; `simplix.encryption.enabled: false` leaves the module out. The providers are declared in `KeyProviderConfiguration` and, for `rotating`, in `RotatingKeyConfiguration`, one configuration per provider with the profile and property conditions listed in [Choosing a key provider](./choosing-a-key-provider.md).
 
-Hibernate takes each converter from the Spring context its entity manager belongs to, and Spring injects that context's `EncryptionService` through `setEncryptionService`. A converter therefore encrypts with the keys of its own application context: two contexts in one JVM, such as cached test contexts, do not share a service.
+Hibernate takes each converter from the Spring context its entity manager belongs to, and the converter asks that context for its `EncryptionService` with the first value it converts. A converter therefore encrypts with the keys of its own application context: two contexts in one JVM, such as cached test contexts, do not share a service. A converter created by hand is given its service through `setEncryptionService`.
 
 ## What happens to a value
 
@@ -38,7 +38,7 @@ The key store holds a folder per purpose, with a key per version (`v1`, `v2`) an
 
 Every write to the key store has a condition: a key is stored under a free name only, and a version record is replaced only when nobody has changed it since it was read. Of several instances that start or rotate at the same moment one succeeds, without a lock between them.
 
-The keys are checked before the web server accepts requests. In a new environment the start makes the key `v1` of each purpose. It refuses to go on when rows name a key the store does not have. It also refuses when a purpose has no version record while rows name a key of it, or while the store holds a key of it other than `v1` alone. A bean that encrypts while it is created gets its key at that moment.
+The keys are checked before the web server accepts requests. In a new environment the start makes the key `v1` of each purpose. It refuses to go on when rows name a key the store does not have. It also refuses when a purpose has no version record while rows name a key of it, or while the store holds a key of it other than `v1` alone. A key store that cannot be read stops the start as well. A bean that encrypts while it is created gets its key at that moment.
 
 No key value is written to a log, an exception or an event. When a key arrives altered from S3, the message of the AWS SDK may contain its checksum (CRC32), from which the key cannot be computed.
 

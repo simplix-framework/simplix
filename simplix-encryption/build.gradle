@@ -58,6 +58,7 @@ dependencies {
     testImplementation "net.javacrumbs.shedlock:shedlock-spring:${shedlockVersion}"
     testImplementation platform("software.amazon.awssdk:bom:${awsSdkVersion}")
     testImplementation 'software.amazon.awssdk:s3'
+    testRuntimeOnly 'com.h2database:h2'
 }
 
 bootJar {
