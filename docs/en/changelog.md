@@ -15,7 +15,7 @@ The notable changes of SimpliX. An entry that links a GitHub commit shows the ch
   - `KeyRotation` replaces a key by its age or at once, and `KeyMaintenance` converts the data and deletes unused keys. The application calls both from its own jobs and registers a `KeyUsage` for the data of each key
   - `KeyedHasher` computes an HMAC-SHA256 with the key of a purpose, for a column rows are searched by
   - `KeyRestore` brings back a deleted key or a lost version record. The application does not start when rows name a key the store lacks; `simplix.encryption.rotating.allow-missing` starts it without a key that is lost for good
-  - `KeyEvent` reports an unavailable store, missing, replaced and deleted keys, and failed jobs. While no key is available, encrypting and decrypting fails with a `KeyUnavailableException`, whose error code stands for 503
+  - `KeyEvent` reports an unavailable store, missing, replaced and deleted keys, and failed jobs. A start that is refused for a missing key reports it first. While no key is available, encrypting and decrypting fails with a `KeyUnavailableException`, whose error code stands for 503
   - `KeyProvider.current()` returns the current key and its version in one call. A provider of your own needs no change
 
 - **PostgreSQL as the stream broker (simplix-stream)**

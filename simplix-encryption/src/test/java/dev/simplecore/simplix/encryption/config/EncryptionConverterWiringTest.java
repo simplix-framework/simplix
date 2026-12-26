@@ -70,12 +70,8 @@ class EncryptionConverterWiringTest {
                 assertThat(read.text).isEqualTo("secret");
                 assertThat(read.bytes).asString(StandardCharsets.UTF_8).isEqualTo("secret");
             }
-            Map<String, Object> row = first.getBean(JdbcTemplate.class).queryForMap("select text, bytes from secret");
-            assertThat(row.values()).allSatisfy(value -> {
-                assertThat(first.getBean(EncryptionService.class).decrypt((String) value)).isEqualTo("secret");
-                assertThatThrownBy(() -> second.getBean(EncryptionService.class).decrypt((String) value))
-                        .isInstanceOf(EncryptionService.DecryptionException.class);
-            });
+            assertRowsAreOnlyReadableFor(first, second);
+            assertRowsAreOnlyReadableFor(second, first);
         }));
     }
 
@@ -133,6 +129,16 @@ class EncryptionConverterWiringTest {
         settings.setStore(Rotating.Store.FILE);
         settings.getFile().setDirectory(directory.resolve(name).toString());
         return KeyStores.create(settings);
+    }
+
+    /** Whether the converters of {@code own} have encrypted its row with the key of {@code own}. */
+    private static void assertRowsAreOnlyReadableFor(ApplicationContext own, ApplicationContext other) {
+        Map<String, Object> row = own.getBean(JdbcTemplate.class).queryForMap("select text, bytes from secret");
+        assertThat(row.values()).allSatisfy(value -> {
+            assertThat(own.getBean(EncryptionService.class).decrypt((String) value)).isEqualTo("secret");
+            assertThatThrownBy(() -> other.getBean(EncryptionService.class).decrypt((String) value))
+                    .isInstanceOf(EncryptionService.DecryptionException.class);
+        });
     }
 
     private static void save(ApplicationContext context, String text) {

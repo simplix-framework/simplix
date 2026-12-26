@@ -17,10 +17,16 @@ public record KeyEvent(Type type, String purpose, String version, String job, St
 
     public enum Type {
 
-        /** A purpose has been in error for the time after which this is reported. */
+        /**
+         * A purpose has been in error for the time after which this is reported. The time does not run while all
+         * it lacks is a key to write with that the operator has declared missing.
+         */
         STORE_UNAVAILABLE,
 
-        /** The store has no key of a version that data names, or that is the current one. */
+        /**
+         * The store has no key of a version that data names, or that the servers write with. A start that is
+         * refused for it sends this first.
+         */
         KEY_MISSING,
 
         /**

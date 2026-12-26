@@ -1,7 +1,10 @@
 package dev.simplecore.simplix.encryption.rotating;
 
+import org.assertj.core.api.AbstractThrowableAssert;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 
@@ -23,6 +26,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -672,6 +676,170 @@ class KeyBootstrapTest {
                     .hasMessageNotContaining(SETTING + "member-hash");
         }
         assertThat(store.listVersions(PURPOSE)).containsExactly("v1");
+        // Of the other purpose nobody knows what is missing
+        assertThat(events).containsExactly(missing(PURPOSE, "v2", false));
+    }
+
+    @Test
+    void everyCurrentKeyThatIsLostIsReportedBeforeTheStartIsRefused() {
+        store.writeRecord(PURPOSE, new VersionRecord("v1", "v2", START));
+        // The servers write with the previous version until the switch
+        keys(HASH, "v4");
+        store.writeRecord(HASH, new VersionRecord("v3", "v4", SWITCH));
+
+        assertRefused(Map.of(), "the key v2 is not in the key store", "the key v3 is not in the key store");
+
+        assertThat(events).containsExactlyInAnyOrder(missing(PURPOSE, "v2", false), missing(HASH, "v3", false));
+    }
+
+    @Test
+    void aStoreLostWholeIsReportedForEveryPurposeBeforeTheStartIsRefused() {
+        usage("member", PURPOSE, Map.of("v1", 2L, "v2", 1L));
+        usage("card", HASH, Map.of("v1", 4L));
+
+        assertRefused(Map.of(), "has no version record", "the key store holds no key of it", "KeyRestore.restore ",
+                "KeyRestore.restoreRecord", "bucket or directory", SETTING);
+
+        assertThat(events).containsExactlyInAnyOrder(missing(PURPOSE, "v1", false), missing(PURPOSE, "v2", false),
+                missing(HASH, "v1", false));
+        for (String purpose : RULES.keySet()) {
+            assertThat(store.readRecord(purpose)).isEmpty();
+            assertThat(store.listVersions(purpose)).isEmpty();
+        }
+    }
+
+    @Test
+    void aStoreLostWholeWithOneVersionDeclaredIsReportedAndRefused() {
+        usage("member", PURPOSE, Map.of("v1", 2L, "v3", 1L));
+
+        assertRefused(Map.of(PURPOSE, Set.of("v3")), "v1 (2 rows), v3 (1 rows)",
+                SETTING + "encryption:v1,encryption:v3");
+
+        assertThat(events).containsExactly(missing(PURPOSE, "v1", false), missing(PURPOSE, "v3", true));
+        assertThat(store.listVersions(PURPOSE)).isEmpty();
+    }
+
+    @Test
+    void aLostRecordBesideAllItsKeysNamesNoMissingKey() {
+        keys(PURPOSE, "v1", "v2");
+        usage("member", PURPOSE, Map.of("v1", 1L, "v2", 1L));
+
+        assertRefused(Map.of(), "Restore the version record");
+
+        assertThat(events).isEmpty();
+    }
+
+    @Test
+    void aLostRecordHidesNoKeyThatIsMissingToo() {
+        keys(PURPOSE, "v1");
+        usage("member", PURPOSE, Map.of("v1", 1L, "v2", 1L));
+        // This purpose has its record, so only the check of the rows would find it
+        keys(HASH, "v2");
+        store.writeRecord(HASH, new VersionRecord(null, "v2", null));
+        usage("card", HASH, Map.of("v1", 1L));
+
+        assertRefused(Map.of(), "'encryption' has no version record", "Restore the version record");
+
+        assertThat(events).containsExactlyInAnyOrder(missing(PURPOSE, "v2", false), missing(HASH, "v1", false));
+    }
+
+    @Test
+    void aFailingListenerDoesNotHideWhyTheStartIsRefused() {
+        IllegalArgumentException failure = new IllegalArgumentException("listener");
+        Consumer<KeyEvent> failing = event -> {
+            throw failure;
+        };
+        // The current key is lost and no row names it
+        store.writeRecord(PURPOSE, new VersionRecord(null, "v2", null));
+        assertRefused(Map.of(), failing, SETTING + "encryption:v2").hasSuppressedException(failure);
+        // Rows name it
+        usage("member", PURPOSE, Map.of("v2", 1L));
+        assertRefused(Map.of(), failing, SETTING + "encryption:v2").hasSuppressedException(failure);
+        // The store is lost whole
+        store.removeRecord(PURPOSE);
+        assertRefused(Map.of(), failing, SETTING + "encryption:v2").hasSuppressedException(failure);
+    }
+
+    @Test
+    void aFailingListenerEndsAForcedStart() {
+        store.writeRecord(PURPOSE, new VersionRecord(null, "v2", null));
+        usage("member", PURPOSE, Map.of("v2", 1L));
+
+        assertRefused(Map.of(PURPOSE, Set.of("v2")), event -> {
+            throw new IllegalStateException("listener");
+        }, "listener");
+
+        assertThat(store.listVersions(PURPOSE)).isEmpty();
+    }
+
+    @Test
+    void aForcedStartReportsTheLossAndTheNewKeyAndNoOutage() {
+        store.writeRecord(PURPOSE, new VersionRecord(null, "v3", null));
+        usage("member", PURPOSE, Map.of("v3", 1L));
+        Map<String, Set<String>> allowed = Map.of(PURPOSE, Set.of("v3"));
+        try (KeyRing ring = ring(allowed)) {
+            ring.onEvent(events::add);
+            // The ring is made with the first beans, some time before the start replaces the key
+            ring.poll();
+            clock.advance(Duration.ofMillis(2600));
+            Instant switchAt = clock.instant().plusSeconds(60);
+
+            bootstrap(store, allowed, event -> {
+                events.add(event);
+                if (event.type() == KeyEvent.Type.KEY_REPLACED) {
+                    // The thread of the ring goes on with its polls while the start waits
+                    for (int seconds = 10; seconds <= 60; seconds += 10) {
+                        clock.set(START.plusSeconds(seconds));
+                        ring.poll();
+                    }
+                    clock.set(switchAt);
+                }
+            }).start(ring);
+
+            assertThat(ring.current(PURPOSE).version()).isEqualTo("v4");
+        }
+        assertThat(events).containsExactly(missing(PURPOSE, "v3", true), replaced("v4"));
+    }
+
+    /**
+     * The second server is held after a count of its rows, and the first one starts and writes a row
+     * before the second goes on to look at the store.
+     *
+     * @param count Number of the count: the one before the first key is made, or the one of the check
+     * @param seen  Whether the count still sees the row of the first server
+     */
+    @ParameterizedTest
+    @CsvSource({"1, false", "1, true", "2, false", "2, true"})
+    void aSecondServerOfANewEnvironmentTakesTheRowsOfTheFirstForNoLoss(int count, boolean seen) {
+        Map<String, Long> table = new HashMap<>();
+        AtomicInteger counts = new AtomicInteger();
+        KeyBootstrap first = new KeyBootstrap(store, RULES, List::of, Map.of(), KeyTimings.defaults(), clock,
+                new SecureRandom(), events::add);
+        usages.add(new Usage("member", PURPOSE) {
+            @Override
+            public Map<String, Long> countByVersion() {
+                Map<String, Long> before = Map.copyOf(table);
+                if (counts.incrementAndGet() != count) {
+                    return before;
+                }
+                try (KeyRing ring = ring(Map.of())) {
+                    first.start(ring);
+                    table.put(ring.current(PURPOSE).version(), 1L);
+                }
+                return seen ? Map.copyOf(table) : before;
+            }
+        });
+
+        try (KeyRing ring = ring(Map.of())) {
+            bootstrap(store).start(ring);
+
+            assertThat(ring.current(PURPOSE).version()).isEqualTo("v1");
+        }
+        assertThat(counts).hasValue(2);
+        assertThat(table).isEqualTo(Map.of("v1", 1L));
+        assertThat(store.listVersions(PURPOSE)).containsExactly("v1");
+        assertThat(record(PURPOSE)).isEqualTo(VersionRecord.first());
+        assertThat(events).isEmpty();
     }
 
     @Test
@@ -728,8 +896,27 @@ class KeyBootstrapTest {
     }
 
     private KeyBootstrap bootstrap(KeyStore keyStore, Map<String, Set<String>> allowMissing) {
+        return bootstrap(keyStore, allowMissing, events::add);
+    }
+
+    private KeyBootstrap bootstrap(KeyStore keyStore, Map<String, Set<String>> allowMissing,
+                                   Consumer<KeyEvent> listener) {
         return new KeyBootstrap(keyStore, RULES, () -> usages, allowMissing, KeyTimings.defaults(), clock,
-                new SecureRandom(), events::add);
+                new SecureRandom(), listener);
+    }
+
+    private void assertRefused(Map<String, Set<String>> allowMissing, String... parts) {
+        assertRefused(allowMissing, events::add, parts);
+    }
+
+    /** Starts a server whose start has to be refused with a message that contains the parts. */
+    private AbstractThrowableAssert<?, ?> assertRefused(Map<String, Set<String>> allowMissing,
+                                                        Consumer<KeyEvent> listener, String... parts) {
+        try (KeyRing ring = ring(allowMissing)) {
+            return assertThatThrownBy(() -> bootstrap(store, allowMissing, listener).start(ring))
+                    .isInstanceOf(IllegalStateException.class)
+                    .satisfies(refused -> assertThat(refused.getMessage()).contains(parts));
+        }
     }
 
     private void usage(String name, String purpose, Map<String, Long> rows) {

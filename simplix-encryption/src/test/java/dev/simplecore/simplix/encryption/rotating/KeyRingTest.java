@@ -34,6 +34,7 @@ class KeyRingTest {
     private static final String PURPOSE = "encryption";
     private static final String OTHER = "member-hash";
     private static final Instant START = Instant.parse("2026-01-01T00:00:00Z");
+    private static final Instant SWITCH = START.plusSeconds(75);
     private static final Duration POLL = Duration.ofSeconds(30);
     private static final Duration RETRY = Duration.ofSeconds(10);
     private static final RuntimeException UNREACHABLE = new KeyStoreException("The store is unreachable");
@@ -556,6 +557,70 @@ class KeyRingTest {
     }
 
     @Test
+    void aMissingKeyToWriteWithThatIsDeclaredIsNoOutage() {
+        List<KeyEvent> events = new CopyOnWriteArrayList<>();
+        KeyRing ring = inAForcedStart(Map.of(PURPOSE, Set.of("v1")), events);
+
+        List<ILoggingEvent> log = logged(() -> {
+            for (int seconds = 0; seconds <= 70; seconds += 10) {
+                clock.set(START.plusSeconds(seconds));
+                // Asked at the shorter interval all the same
+                assertThat(ring.poll()).isEqualTo(RETRY);
+                assertInError(ring, PURPOSE);
+            }
+            pollAt(ring, SWITCH);
+        });
+
+        assertCurrent(ring, 2);
+        assertThat(events).isEmpty();
+        assertThat(log).extracting(ILoggingEvent::getFormattedMessage).satisfiesExactly(
+                line -> assertThat(line).contains("are unavailable", "v1"),
+                line -> assertThat(line).contains("are available again"));
+    }
+
+    @Test
+    void aMissingKeyToWriteWithThatIsNotDeclaredIsReportedAsAnOutage() {
+        List<KeyEvent> events = new CopyOnWriteArrayList<>();
+        // Another version of the purpose is declared, and this version of another purpose
+        KeyRing ring = inAForcedStart(Map.of(PURPOSE, Set.of("v9"), OTHER, Set.of("v1")), events);
+
+        pollAt(ring, START);
+        pollAt(ring, START.plusSeconds(59));
+        assertThat(events).isEmpty();
+        pollAt(ring, START.plusSeconds(60));
+
+        assertThat(events).containsExactly(new KeyEvent(KeyEvent.Type.STORE_UNAVAILABLE, PURPOSE, null, null,
+                "the key v1 is not in the key store", false));
+    }
+
+    @Test
+    void theTimeOfAnOutageStartsWithTheErrorAfterADeclaredMissingKey() {
+        KeyEvent outage = new KeyEvent(KeyEvent.Type.STORE_UNAVAILABLE, PURPOSE, null, null,
+                "the last poll of the key store failed", false);
+        List<KeyEvent> events = new CopyOnWriteArrayList<>();
+        KeyRing ring = inAForcedStart(Map.of(PURPOSE, Set.of("v1")), events);
+        pollAt(ring, START);
+
+        // Before the switch
+        store.fail(PURPOSE, UNREACHABLE);
+        pollAt(ring, START.plusSeconds(5));
+        pollAt(ring, START.plusSeconds(64));
+        assertThat(events).isEmpty();
+        pollAt(ring, START.plusSeconds(65));
+        assertThat(events).containsExactly(outage);
+
+        // The next one right after the switch, with no good poll in between
+        store.recover(PURPOSE);
+        pollAt(ring, START.plusSeconds(74));
+        store.fail(PURPOSE, UNREACHABLE);
+        pollAt(ring, SWITCH.plusSeconds(1));
+        pollAt(ring, SWITCH.plusSeconds(60));
+        assertThat(events).hasSize(1);
+        pollAt(ring, SWITCH.plusSeconds(61));
+        assertThat(events).containsExactly(outage, outage);
+    }
+
+    @Test
     void aFailingListenerLeavesTheRoundAlone() {
         KeyRing ring = withFirstKey(PURPOSE, OTHER);
         List<String> reported = new CopyOnWriteArrayList<>();
@@ -927,6 +992,16 @@ class KeyRingTest {
         KeyRing ring = new KeyRing(store, List.of(purposes), KeyTimings.defaults(), clock, allowMissing);
         rings.add(ring);
         ring.poll();
+        return ring;
+    }
+
+    /** A ring that has not polled yet, after another server or this one has replaced the lost v1 by v2. */
+    private KeyRing inAForcedStart(Map<String, Set<String>> allowMissing, List<KeyEvent> events) {
+        createKeys(PURPOSE, 2);
+        store.writeRecord(PURPOSE, new VersionRecord("v1", "v2", SWITCH));
+        KeyRing ring = new KeyRing(store, List.of(PURPOSE), KeyTimings.defaults(), clock, allowMissing);
+        rings.add(ring);
+        ring.onEvent(events::add);
         return ring;
     }
 

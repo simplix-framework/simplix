@@ -195,11 +195,33 @@ class RotatingKeyConfigurationTest {
         assertThat(store.replaceRecord(PURPOSE, new VersionRecord(null, "v2", null),
                 store.readRecord(PURPOSE).orElseThrow().etag())).isTrue();
 
-        rotating().run(context -> assertThat(context).getFailure().rootCause()
+        Listener listener = new Listener();
+        rotating().withBean(Listener.class, () -> listener).run(context -> assertThat(context).getFailure().rootCause()
                 .hasMessageContaining("'encryption'")
                 .hasMessageContaining("v2 is not in the key store")
                 .hasMessageContaining("Restore")
                 .hasMessageContaining(ALLOW_MISSING + "encryption:v2"));
+        assertThat(listener.events).containsExactly(
+                new KeyEvent(KeyEvent.Type.KEY_MISSING, PURPOSE, "v2", null, null, false));
+    }
+
+    @Test
+    void aStoreLostWholeTellsTheListenersBeforeItStopsTheStart(CapturedOutput output) {
+        Listener listener = new Listener();
+        rotating().withPropertyValues(ROTATING + "purposes.member-hash=keep")
+                .withBean("members", KeyUsage.class, () -> new Rows(PURPOSE, Map.of("v1", 5L, "v2", 2L)))
+                .withBean("hashes", KeyUsage.class, () -> new Rows("member-hash", Map.of("v1", 5L)))
+                .withBean(Listener.class, () -> listener)
+                .run(context -> assertThat(context).getFailure().rootCause()
+                        .hasMessageContaining("has no version record")
+                        .hasMessageContaining("KeyRestore.restoreRecord"));
+
+        assertThat(listener.events).containsExactlyInAnyOrder(
+                new KeyEvent(KeyEvent.Type.KEY_MISSING, PURPOSE, "v1", null, null, false),
+                new KeyEvent(KeyEvent.Type.KEY_MISSING, PURPOSE, "v2", null, null, false),
+                new KeyEvent(KeyEvent.Type.KEY_MISSING, "member-hash", "v1", null, null, false));
+        assertThat(output.getAll().lines().filter(line -> line.contains("KEY_MISSING"))).hasSize(3)
+                .allSatisfy(line -> assertThat(line).contains("WARN"));
     }
 
     @Test
@@ -223,7 +245,9 @@ class RotatingKeyConfigurationTest {
         KeyStore store = keys("v3");
         store.deleteKey(PURPOSE, "v3");
 
-        rotating().withPropertyValues(SHORT_TIMES).withPropertyValues(ALLOW_MISSING + "encryption:v3")
+        // The key is missing for longer than the time after which an outage is reported
+        rotating().withPropertyValues(SHORT_TIMES).withPropertyValues(ALLOW_MISSING + "encryption:v3",
+                        ROTATING + "unavailable-notice-after=1s")
                 .withBean(KeyUsage.class, () -> new Rows(PURPOSE, Map.of("v3", 2L)))
                 .withBean(WebServer.class)
                 .withBean(Listener.class)

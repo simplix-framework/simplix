@@ -93,7 +93,8 @@ public final class KeyRing implements AutoCloseable {
      *
      * @param bootstrap Makes the first key of a purpose that {@link #current} is asked for before
      *                  {@link KeyBootstrap#start}
-     * @param events    Told of a purpose that stays in error. Runs in the thread that polls, which waits for it
+     * @param events    Told of a purpose that stays in error, except for lack of a key that is declared missing.
+     *                  Runs in the thread that polls, which waits for it
      * @throws IllegalArgumentException when a setting is missing or wrong
      * @throws KeyStoreException        when the store is unreadable or unsafe to keep keys in
      */
@@ -187,7 +188,7 @@ public final class KeyRing implements AutoCloseable {
         if (VersionRecord.BY_NUMBER.compare(version, state.record().current()) <= 0) {
             target.missing.add(version);
         }
-        if (allowMissing.getOrDefault(purpose, Set.of()).contains(version)) {
+        if (declaredMissing(purpose, version)) {
             throw new KeyDeclaredMissingException(purpose, version);
         }
         throw new IllegalArgumentException("No key " + version + " for purpose '" + purpose + "'");
@@ -367,7 +368,8 @@ public final class KeyRing implements AutoCloseable {
 
     /** Logs what is wrong with a purpose when a read finds it, and that it is available again. */
     private void logChange(Purpose purpose) {
-        String error = error(purpose.state);
+        Problem problem = error(purpose.state);
+        String error = problem == null ? null : problem.reason();
         if (Objects.equals(error, purpose.loggedError) || closed.getCount() == 0) {
             return;
         }
@@ -380,24 +382,25 @@ public final class KeyRing implements AutoCloseable {
     }
 
     /**
-     * Reports a purpose once when it has been in error for long.
+     * Reports a purpose once when it has been in error for long. The lack of a key to write with that is
+     * declared missing does not count: the operator knows of it, and the switch to its replacement ends it.
      *
      * @param round Start of the poll
      * @return whether the purpose is in error
      */
     private boolean reportError(Purpose purpose, Instant round) {
-        String error = error(purpose.state);
-        if (error == null) {
+        Problem problem = error(purpose.state);
+        if (problem == null || declaredMissing(purpose.name, problem.missingKey())) {
             purpose.errorSince = null;
             purpose.errorReported = false;
-            return false;
+            return problem != null;
         }
         if (purpose.errorSince == null) {
             purpose.errorSince = round;
         }
         if (!purpose.errorReported && !round.isBefore(purpose.errorSince.plus(timings.unavailableNotice()))) {
             purpose.errorReported = true;
-            send(new KeyEvent(KeyEvent.Type.STORE_UNAVAILABLE, purpose.name, null, null, error, false));
+            send(new KeyEvent(KeyEvent.Type.STORE_UNAVAILABLE, purpose.name, null, null, problem.reason(), false));
         }
         return true;
     }
@@ -409,6 +412,10 @@ public final class KeyRing implements AutoCloseable {
             // The message of a database can quote a whole row
             log.error("✖ The listener failed for {}: {}", event, KeyMaintenance.traceWithoutMessages(e));
         }
+    }
+
+    private boolean declaredMissing(String purpose, String version) {
+        return version != null && allowMissing.getOrDefault(purpose, Set.of()).contains(version);
     }
 
     private Purpose purpose(String name) {
@@ -433,9 +440,8 @@ public final class KeyRing implements AutoCloseable {
     }
 
     /** @return why the purpose is in error; null when it is not, also while it has no version record yet */
-    private String error(State state) {
-        Problem problem = state.withoutRecord() ? null : problem(state, clock.instant());
-        return problem == null ? null : problem.reason();
+    private Problem error(State state) {
+        return state.withoutRecord() ? null : problem(state, clock.instant());
     }
 
     /** @return why no key is given out; null when nothing is wrong */
@@ -482,7 +488,7 @@ public final class KeyRing implements AutoCloseable {
         /** The error last logged; null when the purpose was not in error. Used under {@link #reading} only. */
         private String loggedError;
 
-        /** Start of the first poll that found the purpose in error; used by {@link KeyRing#poll()} only. */
+        /** Start of the first poll that found an error to report; used by {@link KeyRing#poll()} only. */
         private Instant errorSince;
         private boolean errorReported;
 

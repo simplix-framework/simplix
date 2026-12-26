@@ -15,7 +15,7 @@ SimpliX의 주요 변경 내용을 기록합니다. 항목에 연결된 GitHub �
   - `KeyRotation`으로 오래된 키를 교체하거나 즉시 교체하고, `KeyMaintenance`로 데이터를 변환하고 사용하지 않는 키를 삭제. `KeyRotation`과 `KeyMaintenance`는 애플리케이션의 작업에서 호출하며, 키로 만든 데이터마다 `KeyUsage`를 등록해야 함
   - `KeyedHasher`로 용도별 키를 사용한 HMAC-SHA256을 계산. 행을 검색하는 해시 컬럼에 사용
   - `KeyRestore`로 삭제한 키나 유실된 버전 기록을 복원. 행에 기록된 버전의 키가 저장소에 없으면 애플리케이션이 시작되지 않으며, 복원할 수 없는 키는 `simplix.encryption.rotating.allow-missing`에 지정해 그 키 없이 시작
-  - 저장소 장애, 유실된 키, 교체된 키, 삭제된 키, 실패한 작업을 `KeyEvent`로 발행. 사용할 수 있는 키가 없는 동안 암호화와 복호화는 503에 해당하는 오류 코드의 `KeyUnavailableException`으로 실패
+  - 저장소 장애, 유실된 키, 교체된 키, 삭제된 키, 실패한 작업을 `KeyEvent`로 발행. 키가 없어 시작이 거부될 때는 거부하기 전에 이벤트를 발행. 사용할 수 있는 키가 없는 동안 암호화와 복호화는 503에 해당하는 오류 코드의 `KeyUnavailableException`으로 실패
   - `KeyProvider.current()`로 현재 키와 버전을 한 번에 조회. 직접 구현한 프로바이더는 변경할 필요가 없음
 
 - **PostgreSQL을 스트림 브로커로 사용 (simplix-stream)**
