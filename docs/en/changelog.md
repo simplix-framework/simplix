@@ -78,6 +78,10 @@ The notable changes of SimpliX. An entry that links a GitHub commit shows the ch
 - **The log shows nothing of a value that cannot be decrypted (simplix-encryption)**
   - `EncryptionService.decrypt` logged the first 20 characters of such a value, which is personal data when the column holds plain text. The log line now names the key version, or `unknown` when the value has none, and the class of the exception
 
+- **The log of a failed login key rotation holds no stored key (simplix-auth)**
+  - `JweKeyRotationService` logged the message of an exception of the store. A database can quote the refused row in it, as PostgreSQL does, and this row holds the encrypted login keys. The log lines of a failed rotation, cleanup or initialization now name the classes of the exception and its causes with their stack frames, without a message
+  - The exception `rotateKey()` throws is unchanged and still has the exception of the store as its cause, so an application that logs it logs the message too
+
 - **Deleting a file deletes its thumbnails in S3 too (simplix-file)**
   - `S3FileStorageService.delete` removed the object alone, so every thumbnail `getThumbnail` had stored under `simplix.file.thumbnail.s3-prefix` stayed in the bucket after its image was deleted
   - `delete` lists the size folders under the thumbnail prefix once, deletes the file's key in every folder in one `DeleteObjects` request without asking whether it exists, and deletes the file last. The key layout `<s3-prefix>/<width>x<height>/<stored path>` is unchanged, so thumbnails stored before the upgrade are found
