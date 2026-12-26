@@ -609,7 +609,7 @@ class KeyRingTest {
         pollAt(ring, START.plusSeconds(65));
         assertThat(events).containsExactly(outage);
 
-        // The next one right after the switch, with no good poll in between
+        // The next one right after the switch, before a poll has found the new key in use
         store.recover(PURPOSE);
         pollAt(ring, START.plusSeconds(74));
         store.fail(PURPOSE, UNREACHABLE);
