@@ -200,7 +200,7 @@ class RotatingKeyConfigurationTest {
                 .hasMessageContaining("'encryption'")
                 .hasMessageContaining("v2 is not in the key store")
                 .hasMessageContaining("Restore")
-                .hasMessageContaining(ALLOW_MISSING + "encryption:v2"));
+                .hasMessageContaining("add encryption:v2 to the setting " + ROTATING + "allow-missing"));
         assertThat(listener.events).containsExactly(
                 new KeyEvent(KeyEvent.Type.KEY_MISSING, PURPOSE, "v2", null, null, false));
     }

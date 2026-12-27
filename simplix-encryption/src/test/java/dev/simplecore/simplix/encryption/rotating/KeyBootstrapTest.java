@@ -42,7 +42,8 @@ class KeyBootstrapTest {
     private static final Instant SWITCH = START.plusSeconds(60);
     private static final Map<String, DataRule> RULES = Map.of(PURPOSE, DataRule.CONVERT, HASH, DataRule.KEEP);
     private static final String ROW = "Failing row contains (17, somebody@example.com, null)";
-    private static final String SETTING = "simplix.encryption.rotating.allow-missing=";
+    private static final String ALLOW_MISSING = "simplix.encryption.rotating.allow-missing";
+    private static final String SETTING = ALLOW_MISSING + "=";
 
     private final SettableClock clock = new SettableClock(START);
     private final InMemoryKeyStore store = new InMemoryKeyStore(clock);
@@ -674,9 +675,9 @@ class KeyBootstrapTest {
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining("purpose 'encryption': the key v2 is not in the key store")
                     .hasMessageContaining("Restore")
-                    .hasMessageContaining(SETTING + "encryption:v2")
+                    .hasMessageContaining(addToTheSetting("encryption:v2"))
                     .hasMessageContaining("purpose 'member-hash': the last poll of the key store failed")
-                    .hasMessageNotContaining(SETTING + "member-hash");
+                    .hasMessageNotContaining("member-hash:");
         }
         assertThat(store.listVersions(PURPOSE)).containsExactly("v1");
         // Of the other purpose nobody knows what is missing
@@ -751,7 +752,8 @@ class KeyBootstrapTest {
         // The current keys are lost and no row names them
         store.writeRecord(PURPOSE, new VersionRecord(null, "v2", null));
         store.writeRecord(HASH, new VersionRecord(null, "v3", null));
-        assertRefused(Map.of(), this::failWithARow, SETTING + "encryption:v2", SETTING + "member-hash:v3");
+        assertRefused(Map.of(), this::failWithARow, addToTheSetting("encryption:v2"),
+                addToTheSetting("member-hash:v3"));
         assertThat(events).containsExactly(missing(PURPOSE, "v2", false), missing(HASH, "v3", false));
         // Rows name lost keys
         events.clear();
@@ -769,7 +771,7 @@ class KeyBootstrapTest {
     void theMessageOfAFailingListenerStaysOutOfARefusedStart(CapturedOutput output) {
         // The current key is lost and no row names it
         store.writeRecord(PURPOSE, new VersionRecord(null, "v2", null));
-        assertHoldsNoRow(assertRefused(Map.of(), this::failWithARow, SETTING + "encryption:v2"));
+        assertHoldsNoRow(assertRefused(Map.of(), this::failWithARow, addToTheSetting("encryption:v2")));
         // Rows name it
         usage("member", PURPOSE, Map.of("v2", 1L));
         assertHoldsNoRow(assertRefused(Map.of(), this::failWithARow, SETTING + "encryption:v2"));
@@ -819,7 +821,7 @@ class KeyBootstrapTest {
 
         // The key to write with until the switch is v1, which the operator has declared
         assertRefused(Map.of(PURPOSE, Set.of("v1")), "the key v2 is not in the key store",
-                SETTING + "encryption:v1,encryption:v2")
+                addToTheSetting("encryption:v1,encryption:v2"))
                 .hasMessageNotContaining("the key v1 is not in the key store");
 
         assertThat(events).containsExactly(missing(PURPOSE, "v1", true), missing(PURPOSE, "v2", false));
@@ -862,7 +864,7 @@ class KeyBootstrapTest {
 
         assertRefused(allowed, "the key v1 is not in the key store", "v2", SWITCH.toString(), "Start again")
                 .hasMessageNotContaining("the key v2 is not in the key store")
-                .hasMessageNotContaining(SETTING);
+                .hasMessageNotContaining(ALLOW_MISSING);
         assertThat(events).containsExactly(missing(PURPOSE, "v1", true));
 
         clock.set(SWITCH);
@@ -1052,6 +1054,11 @@ class KeyBootstrapTest {
                     .isInstanceOf(IllegalStateException.class)
                     .satisfies(refused -> assertThat(refused.getMessage()).contains(parts));
         }
+    }
+
+    /** What a refusal says of versions that join those the setting may hold already. */
+    private static String addToTheSetting(String versions) {
+        return "add " + versions + " to the setting " + ALLOW_MISSING;
     }
 
     /** A listener that writes to a database which quotes the refused row. */
