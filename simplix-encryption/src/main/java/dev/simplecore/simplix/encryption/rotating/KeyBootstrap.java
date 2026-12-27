@@ -71,8 +71,8 @@ public final class KeyBootstrap {
 
     /**
      * @param usages Gives the data made with the keys, asked at every count
-     * @param events Told of missing and replaced keys. What it throws ends the start; when the start is refused
-     *               anyway, it is only logged, without its message
+     * @param events Told of missing and replaced keys. What it throws ends the start; for the events a refusal
+     *               sends, it is only logged, without its message
      * @throws IllegalArgumentException when a setting is missing or wrong
      */
     public static KeyBootstrap create(Rotating settings, KeyStore store, Supplier<List<KeyUsage>> usages,
@@ -93,8 +93,9 @@ public final class KeyBootstrap {
      * text of the refusal can name it. Each event is sent on its own: neither a listener nor a count that fails
      * takes the place of the refusal, which says what to do.
      *
-     * <p>When the start goes on without a lost key that is declared missing, a listener that fails for the event
-     * of this key or of the one made in its place ends the start.
+     * <p>One exception: when the lost keys that rows name are all declared missing, the start goes on after their
+     * events. A listener that fails for one of these, or for the event of a key made in the place of a lost one,
+     * ends the start, also one that would be refused afterwards.
      *
      * @param ring Ring of the server, by the same clock
      * @throws IllegalStateException when keys are lost, a purpose is left without a key to write with, or
