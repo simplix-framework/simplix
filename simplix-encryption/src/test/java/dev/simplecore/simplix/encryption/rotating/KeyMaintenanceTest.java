@@ -477,11 +477,12 @@ class KeyMaintenanceTest {
         // No row names v2
         assertThat(events).containsExactly(missingCurrent(PURPOSE, "v2"),
                 failed(PURPOSE, null, "conversion", "KeyStoreException"));
-        assertThat(output.getAll().lines().filter(line -> line.contains("Rotate"))).singleElement()
+        // The first step comes first: a rotation or a restart can cost the last copy of the key
+        assertThat(output.getAll().lines().filter(line -> line.contains("rotate"))).singleElement()
                 .satisfies(line -> assertThat(line).contains("ERROR").contains("v2").contains("'encryption'")
-                        .contains("Rotate the purpose once now")
-                        .contains("Do not restart a server and do not rotate again until the data has been moved")
-                        .contains("last copy"));
+                        .containsSubsequence("Restart nothing, deploy nothing and rotate nothing", "last copy",
+                                "Restore the key", "Only when it cannot be restored, rotate the purpose once",
+                                "neither restart nor rotate again until the data has been moved"));
     }
 
     @Test

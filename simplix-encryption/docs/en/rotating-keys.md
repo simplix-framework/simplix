@@ -326,7 +326,7 @@ A run deletes a key when all of this holds:
 
 ### Rotate at once
 
-Rotate without waiting for the age when a key may have leaked, when the key store has lost the current key, or to rehearse the steps.
+Rotate without waiting for the age when a key may have leaked, when the key store has lost the current key and it cannot be restored, or to rehearse the steps.
 
 ```java
 KeyRotation.Change change = keyRotation.next("encryption", "v1");
@@ -335,7 +335,7 @@ VersionRecord record = keyRotation.rotate(change);
 
 `next` answers what a rotation would do, here from `v1` to `v2`, and changes nothing, so an administrator can confirm it first. The second argument is the version the caller takes to be the current one; `null` accepts any. The `VersionRecord` names the new key as `current`, the earlier one as `previous` and the time of the switch as `switchAt`.
 
-> ⚠ The maintenance sends `KEY_MISSING` with the reason `current` when the key store has lost the current key. Rotate the purpose once now. Restart no instance and do not rotate again until the data has been moved: the running instances hold the last copy of the key, and they keep the current and the previous key only. Name the lost version as the expected one, as the example does with `v1`: `next` then refuses a second rotation by itself, with `UNEXPECTED_VERSION`. [Keeping keys safe](./keeping-keys-safe.md#when-no-key-is-available) has the steps.
+> ⚠ The maintenance sends `KEY_MISSING` with the reason `current` when the key store has lost the current key. Restart nothing, deploy nothing and rotate nothing: the running instances may hold the last copy of the key. Restore the key. Only when it cannot be restored, rotate the purpose once, and neither restart nor rotate again until the data has been moved, since the instances keep the current and the previous key only. Name the lost version as the expected one, as the example does with `v1`: `next` then refuses a second rotation by itself, with `UNEXPECTED_VERSION`. [Keeping keys safe](./keeping-keys-safe.md#when-no-key-is-available) has the steps.
 
 After a `KeyStoreException` of `rotate` the rotation may have been published all the same, when only the answer of the store was lost. Call `next` again to find out, with the old version as the expected one, as in the example. When it returns a change, the key was not replaced, and this change can be carried out. `UNEXPECTED_VERSION` says that the key was replaced. Without an expected version (`null`), `next` refuses with `SWITCH_PENDING` until the switch. After the switch it returns the change that would follow, whose `from()` is the new version.
 

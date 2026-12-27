@@ -233,9 +233,10 @@ public final class KeyMaintenance {
             // Data moved to a lost key would be unreadable, and the older keys are the last ones there are
             if (!reportMissing().contains(toVersion)) {
                 // The servers keep the current and the previous key alone, so a second rotation drops the lost one
-                log.error("✖ The key store has lost the current key {} of purpose '{}'. Rotate the purpose once now. Do "
-                        + "not restart a server and do not rotate again until the data has been moved: the running "
-                        + "servers hold the last copy of the key", toVersion, purpose);
+                log.error("✖ The key store has lost the current key {} of purpose '{}'. Restart nothing, deploy "
+                        + "nothing and rotate nothing: the running servers may hold the last copy of the key. Restore "
+                        + "the key (KeyRestore.restore). Only when it cannot be restored, rotate the purpose once, and "
+                        + "neither restart nor rotate again until the data has been moved", toVersion, purpose);
                 throw new KeyStoreException("The key " + toVersion + " of purpose '" + purpose
                         + "' is not in the key store");
             }

@@ -87,8 +87,14 @@ public final class KeyBootstrap {
      * names are looked for, a lost current key that is declared missing is replaced, and the switch to
      * its replacement is waited for. Afterwards every purpose has a key to write with.
      *
-     * <p>A start that is refused for lack of a key reports every missing one it knows of first, each on its
-     * own: neither a listener nor a count that fails takes the place of the refusal, which says what to do.
+     * <p>A start that is refused for lack of a key first sends a {@link KeyEvent.Type#KEY_MISSING} for every
+     * version it has found missing: those that rows name and, when none of them stops the start, the keys to
+     * write with. A previous version that is declared missing and that no row names sends no event, although the
+     * text of the refusal can name it. Each event is sent on its own: neither a listener nor a count that fails
+     * takes the place of the refusal, which says what to do.
+     *
+     * <p>When the start goes on without a lost key that is declared missing, a listener that fails for the event
+     * of this key or of the one made in its place ends the start.
      *
      * @param ring Ring of the server, by the same clock
      * @throws IllegalStateException when keys are lost, a purpose is left without a key to write with, or
@@ -146,6 +152,10 @@ public final class KeyBootstrap {
         }
     }
 
+    /**
+     * Refuses the start while a purpose has no key to write with. A key the store loses after the first poll of
+     * the ring, which goes on holding it, is not noticed here: the next start or maintenance run reports it.
+     */
     private void requireAvailable(KeyRing ring) {
         StringBuilder refused = new StringBuilder();
         List<KeyEvent> missing = new ArrayList<>();
@@ -170,8 +180,9 @@ public final class KeyBootstrap {
                 if (problem.missingKey() != null) {
                     missing.add(missing(purpose, problem.missingKey()));
                     refused.append(". Restore the key. To start without it, which leaves the data made with it "
-                            + "unreadable, set ").append(KeySettings.ALLOW_MISSING).append('=').append(declared)
-                            .append(purpose).append(':').append(problem.missingKey());
+                            + "unreadable, add ").append(declared).append(purpose).append(':')
+                            .append(problem.missingKey()).append(" to the setting ")
+                            .append(KeySettings.ALLOW_MISSING);
                 }
             });
         }
