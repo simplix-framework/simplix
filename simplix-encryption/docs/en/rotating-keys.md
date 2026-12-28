@@ -66,6 +66,13 @@ When no row carries the old prefix, remove the old version from the configuratio
 
 The module makes the keys and keeps the instances in step. The application says which data is made with a key, and runs two jobs: one that replaces a key by its age, and one that moves the data to the new key and deletes the old one.
 
+| Part | What it does |
+|---|---|
+| The module | makes the first key, switches all instances to a new key at the same time, and provides the calls that rotate, convert, delete and restore |
+| The application | registers its data, schedules the two jobs, and adds a screen or a command for a person who rotates or restores a key |
+
+The module has no scheduled job, no screen and no command of its own. An example of a command for a terminal is in [Keeping keys safe](./keeping-keys-safe.md#restore-a-key).
+
 ### Register the data of a key
 
 Register a `KeyUsage` bean for each column, or for any other data, that is made with a key. The module asks it at the start of the application, during a conversion and before a key is deleted. This one is for the encrypted column `readers.email`.

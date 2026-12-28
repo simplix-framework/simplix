@@ -9,7 +9,10 @@ import java.nio.file.Path;
 import java.time.Clock;
 import java.util.Map;
 
-/** Reads the settings and makes the {@link KeyStore} that they name. */
+/**
+ * Reads the settings and makes the {@link KeyStore} that they name, without a bean: the start of the application
+ * uses it, and so does a command that an application adds for rotating or restoring a key from a terminal.
+ */
 public final class KeyStores {
 
     private KeyStores() {
