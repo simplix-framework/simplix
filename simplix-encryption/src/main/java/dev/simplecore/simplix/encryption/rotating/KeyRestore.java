@@ -14,6 +14,9 @@ import java.util.Optional;
 /**
  * Brings back a deleted key or a lost version record from what the {@link KeyStore} retains. Stored
  * data is not touched. Both may run while servers poll the store and keys are rotated.
+ *
+ * <p>The module never restores a key by itself: a command of the application calls it, which has to work while the
+ * application refuses to start. {@link #create} needs no bean for that.
  */
 public final class KeyRestore {
 

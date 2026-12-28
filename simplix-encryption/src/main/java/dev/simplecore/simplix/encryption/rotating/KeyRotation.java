@@ -17,6 +17,10 @@ import java.util.Optional;
  *
  * <p>Several machines may rotate one purpose at the same time without a lock between them: the
  * conditional writes of the {@link KeyStore} let one through.
+ *
+ * <p>The module calls none of its methods on a schedule. A job, a screen or a command of the application calls
+ * {@link #due} or {@link #next}, and then {@link #rotate}. Only a start that is told to do without a lost
+ * current key makes the next one by itself.
  */
 public final class KeyRotation {
 
