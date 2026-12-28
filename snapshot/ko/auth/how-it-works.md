@@ -23,6 +23,7 @@
 |---|---|---|
 | `POST /auth/token/issue` | `SimpliXAuthTokenController`. 애플리케이션의 `SimpliXUserDetailsService`로 Basic 인증 정보를 확인합니다 | 토큰과 만료 시각이 포함된 `SimpliXJweTokenProvider.TokenResponse` |
 | Bearer 토큰을 포함한 `/api` 아래의 경로 | `SimpliXTokenAuthenticationFilter`. 토큰을 복호화하고 만료 여부와 블랙리스트를 확인한 뒤 인증 정보를 설정합니다 | 토큰의 사용자로 컨트롤러가 실행됩니다 |
+| 필요한 키를 사용할 수 없을 때의 발급, 갱신, 토큰을 포함한 `/api` 아래의 경로 | 컨트롤러 또는 필터. `UnavailableCause`로 원인을 찾습니다 | `EXT_SERVICE_UNAVAILABLE` 코드가 포함된 503 JSON 응답. 해당 경로의 컨트롤러는 실행되지 않습니다 |
 | 유효한 인증 정보가 없는 `/api` 아래의 경로 | `SimpliXAuthenticationEntryPoint` | `AUTH_` 코드가 포함된 401 JSON 응답 |
 | 사용자에게 권한이 없는 호출 | `SimpliXAccessDeniedHandler`. 메서드 보안에서 거부한 호출은 스타터의 예외 핸들러가 처리합니다 | `AUTHZ_` 코드가 포함된 403 JSON 응답 |
 | 그 밖의 경로 | 폼 로그인을 사용하는 웹 체인. `SimpliXAuthLoginController`가 로그인 페이지를 제공합니다 | 로그인 페이지로 리다이렉트하거나, 로그인한 세션이면 해당 페이지를 반환합니다 |
@@ -56,6 +57,7 @@
 |---|---|
 | `TokenValidationException` | 토큰 형식이 올바르지 않거나, 만료 · 폐기되었거나, IP 또는 User-Agent 검사에 실패했을 때 |
 | `JweKeyException` | 키를 불러오거나 복호화 · 교체 · 저장하지 못했을 때 |
+| 오류 코드가 `EXT_SERVICE_UNAVAILABLE`인 `SimpliXGeneralException` | simplix-encryption의 키 저장소처럼 토큰 처리에 필요한 서비스를 일시적으로 사용할 수 없을 때 |
 | `OAuth2AuthenticationException` | 소셜 로그인에 실패했을 때. 클라이언트에 전달할 오류 코드를 포함합니다 |
 
 ## 그 밖의 공개 메서드
@@ -76,6 +78,7 @@
 | `JweKeyProvider` | `isConfigured()` | 프로바이더가 키를 제공할 수 있는 상태인지 반환합니다 |
 | `JweKeyRotationService` | `initializeIfEmpty()` | 저장소에 키가 없으면 첫 키를 만들고, 만들었는지 여부를 반환합니다 |
 | `JweKeyRotationService` | `getRsaKeySize()` | 새 RSA 키의 크기를 비트 단위로 반환합니다 |
+| `UnavailableCause` | `of(error)` | 예외와 그 원인 중에서 오류 코드가 `EXT_SERVICE_UNAVAILABLE`인 첫 번째 예외를 반환합니다. 없으면 빈 `Optional`을 반환합니다 |
 | `OAuth2UserInfoExtractor` | `extract(authentication)` | 소셜 로그인 인증 객체에서 `OAuth2UserInfo`를 추출합니다 |
 | `OAuth2UserInfoExtractor` | `registerExtractor(strategy)` | `OAuth2UserInfoExtractorStrategy`를 추가합니다. 같은 제공자의 기본 추출기가 있으면 교체합니다 |
 | `OAuth2UserInfoExtractor` | `hasExtractor(provider)` | 해당 제공자의 추출기가 등록되어 있는지 반환합니다 |

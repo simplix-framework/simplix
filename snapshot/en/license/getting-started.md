@@ -77,6 +77,8 @@ application:
 
 The properties are under `application.license`, not under `simplix`. `api.version.prefix` is the prefix of your API: the module uses it to keep the login and the license endpoints open while the license is not valid. `product-key-prefix` is the first part of the product keys of this product family; it is part of the checksum of a key. Add `@EnableScheduling` to the application, so that the license is verified again while it runs.
 
+With the `rotating` provider of simplix-encryption, an application that keeps the registration in the database registers a `KeyUsage` for the table `license_registration`, or the key of its encrypted columns is deleted after a rotation: see [Rotating keys](en/encryption/rotating-keys.md#register-the-data-of-a-key).
+
 ## Step 5. Start, and register a license
 
 Until a license is registered the status is `NOT_ACTIVATED`: the API answers with status 403, except the login, the license endpoints and the other paths listed in [Enforcing the license](en/license/enforcing-the-license.md). Sign in and activate.

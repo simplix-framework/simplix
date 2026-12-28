@@ -55,6 +55,27 @@ curl -H "Authorization: Bearer <access token>" http://localhost:8080/api/catalog
 }
 ```
 
+## 503으로 응답하는 경우
+
+토큰이나 자격 증명이 올바르더라도 요청을 처리하는 데 필요한 키를 사용할 수 없으면 요청이 실패합니다. 사용자의 암호화한 컬럼에 사용한 키나, 저장된 로그인 키를 암호화한 키가 여기에 해당합니다. [simplix-encryption](ko/encryption/keeping-keys-safe.md)의 rotating 프로바이더가 키 저장소를 읽을 수 없는 동안 발생합니다. 이때 토큰 필터, 발급 엔드포인트, 갱신 엔드포인트는 401이 아닌 503으로 응답합니다.
+
+```json
+{
+  "type" : "ERROR",
+  "message" : "External service unavailable",
+  "timestamp" : "<time with zone>",
+  "errorCode" : "EXT_SERVICE_UNAVAILABLE"
+}
+```
+
+- 클라이언트는 토큰을 그대로 보관하고 같은 요청을 나중에 다시 보내야 합니다. 사용자를 로그아웃시키지 마세요.
+- 리프레시 토큰은 사용한 것으로 처리되지 않습니다. 새 토큰을 만든 뒤에만 이전 토큰을 폐기하므로 같은 토큰을 다시 보낼 수 있습니다.
+- 기존 세션의 사용자는 토큰이 발급될 때까지 바뀌지 않습니다. 503으로 끝난 발급 요청은 세션을 변경하지 않습니다.
+- 로그인 시도의 실패 핸들러를 호출하지 않으므로, 여러 번 실패한 계정을 잠그는 애플리케이션에서도 실패 횟수에 포함되지 않습니다. 성공 핸들러는 토큰을 만들기 전에 실행되므로 이미 호출되었을 수 있습니다.
+- 원인은 로그에만 `Token authentication is unavailable: ...` 또는 `Token request is unavailable: ...` 형식으로 기록합니다. 응답에는 키에 대한 정보가 없습니다.
+
+예외의 원인 중에 오류 코드가 `EXT_SERVICE_UNAVAILABLE`인 `SimpliXGeneralException`이 있으면 503으로 응답합니다. 직접 구현한 `SimpliXUserDetailsService`에서 이 예외가 발생해도 같은 방식으로 응답합니다. 예외 핸들러 같은 애플리케이션 코드에서는 `UnavailableCause.of(exception)`으로 이 원인을 찾을 수 있습니다. 예외 메시지에는 키의 용도와 버전이 포함될 수 있으므로, 이때도 응답에는 기본 메시지를 사용하세요.
+
 ## 옵션
 
 | 속성 | 기본값 | 의미 |
@@ -91,7 +112,7 @@ public class LoginAuditConfig {
 ```
 
 - `response` 인자는 `null`입니다. 응답은 컨트롤러가 작성하므로 핸들러에서는 기록만 수행하세요.
-- 실패 핸들러는 해당 시도의 `AuthenticationException`을 받습니다. 비밀번호가 틀린 요청과 Basic 헤더가 없는 요청에는 `BadCredentialsException`이 전달됩니다.
+- 실패 핸들러는 해당 시도의 `AuthenticationException`을 받습니다. 비밀번호가 틀린 요청과 Basic 헤더가 없는 요청에는 `BadCredentialsException`이 전달됩니다. 503으로 응답하는 요청에는 이 핸들러를 호출하지 않습니다.
 - 이 빈은 발급 엔드포인트에서만 호출됩니다. 갱신 엔드포인트와 폐기 엔드포인트는 호출하지 않습니다.
 - 애플리케이션에서 빈을 선언하지 않으면 `SimpliXTokenAuthenticationSuccessHandler`와 `SimpliXTokenAuthenticationFailureHandler`가 해당 시도의 사용자 이름, 주소, 사용자 에이전트를 로그에 기록합니다.
 - 웹 체인의 폼 로그인은 `authenticationSuccessHandler`와 `authenticationFailureHandler`라는 이름의 다른 빈을 사용합니다. [경로 보호](ko/auth/securing-paths.md)를 참고하세요.

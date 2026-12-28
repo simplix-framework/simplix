@@ -19,7 +19,7 @@
 | `jwe.key-rolling.enabled` | `false` | 키를 `JweKeyStore`에 보관하고 교체 |
 | `jwe.key-rolling.key-size` | `2048` | 생성하는 RSA 키의 크기(비트) |
 | `jwe.key-rolling.auto-initialize` | `true` | 저장소가 비어 있으면 첫 키 생성 |
-| `jwe.key-rolling.retention.buffer-seconds` | `86400` | 키 만료 시각을 정할 때 리프레시 토큰 유효 시간에 더하는 값 |
+| `jwe.key-rolling.retention.buffer-seconds` | `86400` | 교체된 키의 만료 시각을 정할 때 리프레시 토큰 유효 시간에 더하는 값. 모든 인스턴스가 이보다 짧은 주기로 `refresh()`를 호출해야 합니다 |
 | `jwe.key-rolling.retention.auto-cleanup` | `false` | 교체할 때 만료된 키 삭제 |
 
 ## 토큰
