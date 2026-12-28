@@ -11,8 +11,13 @@ import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.NoSuchAlgorithmException;
 import java.sql.SQLException;
+import java.time.Clock;
 import java.time.Instant;
 import java.util.Base64;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -39,12 +44,15 @@ import java.util.UUID;
  *
  * <h2>Rotation Flow</h2>
  * <ol>
+ *   <li>Take the expiry off the active key if it was stored with one</li>
  *   <li>Generate new RSA key pair</li>
  *   <li>Encode keys to Base64</li>
  *   <li>Encrypt key material via EncryptionService</li>
- *   <li>Save to storage via JweKeyStore</li>
+ *   <li>Save to storage via JweKeyStore, active and without an expiry</li>
  *   <li>Deactivate previous keys</li>
  *   <li>Refresh DatabaseJweKeyProvider cache</li>
+ *   <li>Let the replaced key expire after the longest token lifetime plus the buffer</li>
+ *   <li>Delete expired keys if autoCleanup is enabled</li>
  * </ol>
  *
  * @see JweKeyStore
@@ -66,6 +74,7 @@ public class JweKeyRotationService {
     private final int maxTokenLifetimeSeconds;
     private final int bufferSeconds;
     private final boolean autoCleanup;
+    private final Clock clock;
 
     /**
      * Creates a new JweKeyRotationService with default settings.
@@ -118,6 +127,31 @@ public class JweKeyRotationService {
             int maxTokenLifetimeSeconds,
             int bufferSeconds,
             boolean autoCleanup) {
+        this(keyStore, encryptionService, keyProvider, rsaKeySize, maxTokenLifetimeSeconds, bufferSeconds,
+            autoCleanup, Clock.systemUTC());
+    }
+
+    /**
+     * Creates a new JweKeyRotationService that reads the time from the given clock.
+     *
+     * @param keyStore               Storage implementation for key persistence
+     * @param encryptionService      Encryption service for key material encryption
+     * @param keyProvider            Key provider to refresh after rotation
+     * @param rsaKeySize             RSA key size in bits (e.g., 2048, 4096)
+     * @param maxTokenLifetimeSeconds Maximum token lifetime in seconds (usually refresh token lifetime)
+     * @param bufferSeconds          Buffer period added to token lifetime for key expiration
+     * @param autoCleanup            Whether to automatically delete expired keys during rotation
+     * @param clock                  Clock for creation and expiry of keys
+     */
+    public JweKeyRotationService(
+            JweKeyStore keyStore,
+            EncryptionService encryptionService,
+            DatabaseJweKeyProvider keyProvider,
+            int rsaKeySize,
+            int maxTokenLifetimeSeconds,
+            int bufferSeconds,
+            boolean autoCleanup,
+            Clock clock) {
         this.keyStore = keyStore;
         this.encryptionService = encryptionService;
         this.keyProvider = keyProvider;
@@ -125,6 +159,7 @@ public class JweKeyRotationService {
         this.maxTokenLifetimeSeconds = maxTokenLifetimeSeconds;
         this.bufferSeconds = bufferSeconds;
         this.autoCleanup = autoCleanup;
+        this.clock = clock;
     }
 
     /**
@@ -136,15 +171,24 @@ public class JweKeyRotationService {
      *   <li>New tokens will be encrypted with the new key</li>
      *   <li>Existing tokens can still be decrypted with old keys</li>
      *   <li>Old keys remain in storage but are marked inactive</li>
+     *   <li>The replaced key expires when no token encrypted with it can be valid any more</li>
      *   <li>If autoCleanup is enabled, expired keys are deleted</li>
      * </ul>
+     *
+     * <p>An error while the old keys are deactivated, the provider is refreshed or the expiry is set
+     * is thrown although the new key is stored. The next rotation completes what is missing. A failed
+     * cleanup is only logged.</p>
      *
      * <p>Race condition protection:</p>
      * <p>Uses initializationMarker with unique constraint to prevent duplicate key creation
      * in distributed environments. The marker is based on the current active key version,
      * ensuring all servers attempting the same rotation use the same marker value.
      * If another server wins the race, this method logs a warning and returns null
-     * instead of throwing an exception.</p>
+     * instead of throwing an exception. A key that the store refuses although it shows no rotation
+     * of another server is an error and is thrown.</p>
+     *
+     * <p>Call it outside a transaction, since the check after a refused save has to see what another
+     * server has written.</p>
      *
      * @return The new key version identifier, or null if another server already rotated
      */
@@ -162,13 +206,8 @@ public class JweKeyRotationService {
         log.info("Starting JWE key rotation...");
 
         try {
-            // Clean up expired keys first if auto-cleanup is enabled
-            if (autoCleanup) {
-                int deleted = cleanupExpiredKeys();
-                if (deleted > 0) {
-                    log.info("Cleaned up {} expired JWE key(s)", deleted);
-                }
-            }
+            // First of all: once deactivated, a key past an expiry looks like one that may be deleted
+            removeExpiryOfActiveKeys();
 
             // Determine marker for race condition protection
             String marker = initMarker;
@@ -187,6 +226,9 @@ public class JweKeyRotationService {
                     });
             }
 
+            // Read after the marker: when another server rotates in between, the marker is taken
+            List<JweKeyData> previousKeys = keyStore.findAll();
+
             // Generate new RSA key pair
             KeyPairGenerator keyGen = KeyPairGenerator.getInstance("RSA");
             keyGen.initialize(rsaKeySize);
@@ -195,7 +237,8 @@ public class JweKeyRotationService {
             // Create version identifier using timestamp + UUID suffix for uniqueness
             // This prevents version collision even if two servers rotate at the same millisecond
             String uniqueSuffix = UUID.randomUUID().toString().substring(0, 8);
-            String newVersion = KEY_VERSION_PREFIX + System.currentTimeMillis() + "-" + uniqueSuffix;
+            Instant createdAt = clock.instant();
+            String newVersion = KEY_VERSION_PREFIX + createdAt.toEpochMilli() + "-" + uniqueSuffix;
 
             // Encode keys to Base64
             String publicKeyBase64 = Base64.getEncoder().encodeToString(
@@ -207,19 +250,14 @@ public class JweKeyRotationService {
             String encryptedPublicKey = encryptionService.encrypt(publicKeyBase64).getData();
             String encryptedPrivateKey = encryptionService.encrypt(privateKeyBase64).getData();
 
-            // Calculate key expiration time
-            // expiresAt = now + max token lifetime + buffer
-            Instant now = Instant.now();
-            Instant expiresAt = now.plusSeconds(maxTokenLifetimeSeconds + bufferSeconds);
-
             // Prepare key data for storage with marker for race condition protection
+            // An active key has no expiry: how long it is needed is known once it is replaced
             JweKeyData keyData = JweKeyData.builder()
                 .version(newVersion)
                 .encryptedPublicKey(encryptedPublicKey)
                 .encryptedPrivateKey(encryptedPrivateKey)
                 .active(true)
-                .createdAt(now)
-                .expiresAt(expiresAt)
+                .createdAt(createdAt)
                 .initializationMarker(marker)
                 .build();
 
@@ -227,28 +265,80 @@ public class JweKeyRotationService {
             // This order ensures that if save fails (e.g., unique constraint violation),
             // the existing active key remains active and service continues uninterrupted.
             // If we deactivated first and save failed, there would be no active key.
-            keyStore.save(keyData);
+            try {
+                keyStore.save(keyData);
+            } catch (Exception e) {
+                // A database may refuse the key for a reason of its own with the same SQL state, such as a
+                // column that must not be null, so the store has to show the rotation of the other server
+                if (isUniqueConstraintViolation(e) && isRotatedByAnother(marker)) {
+                    log.warn("JWE key rotation skipped - another server already completed rotation (marker constraint violation)");
+                    // Refresh cache to pick up the key created by the other server
+                    keyProvider.refresh();
+                    return null;
+                }
+                throw e;
+            }
             keyStore.deactivateAllExcept(newVersion);
 
-            // Refresh provider cache to pick up new key
+            // Refresh provider cache before the steps below, so that the new key is used even if they fail
             keyProvider.refresh();
 
-            log.info("JWE key rotation completed, new version: {}, expires at: {}", newVersion, expiresAt);
+            expireReplacedKeys(previousKeys);
+            if (autoCleanup) {
+                cleanupExpiredKeys();
+            }
+
+            log.info("JWE key rotation completed, new version: {}", newVersion);
             return newVersion;
 
         } catch (NoSuchAlgorithmException e) {
             throw new JweKeyException("RSA algorithm not available", e);
         } catch (Exception e) {
-            // Check if this is a unique constraint violation (another server won the race)
-            if (isUniqueConstraintViolation(e)) {
-                log.warn("JWE key rotation skipped - another server already completed rotation (marker constraint violation)");
-                // Refresh cache to pick up the key created by the other server
-                keyProvider.refresh();
-                return null;
-            }
-            log.error("JWE key rotation failed", e);
+            log.error("JWE key rotation failed: {}", traceWithoutMessages(e));
             throw new JweKeyException("Failed to rotate JWE key", e);
         }
+    }
+
+    /**
+     * Takes the expiry off every active key that has one. Earlier releases gave a key its expiry
+     * when it was created, so the active one can be past it.
+     */
+    private void removeExpiryOfActiveKeys() {
+        for (JweKeyData key : keyStore.findAll()) {
+            if (key.isActive() && key.getExpiresAt() != null) {
+                keyStore.expireAt(key.getVersion(), null);
+            }
+        }
+    }
+
+    /**
+     * Sets the expiry of the keys that no longer encrypt tokens, counted from now.
+     *
+     * @param previousKeys Keys as stored before the new one was saved
+     */
+    private void expireReplacedKeys(List<JweKeyData> previousKeys) {
+        Instant expiresAt = clock.instant().plusSeconds((long) maxTokenLifetimeSeconds + bufferSeconds);
+        for (JweKeyData key : previousKeys) {
+            // An inactive key without an expiry was left by a rotation that did not get this far
+            if (key.isActive() || key.getExpiresAt() == null) {
+                keyStore.expireAt(key.getVersion(), expiresAt);
+                log.debug("JWE key {} replaced, expires at: {}", key.getVersion(), expiresAt);
+            }
+        }
+    }
+
+    /**
+     * Checks if the store shows that another server has made the rotation.
+     *
+     * @param marker The marker of this rotation
+     * @return true if there is a key with the same marker, or a current key other than the one the marker
+     *         was made of
+     */
+    private boolean isRotatedByAnother(String marker) {
+        return keyStore.findAll().stream().anyMatch(key -> marker.equals(key.getInitializationMarker()))
+            || keyStore.findCurrent()
+                .filter(current -> !marker.equals(ROTATION_MARKER_PREFIX + current.getVersion()))
+                .isPresent();
     }
 
     /**
@@ -287,16 +377,37 @@ public class JweKeyRotationService {
     }
 
     /**
+     * The class names of an exception and its causes with their stack frames. The message of a database can
+     * quote the refused row, which holds the encrypted keys.
+     */
+    private static String traceWithoutMessages(Throwable error) {
+        StringBuilder trace = new StringBuilder();
+        // A chain of causes may lead back to one of its own
+        Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (Throwable cause = error; cause != null && seen.add(cause); cause = cause.getCause()) {
+            trace.append(cause == error ? "" : "\nCaused by: ").append(cause.getClass().getName());
+            for (StackTraceElement frame : cause.getStackTrace()) {
+                trace.append("\n\tat ").append(frame);
+            }
+        }
+        return trace.toString();
+    }
+
+    /**
      * Cleans up expired keys from storage.
      * Keys are considered expired when their expiresAt is before the current time.
+     * The active key is never deleted: an expiry stored with it is taken off first.
      *
      * <p>This method is called automatically during rotation if autoCleanup is enabled,
-     * but can also be called manually for scheduled cleanup.</p>
+     * but can also be called manually for scheduled cleanup. An error is logged and not thrown;
+     * the next cleanup tries again.</p>
      *
-     * @return Number of keys deleted
+     * @return Number of keys deleted, 0 after an error
      */
     public int cleanupExpiredKeys() {
         try {
+            removeExpiryOfActiveKeys();
+
             int deleted = keyStore.deleteExpired();
             if (deleted > 0) {
                 // Refresh provider cache to remove expired keys from memory
@@ -305,7 +416,7 @@ public class JweKeyRotationService {
             }
             return deleted;
         } catch (Exception e) {
-            log.warn("Failed to cleanup expired JWE keys: {}", e.getMessage());
+            log.warn("Failed to cleanup expired JWE keys: {}", traceWithoutMessages(e));
             return 0;
         }
     }
@@ -322,6 +433,9 @@ public class JweKeyRotationService {
      *
      * <p>This method never throws exceptions - all errors are logged and handled gracefully
      * to prevent application startup failures in distributed environments.</p>
+     *
+     * <p>Call it outside a transaction, since the check after a refused save has to see what another
+     * server has written.</p>
      *
      * @return true if initial key was created, false if keys already exist or another server created it
      */
@@ -344,7 +458,8 @@ public class JweKeyRotationService {
                     return false;
                 }
                 // Log error but don't throw - allow application to start
-                log.error("Failed to initialize JWE key, but continuing application startup: {}", e.getMessage());
+                log.error("Failed to initialize JWE key, but continuing application startup: {}",
+                    traceWithoutMessages(e));
                 return false;
             }
         }

@@ -38,6 +38,10 @@ dependencies {
     compileOnly 'net.javacrumbs.shedlock:shedlock-spring:5.10.0'
     compileOnly 'net.javacrumbs.shedlock:shedlock-provider-jdbc-template:5.10.0'
 
+    // AWS S3 SDK (optional - for the S3 key store)
+    compileOnly platform("software.amazon.awssdk:bom:${awsSdkVersion}")
+    compileOnly 'software.amazon.awssdk:s3'
+
     // Lombok
     compileOnly 'org.projectlombok:lombok'
     annotationProcessor 'org.projectlombok:lombok'
@@ -49,6 +53,9 @@ dependencies {
     testImplementation 'org.springframework.boot:spring-boot-starter-test'
     testImplementation 'org.springframework.cloud:spring-cloud-starter-vault-config:4.1.0'
     testImplementation 'net.javacrumbs.shedlock:shedlock-spring:5.10.0'
+    testImplementation platform("software.amazon.awssdk:bom:${awsSdkVersion}")
+    testImplementation 'software.amazon.awssdk:s3'
+    testRuntimeOnly 'com.h2database:h2'
 }
 
 bootJar {

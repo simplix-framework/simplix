@@ -73,7 +73,7 @@ public class SimpleKeyProvider extends AbstractKeyProvider {
             return cached;
         }
 
-        log.warn("⚠ Unknown key version requested: {}. Returning current key.", version);
+        log.warn("⚠ Unknown key version requested: {}. Returning current key.", nameOf(version));
         return getCurrentKey();
     }
 

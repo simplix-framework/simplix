@@ -14,11 +14,13 @@ import dev.simplecore.simplix.auth.audit.TokenAuditEvent;
 import dev.simplecore.simplix.auth.audit.TokenAuditEventPublisher;
 import dev.simplecore.simplix.auth.audit.TokenFailureReason;
 import dev.simplecore.simplix.auth.exception.TokenValidationException;
+import dev.simplecore.simplix.auth.exception.UnavailableCause;
 import dev.simplecore.simplix.auth.jwe.provider.JweKeyProvider;
 import dev.simplecore.simplix.auth.jwe.provider.StaticJweKeyProvider;
 import dev.simplecore.simplix.auth.properties.SimpliXAuthProperties;
 import dev.simplecore.simplix.auth.service.TokenBlacklistService;
 import dev.simplecore.simplix.core.exception.ErrorCode;
+import dev.simplecore.simplix.core.exception.SimpliXGeneralException;
 import jakarta.annotation.PostConstruct;
 import lombok.AllArgsConstructor;
 import lombok.Getter;
@@ -53,6 +55,7 @@ import java.time.ZonedDateTime;
 import java.util.Date;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 
 @Slf4j
@@ -65,6 +68,7 @@ public class SimpliXJweTokenProvider {
     private final TokenBlacklistService blacklistService;
     private final JweKeyProvider jweKeyProvider;
     private final ObjectProvider<TokenAuditEventPublisher> auditPublisherProvider;
+    /** The static key of the properties. Null when the keys come from the provider alone. */
     private RSAEncrypter encrypter;
     private RSADecrypter decrypter;
 
@@ -198,9 +202,6 @@ public class SimpliXJweTokenProvider {
     public void init() throws JOSEException, ParseException {
         // Check if JweKeyProvider is available and configured (key-rolling mode)
         if (jweKeyProvider != null && jweKeyProvider.isConfigured()) {
-            KeyPair keyPair = jweKeyProvider.getCurrentKeyPair();
-            this.encrypter = new RSAEncrypter((RSAPublicKey) keyPair.getPublic());
-            this.decrypter = new RSADecrypter((RSAPrivateKey) keyPair.getPrivate());
             log.info("JweTokenProvider initialized with {} (version: {})",
                 jweKeyProvider.getName(), jweKeyProvider.getCurrentVersion());
             return;
@@ -267,14 +268,15 @@ public class SimpliXJweTokenProvider {
     }
 
     private String createToken(String subject, Date expirationTime, String clientIp, String userAgent, String tokenType) throws JOSEException {
-        // Ensure encrypter is available (may be initialized lazily in key-rolling mode)
-        if (encrypter == null && jweKeyProvider != null && jweKeyProvider.isConfigured()) {
-            KeyPair keyPair = jweKeyProvider.getCurrentKeyPair();
-            this.encrypter = new RSAEncrypter((RSAPublicKey) keyPair.getPublic());
-            this.decrypter = new RSADecrypter((RSAPrivateKey) keyPair.getPrivate());
+        String kid = null;
+        RSAEncrypter tokenEncrypter = encrypter;
+        if (jweKeyProvider != null && jweKeyProvider.isConfigured()) {
+            // The current version can change at any time, so the key is taken by the version read here
+            kid = jweKeyProvider.getCurrentVersion();
+            tokenEncrypter = new RSAEncrypter((RSAPublicKey) jweKeyProvider.getKeyPair(kid).getPublic());
         }
 
-        if (encrypter == null) {
+        if (tokenEncrypter == null) {
             throw new IllegalStateException("JWE encrypter not initialized. Check key configuration.");
         }
 
@@ -289,8 +291,6 @@ public class SimpliXJweTokenProvider {
             .build();
 
         // Build header with kid (Key ID) for multi-key support
-        String kid = jweKeyProvider != null ? jweKeyProvider.getCurrentVersion() : null;
-
         JWEHeader.Builder headerBuilder = new JWEHeader.Builder(
             JWEAlgorithm.parse(properties.getJwe().getAlgorithm()),
             EncryptionMethod.parse(properties.getJwe().getEncryptionMethod()));
@@ -302,11 +302,20 @@ public class SimpliXJweTokenProvider {
         JWEHeader header = headerBuilder.build();
 
         EncryptedJWT jwt = new EncryptedJWT(header, claims);
-        jwt.encrypt(encrypter);
+        jwt.encrypt(tokenEncrypter);
 
         return jwt.serialize();
     }
 
+    /**
+     * Issues a new token pair for a refresh token and sets the account as the current authentication.
+     * The account is loaded and the new tokens are created before the old refresh token is blacklisted,
+     * so a refresh that failed there can be repeated with the same token.
+     *
+     * @throws TokenValidationException if the refresh token or its account cannot be used
+     * @throws SimpliXGeneralException  with {@link ErrorCode#EXT_SERVICE_UNAVAILABLE} while a service the
+     *                                  refresh needs is unavailable, such as the key of an encrypted column
+     */
     public TokenResponse refreshTokens(String refreshToken, String remoteAddr, String userAgent) {
         String username = null;
         String oldJti = null;
@@ -348,6 +357,8 @@ public class SimpliXJweTokenProvider {
                 );
             }
 
+            UserDetails userDetails = userDetailsService.loadUserByUsername(username);
+
             // Generate new token pair
             TokenResponse tokens = createTokenPair(
                 username,
@@ -382,7 +393,6 @@ public class SimpliXJweTokenProvider {
             }
 
             // Set new authentication
-            UserDetails userDetails = userDetailsService.loadUserByUsername(username);
             Authentication authentication = new UsernamePasswordAuthenticationToken(
                 userDetails,
                 null,
@@ -399,6 +409,13 @@ public class SimpliXJweTokenProvider {
             SecurityContextHolder.clearContext();
             throw ex;
         } catch (Exception ex) {
+            Optional<SimpliXGeneralException> unavailable = UnavailableCause.of(ex);
+            if (unavailable.isPresent()) {
+                // The token is not at fault, so this is no failed refresh
+                SecurityContextHolder.clearContext();
+                throw unavailable.get();
+            }
+
             // Audit: Token refresh failed (for non-validation errors)
             publishRefreshFailed(username, oldJti, TokenFailureReason.UNKNOWN, remoteAddr, userAgent, ex.getMessage());
 
@@ -423,8 +440,11 @@ public class SimpliXJweTokenProvider {
             KeyPair keyPair = jweKeyProvider.getKeyPair(kid);
             tokenDecrypter = new RSADecrypter((RSAPrivateKey) keyPair.getPrivate());
         } else {
-            // Fall back to default decrypter (legacy tokens without kid)
+            // Fall back to the static key (legacy tokens without kid)
             if (decrypter == null) {
+                if (jweKeyProvider != null && jweKeyProvider.isConfigured()) {
+                    throw new JOSEException("Token has no key ID");
+                }
                 throw new IllegalStateException("JWE decrypter not initialized. Check key configuration.");
             }
             tokenDecrypter = this.decrypter;
@@ -496,6 +516,14 @@ public class SimpliXJweTokenProvider {
         }
     }
 
+    /**
+     * Validates an access token.
+     *
+     * @return true if the token can be used
+     * @throws TokenValidationException if it cannot be used
+     * @throws SimpliXGeneralException  with {@link ErrorCode#EXT_SERVICE_UNAVAILABLE} while the key that
+     *                                  decrypts it is unavailable
+     */
     public boolean validateToken(String token, String remoteAddr, String userAgent) {
         String username = null;
         String jti = null;
@@ -640,6 +668,11 @@ public class SimpliXJweTokenProvider {
         } catch (TokenValidationException e) {
             throw e;  // Pass through custom exceptions (already audited)
         } catch (Exception e) {
+            Optional<SimpliXGeneralException> unavailable = UnavailableCause.of(e);
+            if (unavailable.isPresent()) {
+                throw unavailable.get();
+            }
+
             // Audit: Malformed or unparseable token
             publishValidationFailed(username, jti, TokenFailureReason.MALFORMED_TOKEN,
                 remoteAddr, userAgent, "access");
@@ -778,6 +811,11 @@ public class SimpliXJweTokenProvider {
         } catch (TokenValidationException e) {
             throw e;
         } catch (Exception e) {
+            Optional<SimpliXGeneralException> unavailable = UnavailableCause.of(e);
+            if (unavailable.isPresent()) {
+                throw unavailable.get();
+            }
+
             publishValidationFailed(username, jti, TokenFailureReason.MALFORMED_TOKEN,
                 remoteAddr, userAgent, "refresh");
 

@@ -77,6 +77,8 @@ application:
 
 속성은 `simplix`가 아닌 `application.license` 아래에 있습니다. `api.version.prefix`는 애플리케이션의 API 접두어입니다. 모듈은 라이선스가 유효하지 않은 동안에도 로그인과 라이선스 엔드포인트에 접근할 수 있도록 이 값을 사용합니다. `product-key-prefix`는 이 제품군 제품 키의 앞부분이며 키의 체크섬 계산에 포함됩니다. 실행 중에도 라이선스를 다시 검증하도록 애플리케이션에 `@EnableScheduling`을 추가하세요.
 
+simplix-encryption의 `rotating` 프로바이더를 사용하고 등록 정보를 데이터베이스에 보관한다면 `license_registration` 테이블의 `KeyUsage`를 등록하세요. 등록하지 않으면 키를 교체한 뒤 암호화한 컬럼에 필요한 키가 삭제됩니다. 등록 방법은 [키 교체](../../../simplix-encryption/docs/ko/rotating-keys.md#키를-사용하는-데이터-등록)에서 설명합니다.
+
 ## 5단계. 시작과 라이선스 등록
 
 라이선스를 등록하기 전의 상태는 `NOT_ACTIVATED`입니다. 로그인, 라이선스 엔드포인트 등 [라이선스 강제 적용](./enforcing-the-license.md)에 정리된 경로를 제외하고 API는 상태 403으로 응답합니다. 로그인한 뒤 활성화하세요.

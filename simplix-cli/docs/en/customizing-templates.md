@@ -66,13 +66,12 @@ To generate a component from a template with a path of your own, name it under `
 
 ## Call a class of your application
 
-A built-in template never imports a class of your application. Where generated code needs one (a helper that formats counts, your message utility), you name the class under `supportClasses` and the template asks for it by key.
+A built-in template never imports a class of your application. Where generated code needs one (a helper that formats counts), you name the class under `supportClasses` and the template asks for it by key.
 
 ```json
 {
   "supportClasses": {
-    "searchFigures": "com.example.library.app.search.ListFigures",
-    "messages": "com.example.library.app.util.MessageUtils"
+    "searchFigures": "com.example.library.app.search.ListFigures"
   }
 }
 ```

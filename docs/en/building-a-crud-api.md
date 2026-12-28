@@ -175,6 +175,17 @@ An error fills `message`, `errorCode` and `errorDetail`. The same request withou
 }
 ```
 
+A read, an update or a delete of a record that does not exist is answered with status 404. `notFoundMessageKey` in the entity yml names a message of your bundles to answer instead of `Author not found`.
+
+```json
+{
+  "type" : "ERROR",
+  "message" : "Author not found",
+  "timestamp" : "<time with zone>",
+  "errorCode" : "GEN_NOT_FOUND"
+}
+```
+
 ### Permissions
 
 Each endpoint is guarded by `@PreAuthorize("hasPermission('CATALOG', '<action>')")`. Spring Security answers `hasPermission` through a `PermissionEvaluator` bean, which your application provides: it decides whether the current user may perform the action in the group. Without that bean every call is answered with 403. [Securing an application](./securing-an-application.md) shows one.

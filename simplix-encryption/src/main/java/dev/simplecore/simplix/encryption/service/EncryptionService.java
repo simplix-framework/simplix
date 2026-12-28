@@ -1,6 +1,9 @@
 package dev.simplecore.simplix.encryption.service;
 
 import dev.simplecore.simplix.encryption.provider.KeyProvider;
+import dev.simplecore.simplix.encryption.provider.VersionedKey;
+import dev.simplecore.simplix.encryption.rotating.KeyDeclaredMissingException;
+import dev.simplecore.simplix.encryption.rotating.KeyUnavailableException;
 import lombok.Data;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
@@ -70,8 +73,8 @@ public class EncryptionService {
         }
 
         try {
-            SecretKey key = keyProvider.getCurrentKey();
-            String version = keyProvider.getCurrentVersion();
+            VersionedKey current = keyProvider.current();
+            String version = current.version();
 
             // Generate random IV
             byte[] iv = new byte[IV_LENGTH];
@@ -80,7 +83,7 @@ public class EncryptionService {
             // Initialize cipher
             Cipher cipher = Cipher.getInstance(ALGORITHM);
             GCMParameterSpec spec = new GCMParameterSpec(TAG_LENGTH, iv);
-            cipher.init(Cipher.ENCRYPT_MODE, key, spec);
+            cipher.init(Cipher.ENCRYPT_MODE, current.key(), spec);
 
             // Encrypt
             byte[] cipherText = cipher.doFinal(plainText.getBytes(StandardCharsets.UTF_8));
@@ -92,6 +95,8 @@ public class EncryptionService {
 
             return new EncryptedData(combined, version);
 
+        } catch (KeyUnavailableException e) {
+            throw e;
         } catch (Exception e) {
             log.error("Encryption failed", e);
             throw new EncryptionException("Failed to encrypt data", e);
@@ -103,6 +108,8 @@ public class EncryptionService {
      *
      * @param encryptedData Data in format version:iv:ciphertext
      * @return Decrypted plain text
+     * @throws KeyUnavailableException     while the key cannot be provided
+     * @throws KeyDeclaredMissingException when the key is lost and declared missing
      */
     public String decrypt(String encryptedData) {
         if (encryptedData == null || encryptedData.isEmpty()) {
@@ -136,11 +143,18 @@ public class EncryptionService {
             byte[] plainBytes = cipher.doFinal(cipherText);
             return new String(plainBytes, StandardCharsets.UTF_8);
 
+        } catch (KeyUnavailableException | KeyDeclaredMissingException e) {
+            throw e;
         } catch (Exception e) {
-            log.error("Decryption failed for data: {}",
-                encryptedData.substring(0, Math.min(20, encryptedData.length())) + "...", e);
+            // Without the messages of the error, which may quote the value: it can be plain text with a colon
+            log.error("Decryption failed, key version {}: {}", versionToLog(encryptedData), e.getClass().getName());
             throw new DecryptionException("Failed to decrypt data", e);
         }
+    }
+
+    private static String versionToLog(String data) {
+        String[] parts = data.split(DELIMITER);
+        return parts.length == 3 && parts[0].matches("v[0-9]+") ? parts[0] : "unknown";
     }
 
     /**

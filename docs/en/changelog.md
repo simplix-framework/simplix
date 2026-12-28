@@ -9,6 +9,15 @@ The notable changes of SimpliX. An entry that links a GitHub commit shows the ch
 ### 2026-12
 
 #### New features
+- **Encryption keys that are replaced while the application runs (simplix-encryption)**
+  - `simplix.encryption.provider: rotating` keeps the keys in an S3 bucket or a directory (`simplix.encryption.rotating.store`), in any profile. The start makes the first key, every instance polls the store, and all instances write with a new key from the same moment on
+  - Keys belong to a purpose with a rule: `convert` moves the data to the new key and deletes the old one, `keep` leaves the data with the key it was made with. The purpose `encryption` exists by default
+  - `KeyRotation` replaces a key by its age or at once, and `KeyMaintenance` converts the data and deletes unused keys. The application calls both from its own jobs and registers a `KeyUsage` for the data of each key
+  - `KeyedHasher` computes an HMAC-SHA256 with the key of a purpose, for a column rows are searched by
+  - `KeyRestore` brings back a deleted key or a lost version record. The application does not start when rows name a key the store lacks; `simplix.encryption.rotating.allow-missing` starts it without a key that is lost for good
+  - `KeyEvent` reports an unavailable store, missing, replaced and deleted keys, and failed jobs. A start that is refused for a missing key reports it first. While no key is available, encrypting and decrypting fails with a `KeyUnavailableException`, whose error code stands for 503
+  - `KeyProvider.current()` returns the current key and its version in one call. A provider of your own needs no change
+
 - **PostgreSQL as the stream broker (simplix-stream)**
   - `simplix.stream.distributed.broker: POSTGRES` passes stream data between instances with `LISTEN`/`NOTIFY` on the application's `DataSource`, and elects the collecting instance with advisory locks; no other server is needed
   - Each instance listens on one connection of the pool and listens again every 5 seconds after that connection is lost; a `DataSource` that is not PostgreSQL refuses to start
@@ -44,6 +53,41 @@ The notable changes of SimpliX. An entry that links a GitHub commit shows the ch
   - The local store ignores the value. The record `FileProcessingRequest` has an eighth component, and its seven-argument constructor still builds a request without a `Cache-Control`
 
 #### Fixes
+- **A token request is answered with 503 while a key is unavailable (simplix-auth)**
+  - The token filter, `/auth/token/issue` and `/auth/token/refresh` answered 401 when the key of an encrypted column or of a login key could not be read, so clients signed their users out during an outage. They now answer 503 with `EXT_SERVICE_UNAVAILABLE` and the default message; the reason is in the log only
+  - The refresh token is revoked only after the new tokens were made, so it stays usable after a 503. A session that exists keeps its user until tokens were issued, and the failure handler of a login attempt is not called
+  - `UnavailableCause.of(exception)` finds such a cause in an exception, for a handler of the application
+  - Upgrading: a client keeps its tokens after a 503 and repeats the request later, instead of signing the user out
+
+- **A login key stays until its last token has expired (simplix-auth)**
+  - `JweKeyRotationService` set the expiry of a key when it was created, so a cleanup could delete a replaced key whose tokens were still valid. The active key now has no expiry, and a replaced one expires the refresh token lifetime plus `retention.buffer-seconds` after its replacement
+  - `DatabaseJweKeyProvider.refresh()` uses the newest active key for new tokens and keeps the keys it holds when one cannot be decrypted at the moment. `cleanupExpiredKeys()` never deletes the active key, a failed cleanup no longer fails the rotation, and a rotation that was cut off is completed by the next one
+  - Upgrading: the column `expires_at` has to accept `null`, and the column `initialization_marker` has to hold 33 characters. A `JweKeyStore` whose `save` only inserts overrides the new method `expireAt(version, expiresAt)`. Call `refresh()` on every instance more often than `buffer-seconds`
+  - A key that was replaced before the upgrade keeps the expiry it has
+  - `rotateKey()` took every refusal of the new row for the rotation of another instance and returned `null`, also when `expires_at` did not accept `null`. It now returns `null` only when the store shows the key of the other instance, and throws a `JweKeyException` for any other refusal
+
+- **The encryption converters encrypt every value (simplix-encryption)**
+  - `AesEncryptionConverter` and `AesEncryptionBytesConverter` judged by the look of a value whether it was encrypted already, and stored it unencrypted when they took it for ciphertext. They now encrypt every value that is not empty. Reading is unchanged
+  - Upgrading: this changes the behaviour for code that hands a converter a value it has encrypted with `EncryptionService`. Such a value is now stored encrypted twice, and the entity holds the ciphertext after a read. Give the converter the plain value, or remove the converter from the column
+
+- **The application does not start when the encryption service cannot be created (simplix-encryption)**
+  - Hibernate creates `AesEncryptionConverter` and `AesEncryptionBytesConverter` while the entity manager factory is built, and the encryption service was created with them. When that failed, for example because the key store could not be read for a moment, Hibernate went on with a converter that had no service. The application started, and every value of that converter failed with `Encryption service not initialized` until a restart
+  - A converter now asks the application context for the service with the first value it converts, so a service that cannot be created stops the start. A `KeyProvider` of the application that needs the entity manager factory led to the same state and now works
+  - Spring no longer calls `setEncryptionService`. The method stays for a converter created by hand, and the service it is given takes precedence
+
+- **The log shows nothing of a value that cannot be decrypted (simplix-encryption)**
+  - `EncryptionService.decrypt` logged the first 20 characters of such a value, which is personal data when the column holds plain text. The log line now names the key version, or `unknown` when the value has none, and the class of the exception
+
+- **The log of a failed login key rotation holds no stored key (simplix-auth)**
+  - `JweKeyRotationService` logged the message of an exception of the store. A database can quote the refused row in it, as PostgreSQL does, and this row holds the encrypted login keys. The log lines of a failed rotation, cleanup or initialization now name the classes of the exception and its causes with their stack frames, without a message
+  - The exception `rotateKey()` throws is unchanged and still has the exception of the store as its cause, so an application that logs it logs the message too
+
+- **A generated controller answers a missing record with 404 (`@simplix-boot/cli`)**
+  - The read, the edit form, the update and the delete of a record that does not exist were answered with status 200 and `type` `FAILURE`, without a code, so a client could not tell a record that is gone from a request it may repeat. They now throw `SimpliXGeneralException` with `GEN_NOT_FOUND`, which is answered with status 404 and `type` `ERROR`. The edit page of a generated web controller answers the same instead of an internal server error
+  - A refusal of a generated tree service, such as the delete of a node that has children, reaches the exception handler with its own code and status. The controller turned it into a failure with status 200
+  - `notFoundMessageKey` of the entity yml is thrown as `{key}`, which the exception handler reads in the language of the request, so it no longer needs `supportClasses.messages`; no built-in template reads that key now, and a configuration that still sets it generates as before
+  - Upgrading: run `generate --force` and `promote` for each entity. A client that read `type` `FAILURE` of these requests reads the status 404 or `errorCode` instead
+
 - **Deleting a file deletes its thumbnails in S3 too (simplix-file)**
   - `S3FileStorageService.delete` removed the object alone, so every thumbnail `getThumbnail` had stored under `simplix.file.thumbnail.s3-prefix` stayed in the bucket after its image was deleted
   - `delete` lists the size folders under the thumbnail prefix once, deletes the file's key in every folder in one `DeleteObjects` request without asking whether it exists, and deletes the file last. The key layout `<s3-prefix>/<width>x<height>/<stored path>` is unchanged, so thumbnails stored before the upgrade are found

@@ -71,8 +71,7 @@ public class <%= classPrefix %>Service extends SimpliXBaseService<<%= entityName
 {
   "supportClasses": {
     "searchFigures": "com.example.library.app.search.ListFigures",
-    "localizedSearchParams": "com.example.library.app.search.LocalizedSearchParams",
-    "messages": "com.example.library.app.util.MessageUtils"
+    "localizedSearchParams": "com.example.library.app.search.LocalizedSearchParams"
   }
 }
 ```
@@ -80,10 +79,9 @@ public class <%= classPrefix %>Service extends SimpliXBaseService<<%= entityName
 | 키 | 필요한 경우 | 클래스가 제공하는 멤버 |
 |---|---|---|
 | `searchFigures` | yml에 `statusCounts`나 `aggregates`가 있거나, `timeAxisField`를 `figureScope`와 함께 쓸 때 | 중첩 타입 `ValueCountDTO`(`of(ValueCount)`)와 `AggregateValueDTO`(`of(AggregateValue)`, `empty(Aggregate)`), 정적 메서드 `scoped(Map)`과 `scoped(Optional)` |
-| `messages` | yml에 `notFoundMessageKey`가 있을 때 | 정적 메서드 `get(String)` |
 | `localizedSearchParams` | 다국어 파생 컬럼으로 검색과 정렬을 처리할 때 | 정적 메서드 `rewrite(Map, String...)` |
 
-`searchFigures`나 `messages`가 필요한 yml인데 키를 지정하지 않았으면 `generate`가 생성을 거부합니다. `localizedSearchParams`는 지정했을 때만 동작합니다. 엔티티에 `<name>I18n` 맵과 `<name>Search` 또는 `<name>Sort<Lang>` 파생 컬럼이 있으면 검색 DTO가 파생 컬럼을 대상으로 하고, 서비스가 검색 매개변수를 이 클래스로 변환합니다.
+`searchFigures`가 필요한 yml인데 키를 지정하지 않았으면 `generate`가 생성을 거부합니다. `localizedSearchParams`는 지정했을 때만 동작합니다. 엔티티에 `<name>I18n` 맵과 `<name>Search` 또는 `<name>Sort<Lang>` 파생 컬럼이 있으면 검색 DTO가 파생 컬럼을 대상으로 하고, 서비스가 검색 매개변수를 이 클래스로 변환합니다.
 
 템플릿에서 `supportClasses.find(key)`는 `{ fqn, name }` 또는 `undefined`를 돌려주고, `supportClasses.require(key, usedBy)`는 yml 이름과 키를 담은 메시지를 출력하며 렌더링을 중단합니다.
 
@@ -96,6 +94,7 @@ public class <%= classPrefix %>Service extends SimpliXBaseService<<%= entityName
 | `error.id.cannot.change` | 수정 요청의 식별자가 대상 레코드와 다를 때 서비스가 발생시키는 예외 |
 | `error.search.countFieldUnknown` | `statusCounts`에 없는 필드의 건수를 요청했을 때 서비스가 발생시키는 예외 |
 | `error.tree.circular.reference` | 노드를 자신의 하위로 옮기려 할 때 트리 서비스가 발생시키는 예외 |
+| yml의 `notFoundMessageKey` | 조회, 수정, 삭제하려는 레코드가 없을 때 컨트롤러가 발생시키는 예외 |
 | `entities.<엔티티>.<필드>` | DTO 필드의 `@FieldLabel` |
 
 ## 관련 문서
