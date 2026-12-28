@@ -274,8 +274,9 @@ None of the 1 stored JWE keys can be loaded. When the key they are encrypted wit
 노출된 암호화 키와 백업 등에서 얻은 `jwe_keys`의 사본이 있으면 로그인 키를 복호화할 수 있습니다. 로그인 키를 확보한 사람은 토큰을 읽을 수 있고, 애플리케이션이 유효한 것으로 처리하는 토큰을 임의의 사용자로 만들 수 있습니다. 암호화 키를 교체해도 유지 관리 작업은 같은 로그인 키를 새로 암호화할 뿐이므로 이 문제가 해결되지 않습니다. `rotateKey()`만 호출해도 마찬가지입니다. 애플리케이션은 활성 여부와 관계없이 저장소에 있는 모든 로그인 키로 토큰을 복호화합니다. 인스턴스의 메모리에 있는 로그인 키도 `refresh()`가 저장소에서 삭제된 것을 확인할 때까지 계속 사용합니다.
 
 1. 암호화 키를 교체하고 전환 시각까지 기다립니다. 새 로그인 키를 새 암호화 키로 저장하기 위해서입니다.
-2. 새 로그인 키를 생성하고 교체된 로그인 키를 삭제합니다. 이 단계를 실행하려면 `JweKeyStore`에 `deleteByVersion`이 구현되어 있어야 합니다.
+2. 저장된 로그인 키를 삭제하고 새 로그인 키를 생성합니다. 반드시 이 순서로, 한 트랜잭션에서 실행합니다. 이 단계를 실행하려면 `JweKeyStore`에 `deleteByVersion`이 구현되어 있고, 저장소가 이 트랜잭션에 참여해야 합니다.
 3. 모든 인스턴스에서 `refresh()`를 호출하거나 인스턴스를 재시작합니다. 그 전까지는 인스턴스가 교체된 로그인 키의 토큰을 계속 허용합니다.
+4. 모든 인스턴스에 반영된 뒤 사용자의 HTTP 세션을 삭제합니다. `simplix.auth.token.create-session-on-token-issue`(기본값 `true`)를 사용하면 토큰을 발급할 때마다 세션을 시작하며, 로그인 키를 교체해도 세션은 종료되지 않습니다.
 
 ```java
 @Component
@@ -285,22 +286,36 @@ public class LoginKeyReplacement {
     private final JweKeyRotationService rotationService;
     private final JweKeyStore keyStore;
     private final DatabaseJweKeyProvider keyProvider;
+    private final TransactionTemplate transaction;
 
     // Signs everybody out: no token of an earlier key is accepted afterwards
     public void replaceAll() {
-        rotationService.rotateKey();
-        String current = keyStore.findCurrent().orElseThrow().getVersion();
-        for (JweKeyData key : keyStore.findAll()) {
-            if (!key.getVersion().equals(current)) {
-                keyStore.deleteByVersion(key.getVersion());
-            }
+        try {
+            transaction.executeWithoutResult(status -> {
+                // The earlier keys first: no instance may hold one of them beside the new one
+                for (JweKeyData key : keyStore.findAll()) {
+                    keyStore.deleteByVersion(key.getVersion());
+                }
+                rotationService.rotateKey();
+                if (keyStore.findAll().size() != 1) {
+                    throw new IllegalStateException("Another instance made a login key at the same time");
+                }
+            });
+        } finally {
+            // Read within the transaction, which may have been rolled back
+            keyProvider.refresh();
         }
-        keyProvider.refresh();
     }
 }
 ```
 
-이 클래스는 2단계를 처리하고, 이 코드를 실행한 인스턴스의 3단계도 처리합니다. 다른 인스턴스는 위의 작업에서 `refresh()`를 호출할 때, 늦어도 5분 안에 반영합니다. 모든 사용자는 다시 로그인해야 합니다.
+이 클래스는 2단계를 처리하고, 이 코드를 실행한 인스턴스의 3단계도 처리합니다. 다른 인스턴스는 위의 작업에서 `refresh()`를 호출할 때, 늦어도 5분 안에 반영합니다. 그 전까지는 새 토큰도 교체된 로그인 키로 만들며, 이 토큰은 다른 인스턴스에서 거부합니다. 사용자가 바로 다시 로그인할 수 있게 하려면 `refresh()`를 더 자주 호출하세요. 모든 사용자는 다시 로그인해야 합니다.
+
+- 교체된 로그인 키와 새 로그인 키를 함께 보유한 인스턴스는 위조한 리프레시 토큰을 받아 새 로그인 키의 토큰을 발급합니다. 이 토큰은 교체가 끝난 뒤에도 유효합니다. 먼저 삭제하면 `rotateKey()`는 새 로그인 키만 읽고, 다른 인스턴스는 커밋하기 전의 키나 커밋한 뒤의 키 중 하나만 읽습니다.
+- 예외가 발생하면 트랜잭션을 롤백하고 이전 로그인 키를 유지하므로 로그인이 막히지 않습니다. 다시 호출하세요.
+- Spring Session을 데이터베이스에 저장한다면 4단계는 세션 테이블의 `DELETE`입니다. 반드시 커밋하세요. 커넥션 풀의 `auto-commit`이 꺼져 있으면 트랜잭션 밖에서 실행한 문장은 저장되지 않습니다.
+
+> ⚠ 교체된 로그인 키를 메모리에서 제거하는 순간에 처리 중이던 갱신 요청은 이전 리프레시 토큰을 이미 읽었으므로 새 로그인 키의 토큰으로 응답합니다. 이 응답을 막으려면 응답을 작성하기 전에 리프레시 토큰 헤더의 `kid`가 `keyProvider.getAvailableVersions()`에 있는지 확인하세요. 예를 들어 `SimpliXAuthTokenController`에 적용하는 `ResponseBodyAdvice`에서 확인하고, 없으면 `TokenValidationException`을 발생시킵니다.
 
 ### 암호화 키를 일시적으로 사용할 수 없을 때
 
