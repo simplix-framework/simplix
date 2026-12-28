@@ -26,7 +26,9 @@ public class ValidationFieldError {
     private String message;
 
     /**
-     * Optional: The rejected value that failed validation
+     * Optional: a value an application chooses to answer with a field error it raises itself.
+     * {@link SimpliXExceptionHandler} never fills it: the client holds what it sent, and a
+     * rejected value can be a password.
      */
     private Object rejectedValue;
 

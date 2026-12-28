@@ -5,7 +5,6 @@ import dev.simplecore.simplix.web.controller.SimpliXStandardApi;
 <%
 // The classes of the application this controller calls; the project configuration names them
 // under supportClasses.
-const messages = ymlConfig.notFoundMessageKey ? supportClasses.require('messages', 'notFoundMessageKey') : null;
 const searchFigures = (ymlConfig.statusCounts || []).length > 0 || (ymlConfig.aggregates || []).length > 0
     ? supportClasses.require('searchFigures', 'statusCounts or aggregates')
     : null;
@@ -24,6 +23,10 @@ if (defaultSort) {
         throw new Error(`${entityName}.yml defaultSort direction must be asc or desc, not ${sortDirection}`);
     }
 }
+// What a request for a record that does not exist throws. The exception handler answers it with
+// status 404 and reads a {key} in the language of the request, so no text is resolved here.
+const notFoundMessage = ymlConfig.notFoundMessageKey ? `{${ymlConfig.notFoundMessageKey}}` : `${entityName} not found`;
+const notFound = `new SimpliXGeneralException(ErrorCode.GEN_NOT_FOUND, "${notFoundMessage}", null)`;
 -%>
 <% if (defaultSort) { -%>
 import dev.simplecore.simplix.web.controller.SimpliXDefaultSort;
@@ -31,10 +34,9 @@ import dev.simplecore.simplix.web.controller.SimpliXDefaultSort;
 <% if ((ymlConfig.statusCounts || []).length > 0 || (ymlConfig.aggregates || []).length > 0 || ymlConfig.timeAxisField) { -%>
 import dev.simplecore.simplix.web.controller.SimpliXListFigures;
 <% } -%>
+import dev.simplecore.simplix.core.exception.ErrorCode;
+import dev.simplecore.simplix.core.exception.SimpliXGeneralException;
 import dev.simplecore.simplix.core.model.SimpliXApiResponse;
-<% if (ymlConfig.notFoundMessageKey) { -%>
-import <%= messages.fqn %>;
-<% } -%>
 import <%= packagePaths['dto'] %>.<%= classPrefix %>DTOs.*;
 import <%= entityPackage %>.<%= entityName %>;
 <% if (hasEmbeddedId) { %>
@@ -44,7 +46,6 @@ import java.util.stream.Collectors;
 import <%= packagePaths['service'] %>.<%= classPrefix %>Service;
 <% if (hasTreeEntity) { %>
 import <%= packagePaths['service'] %>.<%= classPrefix %>TreeService;
-import dev.simplecore.simplix.core.exception.SimpliXGeneralException;
 <% } %>
 import dev.simplecore.searchable.core.condition.SearchCondition;
 import dev.simplecore.searchable.openapi.annotation.SearchableParams;
@@ -155,7 +156,8 @@ public class <%= controllerName %> extends SimpliXBaseController<<%= entityName 
      * @param <%= field.name %> <%= field.comment %><% }); %><% } else { %>
      * @param <%= ymlConfig.idField %> the ID of the <%= entityName %> to update<% } %>
      * @param updateDto the DTO containing updated data
-     * @return response containing the updated <%= classPrefix %>DetailDTO, or failure if not found
+     * @return response containing the updated <%= classPrefix %>DetailDTO
+     * @throws SimpliXGeneralException with ErrorCode.GEN_NOT_FOUND if the <%= entityName %> does not exist
      */
     @PutMapping("/{<%= hasEmbeddedId ? embeddedIdFields.map(f => f.name).join('}__{') : ymlConfig.idField %>}")
     @Operation(summary = "Update <%= entityName %>", description = "Updates existing <%= entityName %>")
@@ -169,11 +171,11 @@ public class <%= controllerName %> extends SimpliXBaseController<<%= entityName 
 <% if (hasTreeEntity) { %>
         return treeService.findById(<%= ymlConfig.idField %>)
                 .map(entity -> SimpliXApiResponse.success(treeService.updateNode(entity, updateDto)))
-                .orElse(SimpliXApiResponse.failure(null, <%- ymlConfig.notFoundMessageKey ? messages.name + '.get("' + ymlConfig.notFoundMessageKey + '")' : '"' + entityName + ' not found"' %>));
+                .orElseThrow(() -> <%- notFound %>);
 <% } else { %>
         return service.findById(<%= ymlConfig.idField %>)
                 .map(entity -> SimpliXApiResponse.success(service.update(entity, updateDto)))
-                .orElse(SimpliXApiResponse.failure(null, <%- ymlConfig.notFoundMessageKey ? messages.name + '.get("' + ymlConfig.notFoundMessageKey + '")' : '"' + entityName + ' not found"' %>));
+                .orElseThrow(() -> <%- notFound %>);
 <% } %>
     }
 
@@ -203,7 +205,8 @@ public class <%= controllerName %> extends SimpliXBaseController<<%= entityName 
      *<% if (hasEmbeddedId) { %><% embeddedIdFields.forEach(function(field) { %>
      * @param <%= field.name %> <%= field.comment %><% }); %><% } else { %>
      * @param <%= ymlConfig.idField %> the ID of the <%= entityName %> to delete<% } %>
-     * @return response with success or failure message
+     * @return an empty success response
+     * @throws SimpliXGeneralException with ErrorCode.GEN_NOT_FOUND if the <%= entityName %> does not exist
      */
     @DeleteMapping("/{<%= hasEmbeddedId ? embeddedIdFields.map(f => f.name).join('}__{') : ymlConfig.idField %>}")
     @Operation(summary = "Delete <%= entityName %>", description = "Deletes <%= entityName %> by ID")
@@ -212,17 +215,14 @@ public class <%= controllerName %> extends SimpliXBaseController<<%= entityName 
         <% if (hasEmbeddedId) { %><%= idType %> <%= ymlConfig.idField %> = (new <%= embeddedIdType %>()).fromPathVariables(<%= embeddedIdFields.map(f => f.name).join(', ') %>);<% } %>
 <% if (hasTreeEntity) { %>
         if (!service.existsById(<%= ymlConfig.idField %>)) {
-            return SimpliXApiResponse.failure(null, <%- ymlConfig.notFoundMessageKey ? messages.name + '.get("' + ymlConfig.notFoundMessageKey + '")' : '"' + entityName + ' not found"' %>);
+            throw <%- notFound %>;
         }
-        try {
-            treeService.deleteNode(<%= ymlConfig.idField %>);
-            return SimpliXApiResponse.success(null, "<%= entityName %> deleted successfully");
-        } catch (SimpliXGeneralException e) {
-            return SimpliXApiResponse.failure(null, e.getMessage());
-        }
+        treeService.deleteNode(<%= ymlConfig.idField %>);
+
+        return SimpliXApiResponse.success(null, "<%= entityName %> deleted successfully");
 <% } else { %>
         if (!service.existsById(<%= ymlConfig.idField %>)) {
-            return SimpliXApiResponse.failure(null, <%- ymlConfig.notFoundMessageKey ? messages.name + '.get("' + ymlConfig.notFoundMessageKey + '")' : '"' + entityName + ' not found"' %>);
+            throw <%- notFound %>;
         }
         service.delete(<%= ymlConfig.idField %>);
 
@@ -235,7 +235,8 @@ public class <%= controllerName %> extends SimpliXBaseController<<%= entityName 
      *<% if (hasEmbeddedId) { %><% embeddedIdFields.forEach(function(field) { %>
      * @param <%= field.name %> <%= field.comment %><% }); %><% } else { %>
      * @param <%= ymlConfig.idField %> the ID of the <%= entityName %> to retrieve<% } %>
-     * @return response containing the <%= classPrefix %>DetailDTO, or failure if not found
+     * @return response containing the <%= classPrefix %>DetailDTO
+     * @throws SimpliXGeneralException with ErrorCode.GEN_NOT_FOUND if the <%= entityName %> does not exist
      */
     @GetMapping("/{<%= hasEmbeddedId ? embeddedIdFields.map(f => f.name).join('}__{') : ymlConfig.idField %>}")
     @Operation(summary = "Get <%= entityName %>", description = "Retrieves <%= entityName %> by ID")
@@ -247,7 +248,7 @@ public class <%= controllerName %> extends SimpliXBaseController<<%= entityName 
 
         return service.findById(<%= ymlConfig.idField %>, <%= classPrefix %>DetailDTO.class)
                 .map(result -> SimpliXApiResponse.success(result))
-                .orElse(SimpliXApiResponse.failure(null, <%- ymlConfig.notFoundMessageKey ? messages.name + '.get("' + ymlConfig.notFoundMessageKey + '")' : '"' + entityName + ' not found"' %>));
+                .orElseThrow(() -> <%- notFound %>);
     }
 
     /**
@@ -255,7 +256,8 @@ public class <%= controllerName %> extends SimpliXBaseController<<%= entityName 
      *<% if (hasEmbeddedId) { %><% embeddedIdFields.forEach(function(field) { %>
      * @param <%= field.name %> <%= field.comment %><% }); %><% } else { %>
      * @param <%= ymlConfig.idField %> the ID of the <%= entityName %> to retrieve<% } %>
-     * @return response containing the <%= classPrefix %>UpdateDTO, or failure if not found
+     * @return response containing the <%= classPrefix %>UpdateFormDTO
+     * @throws SimpliXGeneralException with ErrorCode.GEN_NOT_FOUND if the <%= entityName %> does not exist
      */
     @GetMapping("/{<%= hasEmbeddedId ? embeddedIdFields.map(f => f.name).join('}__{') : ymlConfig.idField %>}/edit")
     @Operation(summary = "Get <%= entityName %> for Update", description = "Retrieves <%= entityName %> by ID for update purposes")
@@ -267,7 +269,7 @@ public class <%= controllerName %> extends SimpliXBaseController<<%= entityName 
 
         return service.findById(<%= ymlConfig.idField %>, <%= classPrefix %>UpdateFormDTO.class)
                 .map(result -> SimpliXApiResponse.success(result))
-                .orElse(SimpliXApiResponse.failure(null, <%- ymlConfig.notFoundMessageKey ? messages.name + '.get("' + ymlConfig.notFoundMessageKey + '")' : '"' + entityName + ' not found"' %>));
+                .orElseThrow(() -> <%- notFound %>);
     }
 
     /**
@@ -299,12 +301,9 @@ public class <%= controllerName %> extends SimpliXBaseController<<%= entityName 
                 .map(compositeId -> (new <%= embeddedIdType %>()).fromCompositeId(compositeId))
                 .collect(Collectors.toList());<% } else { %>@RequestParam List<<%= idType %>> <%= ymlConfig.idField %>s) {<% } %>
 <% if (hasTreeEntity) { %>
-        try {
-            treeService.batchDeleteNodes(<%= ymlConfig.idField %>s);
-            return SimpliXApiResponse.success(null, "<%= entityName %>s deleted successfully");
-        } catch (SimpliXGeneralException e) {
-            return SimpliXApiResponse.failure(null, e.getMessage());
-        }
+        treeService.batchDeleteNodes(<%= ymlConfig.idField %>s);
+
+        return SimpliXApiResponse.success(null, "<%= entityName %>s deleted successfully");
 <% } else { %>
         service.batchDelete(<%= ymlConfig.idField %>s);
 
@@ -332,12 +331,8 @@ public class <%= controllerName %> extends SimpliXBaseController<<%= entityName 
     public SimpliXApiResponse<List<<%= classPrefix %>ListDTO>> updateTreeOrder(
             @RequestParam(required = false) <%= idType %> parentId,
             @RequestBody List<@Valid <%= classPrefix %>OrderUpdateDTO> orderUpdateDtos) {
-        try {
-            List<<%= classPrefix %>ListDTO> updatedEntities = treeService.updateOrders(parentId, orderUpdateDtos);
-            return SimpliXApiResponse.success(updatedEntities, "<%= entityName %> orders updated successfully");
-        } catch (SimpliXGeneralException e) {
-            return SimpliXApiResponse.failure(null, e.getMessage());
-        }
+        List<<%= classPrefix %>ListDTO> updatedEntities = treeService.updateOrders(parentId, orderUpdateDtos);
+        return SimpliXApiResponse.success(updatedEntities, "<%= entityName %> orders updated successfully");
     }
 <% } else { %>
 

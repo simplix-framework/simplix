@@ -3,6 +3,8 @@ package com.example.library.web.catalog.controller;
 import dev.simplecore.simplix.web.controller.SimpliXBaseController;
 import dev.simplecore.simplix.web.controller.SimpliXStandardApi;
 import dev.simplecore.simplix.web.controller.SimpliXDefaultSort;
+import dev.simplecore.simplix.core.exception.ErrorCode;
+import dev.simplecore.simplix.core.exception.SimpliXGeneralException;
 import dev.simplecore.simplix.core.model.SimpliXApiResponse;
 import com.example.library.web.catalog.dto.BookDTOs.*;
 import com.example.library.domain.catalog.entity.Book;
@@ -73,7 +75,8 @@ public class BookRestController extends SimpliXBaseController<Book, String> {
      *
      * @param bookId the ID of the Book to update
      * @param updateDto the DTO containing updated data
-     * @return response containing the updated BookDetailDTO, or failure if not found
+     * @return response containing the updated BookDetailDTO
+     * @throws SimpliXGeneralException with ErrorCode.GEN_NOT_FOUND if the Book does not exist
      */
     @PutMapping("/{bookId}")
     @Operation(summary = "Update Book", description = "Updates existing Book")
@@ -82,7 +85,7 @@ public class BookRestController extends SimpliXBaseController<Book, String> {
 
         return service.findById(bookId)
                 .map(entity -> SimpliXApiResponse.success(service.update(entity, updateDto)))
-                .orElse(SimpliXApiResponse.failure(null, "Book not found"));
+                .orElseThrow(() -> new SimpliXGeneralException(ErrorCode.GEN_NOT_FOUND, "Book not found", null));
 
     }
 
@@ -107,7 +110,8 @@ public class BookRestController extends SimpliXBaseController<Book, String> {
      * Deletes a Book by its ID.
      *
      * @param bookId the ID of the Book to delete
-     * @return response with success or failure message
+     * @return an empty success response
+     * @throws SimpliXGeneralException with ErrorCode.GEN_NOT_FOUND if the Book does not exist
      */
     @DeleteMapping("/{bookId}")
     @Operation(summary = "Delete Book", description = "Deletes Book by ID")
@@ -115,7 +119,7 @@ public class BookRestController extends SimpliXBaseController<Book, String> {
     public SimpliXApiResponse<Void> delete(@PathVariable String bookId) {
 
         if (!service.existsById(bookId)) {
-            return SimpliXApiResponse.failure(null, "Book not found");
+            throw new SimpliXGeneralException(ErrorCode.GEN_NOT_FOUND, "Book not found", null);
         }
         service.delete(bookId);
 
@@ -127,7 +131,8 @@ public class BookRestController extends SimpliXBaseController<Book, String> {
      * Retrieves a Book by its ID.
      *
      * @param bookId the ID of the Book to retrieve
-     * @return response containing the BookDetailDTO, or failure if not found
+     * @return response containing the BookDetailDTO
+     * @throws SimpliXGeneralException with ErrorCode.GEN_NOT_FOUND if the Book does not exist
      */
     @GetMapping("/{bookId}")
     @Operation(summary = "Get Book", description = "Retrieves Book by ID")
@@ -136,14 +141,15 @@ public class BookRestController extends SimpliXBaseController<Book, String> {
 
         return service.findById(bookId, BookDetailDTO.class)
                 .map(result -> SimpliXApiResponse.success(result))
-                .orElse(SimpliXApiResponse.failure(null, "Book not found"));
+                .orElseThrow(() -> new SimpliXGeneralException(ErrorCode.GEN_NOT_FOUND, "Book not found", null));
     }
 
     /**
      * Retrieves a Book for update purposes.
      *
      * @param bookId the ID of the Book to retrieve
-     * @return response containing the BookUpdateDTO, or failure if not found
+     * @return response containing the BookUpdateFormDTO
+     * @throws SimpliXGeneralException with ErrorCode.GEN_NOT_FOUND if the Book does not exist
      */
     @GetMapping("/{bookId}/edit")
     @Operation(summary = "Get Book for Update", description = "Retrieves Book by ID for update purposes")
@@ -152,7 +158,7 @@ public class BookRestController extends SimpliXBaseController<Book, String> {
 
         return service.findById(bookId, BookUpdateFormDTO.class)
                 .map(result -> SimpliXApiResponse.success(result))
-                .orElse(SimpliXApiResponse.failure(null, "Book not found"));
+                .orElseThrow(() -> new SimpliXGeneralException(ErrorCode.GEN_NOT_FOUND, "Book not found", null));
     }
 
     /**

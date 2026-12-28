@@ -188,7 +188,8 @@ public class SimpliXExceptionHandler<T> {
      * Answers a request whose handler method arguments failed validation: a constraint on a
      * parameter itself, or {@code @Valid} on the elements of a collection or map parameter such as
      * {@code @RequestBody List<@Valid ItemDTO>}. The response has the shape of a failed request
-     * body: status 400, the code {@code VAL_VALIDATION_FAILED} and one entry per failing field.
+     * body: status 400, the code {@code VAL_VALIDATION_FAILED} and one entry per failing field,
+     * with no rejected value.
      * A field of a collection element is named with its position, such as {@code [0].name}; an
      * element of a set has no position and is named by the field alone.
      */
@@ -208,7 +209,7 @@ public class SimpliXExceptionHandler<T> {
                 result.getResolvableErrors().forEach(error -> errors.add(new ValidationFieldError(
                     parameterName,
                     error.getDefaultMessage(),
-                    result.getArgument(),
+                    null,
                     constraintCode(error.getCodes()))));
             }
         }
@@ -238,7 +239,8 @@ public class SimpliXExceptionHandler<T> {
 
     /**
      * Builds the response entry of one failed field: the message with its placeholders filled or
-     * its key translated, the rejected value and the constraint name.
+     * its key translated, and the constraint name. The rejected value is left out: the client holds
+     * what it sent, and a rejected value can be a password.
      */
     private ValidationFieldError toValidationFieldError(String fieldName, FieldError error, Locale currentLocale) {
         String message = error.getDefaultMessage();
@@ -295,7 +297,7 @@ public class SimpliXExceptionHandler<T> {
         String code = constraintCode(error.getCodes());
 
         log.trace("Field validation - Field: {}, Message: {}, Code: {}", fieldName, message, code);
-        return new ValidationFieldError(fieldName, message, error.getRejectedValue(), code);
+        return new ValidationFieldError(fieldName, message, null, code);
     }
 
     private T validationFailedResponse(List<ValidationFieldError> errors, HttpServletRequest request) {
