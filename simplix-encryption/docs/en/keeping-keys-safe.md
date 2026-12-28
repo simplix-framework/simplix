@@ -170,13 +170,13 @@ A refused restore changes nothing and throws a `KeyRestoreException`, whose `rea
 | `VALUES_DIFFER` | several deleted keys of this version exist, and they are not the same |
 | `CHANGED_BY_ANOTHER` | another process wrote the version record at the same moment |
 
-An application that refuses to start cannot make the call. This class reads the same configuration without starting the application. It has to be in the deployed jar before the emergency, so add it now.
+An application that refuses to start cannot make the call. This class reads the same configuration without starting the application, and it also rotates a key at once when nobody can reach the application. It has to be in the deployed jar before the emergency, so add it now.
 
 ```java
 /** Reads the configuration of the application without starting it: no database, no web server, no other bean. */
 public class KeyCommand {
 
-    // <purpose> <version> restores a key, <purpose> alone the version record
+    // rotate <purpose> <current version>, restore <purpose> <version>, or restore <purpose> for the version record
     public static void main(String[] args) throws Exception {
         SpringApplication command = new SpringApplication(KeyCommand.class);
         command.setWebApplicationType(WebApplicationType.NONE);
@@ -184,11 +184,13 @@ public class KeyCommand {
             Rotating settings = KeyStores.settings(context.getEnvironment());
             KeyStore store = KeyStores.create(settings);
             try {
-                KeyRestore restore = KeyRestore.create(settings, store);
-                if (args.length == 1) {
-                    restore.restoreRecord(args[0]);
+                if (args[0].equals("rotate")) {
+                    KeyRotation rotation = KeyRotation.create(settings, store);
+                    System.out.println(rotation.rotate(rotation.next(args[1], args[2])));
+                } else if (args.length == 2) {
+                    KeyRestore.create(settings, store).restoreRecord(args[1]);
                 } else {
-                    restore.restore(args[0], args[1]);
+                    KeyRestore.create(settings, store).restore(args[1], args[2]);
                 }
             } finally {
                 if (store instanceof AutoCloseable closeable) {
@@ -201,14 +203,20 @@ public class KeyCommand {
 ```
 
 ```bash
-# The key v2 of the purpose encryption
+# Restore the key v2 of the purpose encryption
 java -Dloader.main=com.example.library.KeyCommand -cp library.jar \
-  org.springframework.boot.loader.launch.PropertiesLauncher encryption v2
+  org.springframework.boot.loader.launch.PropertiesLauncher restore encryption v2
 
-# The version record of the purpose encryption
+# Restore the version record of the purpose encryption
 java -Dloader.main=com.example.library.KeyCommand -cp library.jar \
-  org.springframework.boot.loader.launch.PropertiesLauncher encryption
+  org.springframework.boot.loader.launch.PropertiesLauncher restore encryption
+
+# Rotate the key of the purpose encryption, whose current version is v2
+java -Dloader.main=com.example.library.KeyCommand -cp library.jar \
+  org.springframework.boot.loader.launch.PropertiesLauncher rotate encryption v2
 ```
+
+The command needs the configuration of the application and access to its key store, wherever that is: a directory, an S3 bucket or an S3-compatible server. Run it on the machine that holds the directory, or with the credentials of the bucket. A rotation prints the version record with the time of the switch. The running instances follow it, and their maintenance job converts the data. The same command run twice is refused with `UNEXPECTED_VERSION`, so the key is rotated once.
 
 ## Start without a lost key
 

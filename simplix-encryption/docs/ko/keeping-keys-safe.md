@@ -170,13 +170,13 @@ keyRestore.restore("encryption", "v2");
 | `VALUES_DIFFER` | 이 버전으로 삭제한 키가 여러 개이고 값이 서로 다릅니다 |
 | `CHANGED_BY_ANOTHER` | 다른 프로세스가 같은 시각에 버전 기록을 저장했습니다 |
 
-애플리케이션이 시작되지 않으면 이 메서드를 호출할 수 없습니다. 다음 클래스는 애플리케이션을 시작하지 않고 같은 설정을 읽습니다. 장애가 발생하기 전에 배포한 jar에 들어 있어야 하므로 미리 추가하세요.
+애플리케이션이 시작되지 않으면 이 메서드를 호출할 수 없습니다. 다음 클래스는 애플리케이션을 시작하지 않고 같은 설정을 읽습니다. 애플리케이션에 접속할 수 없을 때 키를 즉시 교체하는 데도 사용합니다. 장애가 발생하기 전에 배포한 jar에 들어 있어야 하므로 미리 추가하세요.
 
 ```java
 /** Reads the configuration of the application without starting it: no database, no web server, no other bean. */
 public class KeyCommand {
 
-    // <purpose> <version> restores a key, <purpose> alone the version record
+    // rotate <purpose> <current version>, restore <purpose> <version>, or restore <purpose> for the version record
     public static void main(String[] args) throws Exception {
         SpringApplication command = new SpringApplication(KeyCommand.class);
         command.setWebApplicationType(WebApplicationType.NONE);
@@ -184,11 +184,13 @@ public class KeyCommand {
             Rotating settings = KeyStores.settings(context.getEnvironment());
             KeyStore store = KeyStores.create(settings);
             try {
-                KeyRestore restore = KeyRestore.create(settings, store);
-                if (args.length == 1) {
-                    restore.restoreRecord(args[0]);
+                if (args[0].equals("rotate")) {
+                    KeyRotation rotation = KeyRotation.create(settings, store);
+                    System.out.println(rotation.rotate(rotation.next(args[1], args[2])));
+                } else if (args.length == 2) {
+                    KeyRestore.create(settings, store).restoreRecord(args[1]);
                 } else {
-                    restore.restore(args[0], args[1]);
+                    KeyRestore.create(settings, store).restore(args[1], args[2]);
                 }
             } finally {
                 if (store instanceof AutoCloseable closeable) {
@@ -201,14 +203,20 @@ public class KeyCommand {
 ```
 
 ```bash
-# The key v2 of the purpose encryption
+# Restore the key v2 of the purpose encryption
 java -Dloader.main=com.example.library.KeyCommand -cp library.jar \
-  org.springframework.boot.loader.launch.PropertiesLauncher encryption v2
+  org.springframework.boot.loader.launch.PropertiesLauncher restore encryption v2
 
-# The version record of the purpose encryption
+# Restore the version record of the purpose encryption
 java -Dloader.main=com.example.library.KeyCommand -cp library.jar \
-  org.springframework.boot.loader.launch.PropertiesLauncher encryption
+  org.springframework.boot.loader.launch.PropertiesLauncher restore encryption
+
+# Rotate the key of the purpose encryption, whose current version is v2
+java -Dloader.main=com.example.library.KeyCommand -cp library.jar \
+  org.springframework.boot.loader.launch.PropertiesLauncher rotate encryption v2
 ```
+
+이 명령에는 애플리케이션의 설정과 키 저장소에 접근할 권한이 필요합니다. 키 저장소가 디렉터리, S3 버킷, S3 호환 서버 중 어느 것이어도 됩니다. 디렉터리를 사용하면 그 디렉터리가 있는 서버에서 실행하고, 버킷을 사용하면 버킷의 자격 증명을 지정해 실행하세요. 키를 교체하면 전환 시각이 포함된 버전 기록을 출력합니다. 실행 중인 인스턴스가 이 기록에 따라 새 키로 전환하고, 유지 관리 작업에서 데이터를 변환합니다. 같은 명령을 두 번 실행하면 두 번째는 `UNEXPECTED_VERSION`으로 거부되므로 키는 한 번만 교체됩니다.
 
 ## 유실된 키 없이 시작
 
