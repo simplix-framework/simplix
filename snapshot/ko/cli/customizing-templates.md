@@ -66,13 +66,12 @@ simplix-boot generate Author --force
 
 ## 애플리케이션 클래스 호출
 
-내장 템플릿은 애플리케이션의 클래스를 import하지 않습니다. 생성 코드에 애플리케이션 클래스가 필요한 경우(집계 값을 변환하는 도우미, 자체 메시지 유틸리티)에는 그 클래스를 `supportClasses`에 지정하고, 템플릿은 키로 조회합니다.
+내장 템플릿은 애플리케이션의 클래스를 import하지 않습니다. 생성 코드에 애플리케이션 클래스가 필요한 경우(집계 값을 변환하는 도우미)에는 그 클래스를 `supportClasses`에 지정하고, 템플릿은 키로 조회합니다.
 
 ```json
 {
   "supportClasses": {
-    "searchFigures": "com.example.library.app.search.ListFigures",
-    "messages": "com.example.library.app.util.MessageUtils"
+    "searchFigures": "com.example.library.app.search.ListFigures"
   }
 }
 ```

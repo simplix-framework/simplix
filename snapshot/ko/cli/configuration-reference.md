@@ -123,7 +123,7 @@ fields:
 | `aggregates` | 목록의 검색 조건으로 계산하는 `{ field, op }` 목록입니다. `supportClasses.searchFigures`가 필요합니다 |
 | `figureScope` | `{ method, mayMatchNothing }`. 집계 범위를 호출자가 볼 수 있는 레코드로 제한하는 메서드를 지정합니다 |
 | `timeAxisField` | 기간별 건수를 집계할 시각 필드입니다 |
-| `notFoundMessageKey` | 레코드가 없을 때 응답할 메시지 키입니다. `supportClasses.messages`가 필요합니다 |
+| `notFoundMessageKey` | 레코드가 없을 때 반환하는 404 응답의 메시지 키입니다. 없으면 `<엔티티> not found`로 응답합니다 |
 | `sortOrderConfig` | `{ autoIncrement, field, scopeFields }`. 최대 순서 값을 조회하는 저장소 메서드를 생성합니다 |
 | `fields` | 필드별 설정입니다(아래) |
 

@@ -22,7 +22,7 @@
 
 ## 검증에 실패한 요청
 
-`@Validated`를 지정한 요청 본문에서 `@Size(max = 200)` 필드가 너무 길면 상태 코드 400으로 응답합니다. `errorDetail`에는 실패한 필드별로 메시지, 거부된 값, 제약 이름이 들어 있습니다.
+`@Validated`를 지정한 요청 본문에서 `@Size(max = 200)` 필드가 너무 길면 상태 코드 400으로 응답합니다. `errorDetail`에는 실패한 필드별로 메시지와 제약 이름이 들어 있습니다. 전송된 값은 응답에 포함하지 않습니다. 클라이언트가 보낸 값이고, 그 값이 비밀번호인 경우도 있기 때문입니다.
 
 ```json
 {
@@ -33,7 +33,6 @@
   "errorDetail" : [ {
     "field" : "text",
     "message" : "Size must be between 0 and 200",
-    "rejectedValue" : "<the value sent>",
     "code" : "Size"
   } ]
 }
@@ -45,11 +44,10 @@
 |---|---|
 | `field` | 검증에 실패한 필드의 이름 |
 | `message` | 요청 언어의 메시지. 위 예시의 `0`과 `200`처럼 제약의 속성 값이 메시지에 채워집니다 |
-| `rejectedValue` | 전송된 값 |
 | `code` | `NotBlank`, `Size`, `Min` 같은 제약 이름 |
 | `label` | 메시지 번들에 있는 경우 필드의 라벨. 화면에서 읽는 사용자의 언어로 필드 이름을 표시할 수 있습니다 |
 
-항목의 Java 클래스는 `ValidationFieldError`입니다.
+항목의 Java 클래스는 `ValidationFieldError`입니다. 핸들러는 `rejectedValue`를 채우지 않습니다. 애플리케이션에서 직접 필드 오류를 발생시킬 때는 응답에 포함해도 안전한 값만 `rejectedValue`에 지정합니다.
 
 본문이 컬렉션이면 `@RequestBody List<@Valid AuthorUpdateDTO>`처럼 요소 타입에 `@Valid`를 지정해야 요소마다 검증합니다. `@Valid`가 없는 컬렉션 매개변수는 검증하지 않습니다. 검증에 실패한 요소도 같은 형식으로 응답하며, 필드 이름에 `[1].penName`처럼 요소의 위치를 포함합니다. `Set`의 요소는 위치가 없으므로 필드 이름만 씁니다.
 

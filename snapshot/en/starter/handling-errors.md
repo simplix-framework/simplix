@@ -22,7 +22,7 @@ A `SimpliXGeneralException` is answered with the status and the code of its `Err
 
 ## A request that fails validation
 
-A `@Validated` request body with a `@Size(max = 200)` field that is too long is answered with status 400. `errorDetail` lists each failing field with its message, the rejected value and the constraint.
+A `@Validated` request body with a `@Size(max = 200)` field that is too long is answered with status 400. `errorDetail` lists each failing field with its message and the constraint. The value that was sent is not repeated: the client holds it, and it can be a password.
 
 ```json
 {
@@ -33,7 +33,6 @@ A `@Validated` request body with a `@Size(max = 200)` field that is too long is 
   "errorDetail" : [ {
     "field" : "text",
     "message" : "Size must be between 0 and 200",
-    "rejectedValue" : "<the value sent>",
     "code" : "Size"
   } ]
 }
@@ -45,11 +44,10 @@ The messages are read from the message bundles in the language of the request; s
 |---|---|
 | `field` | the name of the field that failed |
 | `message` | the message in the language of the request; the attributes of the constraint fill its placeholders, as `0` and `200` do above |
-| `rejectedValue` | the value that was sent |
 | `code` | the constraint, such as `NotBlank`, `Size` or `Min` |
 | `label` | the label of the field, when the message bundles carry one, so a screen can name the field in the reader's language |
 
-The Java class of an entry is `ValidationFieldError`.
+The Java class of an entry is `ValidationFieldError`. Its `rejectedValue` is left empty by the handler; an application that raises a field error itself fills it only with a value that is safe to answer.
 
 A body that is a collection is validated element by element when the element type carries `@Valid`, as in `@RequestBody List<@Valid AuthorUpdateDTO>`; a collection parameter without it is not validated. A failing element is answered in the same shape, and its field carries the position of the element, such as `[1].penName`. An element of a `Set` has no position, so its field is named alone.
 
