@@ -6,6 +6,8 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import javax.crypto.SecretKey;
@@ -14,7 +16,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-@ExtendWith(MockitoExtension.class)
+@ExtendWith({MockitoExtension.class, OutputCaptureExtension.class})
 @DisplayName("SimpleKeyProvider Tests")
 class SimpleKeyProviderTest {
 
@@ -171,6 +173,18 @@ class SimpleKeyProviderTest {
             SecretKey key = provider.getKey("unknown-version");
 
             assertThat(key).isEqualTo(provider.getCurrentKey());
+        }
+
+        @Test
+        @DisplayName("Should name an unknown version in the warning, and no other text")
+        void shouldNameAnUnknownVersionOnly(CapturedOutput output) {
+            provider.getKey("v7");
+            // The first part of a stored text that was never encrypted
+            provider.getKey("Kims");
+
+            assertThat(output).contains("Unknown key version requested: v7", "not of the form v<number>")
+                .doesNotContain("Kims");
+            assertThat(output.getAll().lines().filter(line -> line.contains("Unknown key version"))).hasSize(2);
         }
 
         @Test

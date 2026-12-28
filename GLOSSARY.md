@@ -30,6 +30,12 @@ audit:
 | support class | 지원 클래스 | 서포트 클래스, 보조 클래스 | an application class generated code calls, named under `supportClasses` in `.simplix/simplix-boot.json` |
 | release line | 릴리스 라인 | 릴리즈 라인, 릴리스 계열 | one SimpliX major line built on one Spring Boot generation (2.x on Spring Boot 4, 1.x on Spring Boot 3), with its own branch and npm dist-tag |
 | generated tree | 생성 트리 | 제너레이티드 트리, 생성물 트리 | the folder under `target.generatedBasePath` that `simplix-boot generate` writes into. First use is written 「생성 트리(generated tree)」 |
+| key purpose | 용도 | 키 목적, 퍼포스 | a set of keys for one use in simplix-encryption (`encryption`, `email-hash`). First use is written 「용도(purpose)」 |
+| version record | 버전 기록 | 버전 레코드 | the stored record that names the current and the previous key of a purpose and the time of the switch (`VersionRecord`). First use is written 「버전 기록(version record)」 |
+| key usage | 키 사용처 | 키 유시지, 키 용법 | data made with the keys of a purpose, registered with the module as a `KeyUsage` bean. First use is written 「키 사용처(key usage)」 |
+| key maintenance | 유지 관리 작업 | 메인터넌스 | the run of `KeyMaintenance` that converts the data to the current key and deletes the keys no row uses |
+| lost key | 유실된 키 | 잃어버린 키, 분실한 키 | a key that rows name and the key store does not hold |
+| login key | 로그인 키 | 로그인용 키 | the key pair of simplix-auth that encrypts tokens (`JweKeyData`), as opposed to the encryption key it is stored with |
 
 등재 예시(위 표에 이런 행을 추가한다):
 

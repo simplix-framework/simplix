@@ -32,6 +32,17 @@ public interface KeyProvider {
     String getCurrentVersion();
 
     /**
+     * Gets the current key and its version in one call. The current version may change at any time,
+     * so a caller that needs both must not read them separately.
+     *
+     * @return Current key with its version
+     */
+    default VersionedKey current() {
+        String version = getCurrentVersion();
+        return new VersionedKey(version, getKey(version));
+    }
+
+    /**
      * Rotates to a new encryption key.
      *
      * @return New key version identifier

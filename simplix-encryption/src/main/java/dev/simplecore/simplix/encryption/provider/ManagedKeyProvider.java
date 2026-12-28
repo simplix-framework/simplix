@@ -179,7 +179,7 @@ public class ManagedKeyProvider extends AbstractKeyProvider {
         try {
             KeyMetadata metadata = keyRegistry.get(version);
             if (metadata == null) {
-                throw new IllegalArgumentException("Key version not found: " + version);
+                throw new IllegalArgumentException("Key version not found: " + nameOf(version));
             }
 
             // All keys are permanently retained - no retirement warnings needed

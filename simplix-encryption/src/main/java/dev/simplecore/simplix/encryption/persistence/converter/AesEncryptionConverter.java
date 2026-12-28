@@ -1,9 +1,12 @@
 package dev.simplecore.simplix.encryption.persistence.converter;
 
+import dev.simplecore.simplix.encryption.rotating.KeyDeclaredMissingException;
+import dev.simplecore.simplix.encryption.rotating.KeyUnavailableException;
 import dev.simplecore.simplix.encryption.service.EncryptionService;
 import jakarta.persistence.AttributeConverter;
 import jakarta.persistence.Converter;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
@@ -28,42 +31,59 @@ import org.springframework.stereotype.Component;
  * Features:
  * - AES-GCM with 256-bit keys
  * - Authenticated encryption (prevents tampering)
- * - Automatic encryption detection (prevents double-encryption)
+ * - Every non-empty value is encrypted on write, including one shaped like ciphertext
  * - Thread-safe
  * <p>
  * NOTE: Hibernate obtains this converter from the Spring context (Spring registers itself as
  * Hibernate's bean container), so each application context holds its own instance with its own
  * {@link EncryptionService}. The service is never shared between contexts: two contexts in one JVM
  * (cached test contexts, a second application) keep the keys their own configuration names.
+ * <p>
+ * The service is asked for with the first value and not when the converter is created: when Spring fails to
+ * create a converter, for example because the key store cannot be read, Hibernate silently makes one without
+ * a service, and the application would start and fail on every encrypted value.
  */
 @Converter(autoApply = false)
 @Component
 @Slf4j
 public class AesEncryptionConverter implements AttributeConverter<String, String> {
 
-    private EncryptionService encryptionService;
+    private volatile EncryptionService encryptionService;
+    private ObjectProvider<EncryptionService> contextService;
 
     /**
-     * Creates the converter; Spring injects the service through {@link #setEncryptionService}.
+     * Creates a converter without a service. Spring gives it access to the one of its context, other callers
+     * use {@link #setEncryptionService}.
      */
     public AesEncryptionConverter() {
     }
 
     /**
-     * Injects the encryption service of the context this converter belongs to.
+     * Gives a converter that Spring does not create its service. It takes precedence over the service of
+     * the application context.
      *
-     * @param service the encryption service of this converter's application context
+     * @param service the encryption service to write and read with
      */
-    @Autowired
     public void setEncryptionService(EncryptionService service) {
         this.encryptionService = service;
-        log.debug("Encryption service injected into AesEncryptionConverter");
+    }
+
+    /** @param service Finds the encryption service of the application context this converter belongs to */
+    @Autowired
+    void setContextService(ObjectProvider<EncryptionService> service) {
+        this.contextService = service;
+    }
+
+    /** The service set by hand, or that of the context; null without either. A failure to create it is passed on. */
+    private EncryptionService service() {
+        if (encryptionService == null && contextService != null) {
+            encryptionService = contextService.getIfAvailable();
+        }
+        return encryptionService;
     }
 
     /**
      * Encrypt plain text before saving to database
-     * <p>
-     * If value is already encrypted, returns as-is to prevent double-encryption
      *
      * @param plainText Plain text value
      * @return Encrypted value
@@ -75,24 +95,15 @@ public class AesEncryptionConverter implements AttributeConverter<String, String
         }
 
         // Check if encryption service is available
-        if (encryptionService == null) {
+        EncryptionService service = service();
+        if (service == null) {
             log.error("Encryption service not available - cannot store sensitive data");
             throw new IllegalStateException("Encryption service not initialized");
         }
 
-        // Check if already encrypted to prevent double-encryption
-        try {
-            if (encryptionService.isEncrypted(plainText)) {
-                log.debug("Value already encrypted, skipping encryption");
-                return plainText;
-            }
-        } catch (Exception e) {
-            log.debug("Could not determine if value is encrypted, attempting encryption");
-        }
-
         // Encrypt the plain text value
         try {
-            var encryptedData = encryptionService.encrypt(plainText);
+            var encryptedData = service.encrypt(plainText);
             if (encryptedData != null && encryptedData.getData() != null) {
                 log.debug("Value encrypted successfully");
                 return encryptedData.getData();
@@ -100,6 +111,8 @@ public class AesEncryptionConverter implements AttributeConverter<String, String
                 log.error("Encryption returned null, cannot store data securely");
                 throw new IllegalStateException("Encryption service returned null");
             }
+        } catch (KeyUnavailableException e) {
+            throw e;
         } catch (Exception e) {
             log.error("Failed to encrypt value", e);
             throw new RuntimeException("Failed to encrypt sensitive data", e);
@@ -112,7 +125,7 @@ public class AesEncryptionConverter implements AttributeConverter<String, String
      * If value is not encrypted, returns as-is (for backward compatibility with existing plain text data)
      *
      * @param encryptedText Encrypted value from database
-     * @return Decrypted plain text value
+     * @return Decrypted plain text value; empty when the key of the value is declared missing
      */
     @Override
     public String convertToEntityAttribute(String encryptedText) {
@@ -121,14 +134,15 @@ public class AesEncryptionConverter implements AttributeConverter<String, String
         }
 
         // Check if encryption service is available
-        if (encryptionService == null) {
+        EncryptionService service = service();
+        if (service == null) {
             log.error("Encryption service not available - cannot decrypt sensitive data");
             throw new IllegalStateException("Encryption service not initialized");
         }
 
         // Check if value is actually encrypted
         try {
-            if (!encryptionService.isEncrypted(encryptedText)) {
+            if (!service.isEncrypted(encryptedText)) {
                 log.warn("Value not encrypted, returning as-is (legacy data?)");
                 return encryptedText;
             }
@@ -138,11 +152,17 @@ public class AesEncryptionConverter implements AttributeConverter<String, String
 
         // Decrypt the encrypted value
         try {
-            String decrypted = encryptionService.decrypt(encryptedText);
+            String decrypted = service.decrypt(encryptedText);
             log.debug("Value decrypted successfully");
             return decrypted;
+        } catch (KeyDeclaredMissingException e) {
+            // Not logged: a list of rows would flood the log, and the start has reported the version
+            return "";
+        } catch (KeyUnavailableException e) {
+            throw e;
         } catch (Exception e) {
-            log.error("Failed to decrypt value", e);
+            // The messages of the causes may quote the value
+            log.error("Failed to decrypt value: {}", e.getClass().getName());
             throw new RuntimeException("Failed to decrypt sensitive data", e);
         }
     }

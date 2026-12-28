@@ -3,8 +3,10 @@ package dev.simplecore.simplix.auth.security;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.nimbusds.jwt.JWTClaimsSet;
 import dev.simplecore.simplix.auth.exception.TokenValidationException;
+import dev.simplecore.simplix.auth.exception.UnavailableCause;
 import dev.simplecore.simplix.auth.properties.SimpliXAuthProperties;
 import dev.simplecore.simplix.core.exception.ErrorCode;
+import dev.simplecore.simplix.core.exception.SimpliXGeneralException;
 import dev.simplecore.simplix.core.model.SimpliXApiResponse;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -31,6 +33,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
 import java.util.Arrays;
+import java.util.Optional;
 
 @AutoConfiguration
 @ConditionalOnProperty(prefix = "simplix.auth.security", name = "enable-token-endpoints", havingValue = "true", matchIfMissing = true)
@@ -91,11 +94,15 @@ public class SimpliXTokenAuthenticationFilter extends OncePerRequestFilter {
             if (hasSessionAuth) {
                 logger.debug("Existing session authentication will be replaced by token authentication");
             }
-            processTokenAuthentication(request, response, token);
+            if (!processTokenAuthentication(request, response, token)) {
+                return;
+            }
         } else if (!hasSessionAuth && token != null) {
             // No session auth exists, try token authentication
             logger.debug("No session authentication found, attempting token authentication");
-            processTokenAuthentication(request, response, token);
+            if (!processTokenAuthentication(request, response, token)) {
+                return;
+            }
         } else if (hasSessionAuth && !preferTokenOverSession) {
             // Session authentication exists and token is not preferred, use session
             logger.debug("Using existing session authentication");
@@ -114,7 +121,13 @@ public class SimpliXTokenAuthenticationFilter extends OncePerRequestFilter {
         chain.doFilter(request, response);
     }
 
-    private void processTokenAuthentication(HttpServletRequest request, HttpServletResponse response, String token)
+    /**
+     * Authenticates the request by its token, or answers it when that fails.
+     *
+     * @return false if the request was answered as unavailable and must not go on. The response alone does
+     *         not tell: behind a filter that buffers it, an answer that was written is not committed yet
+     */
+    private boolean processTokenAuthentication(HttpServletRequest request, HttpServletResponse response, String token)
             throws ServletException, IOException {
         try {
             JWTClaimsSet claims = tokenProvider.parseToken(token);
@@ -146,18 +159,30 @@ public class SimpliXTokenAuthenticationFilter extends OncePerRequestFilter {
             }
         } catch (TokenValidationException e) {
             logger.warn("Token validation failed: {}", e.getMessage());
-            writeUnauthorizedResponse(response, e.getErrorCode().getCode(),
+            writeErrorResponse(response, HttpServletResponse.SC_UNAUTHORIZED, e.getErrorCode().getCode(),
                     e.getMessage(), e.getDetail() != null ? e.getDetail().toString() : null);
         } catch (Exception e) {
+            Optional<SimpliXGeneralException> unavailable = UnavailableCause.of(e);
+            if (unavailable.isPresent()) {
+                // The reason may name a key purpose, so it goes to the log alone
+                logger.warn("Token authentication is unavailable: {}", unavailable.get().getMessage());
+                SecurityContextHolder.clearContext();
+                writeErrorResponse(response, HttpServletResponse.SC_SERVICE_UNAVAILABLE,
+                        ErrorCode.EXT_SERVICE_UNAVAILABLE.getCode(),
+                        ErrorCode.EXT_SERVICE_UNAVAILABLE.getDefaultMessage(), null);
+                return false;
+            }
+
             logger.warn("Token authentication error: {}", e.getMessage());
-            writeUnauthorizedResponse(response, ErrorCode.AUTH_TOKEN_INVALID.getCode(),
+            writeErrorResponse(response, HttpServletResponse.SC_UNAUTHORIZED, ErrorCode.AUTH_TOKEN_INVALID.getCode(),
                     "Token authentication failed", e.getMessage());
         }
+        return true;
     }
 
-    private void writeUnauthorizedResponse(HttpServletResponse response, String errorCode,
-                                            String message, String detail) throws IOException {
-        response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+    private void writeErrorResponse(HttpServletResponse response, int status, String errorCode,
+                                    String message, String detail) throws IOException {
+        response.setStatus(status);
         response.setContentType(MediaType.APPLICATION_JSON_VALUE);
         response.setCharacterEncoding("UTF-8");
 

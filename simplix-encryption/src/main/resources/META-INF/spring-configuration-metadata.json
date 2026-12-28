@@ -23,6 +23,24 @@
       "type": "dev.simplecore.simplix.encryption.config.SimpliXEncryptionProperties$Rotation",
       "sourceType": "dev.simplecore.simplix.encryption.config.SimpliXEncryptionProperties",
       "description": "Key rotation configuration"
+    },
+    {
+      "name": "simplix.encryption.rotating",
+      "type": "dev.simplecore.simplix.encryption.config.SimpliXEncryptionProperties$Rotating",
+      "sourceType": "dev.simplecore.simplix.encryption.config.SimpliXEncryptionProperties",
+      "description": "Rotating key store, read with provider=rotating only"
+    },
+    {
+      "name": "simplix.encryption.rotating.file",
+      "type": "dev.simplecore.simplix.encryption.config.SimpliXEncryptionProperties$Rotating$File",
+      "sourceType": "dev.simplecore.simplix.encryption.config.SimpliXEncryptionProperties$Rotating",
+      "description": "Settings of store=file"
+    },
+    {
+      "name": "simplix.encryption.rotating.s3",
+      "type": "dev.simplecore.simplix.encryption.config.SimpliXEncryptionProperties$Rotating$S3",
+      "sourceType": "dev.simplecore.simplix.encryption.config.SimpliXEncryptionProperties$Rotating",
+      "description": "Settings of store=s3"
     }
   ],
   "properties": [
@@ -36,7 +54,7 @@
     {
       "name": "simplix.encryption.provider",
       "type": "java.lang.String",
-      "description": "Key provider type (vault, managed, or simple)",
+      "description": "Key provider type (rotating, vault, managed, configurable, or simple)",
       "sourceType": "dev.simplecore.simplix.encryption.config.SimpliXEncryptionProperties",
       "defaultValue": "simple"
     },
@@ -112,12 +130,162 @@
       "description": "Days between key rotations",
       "sourceType": "dev.simplecore.simplix.encryption.config.SimpliXEncryptionProperties$Rotation",
       "defaultValue": 90
+    },
+    {
+      "name": "simplix.encryption.rotating.purposes",
+      "type": "java.util.Map<java.lang.String,dev.simplecore.simplix.encryption.rotating.DataRule>",
+      "description": "Data rule per key purpose: convert moves the data to the new key, keep leaves it with the old one. Declared purposes are added to the default encryption: convert. One with a hyphen in its name cannot be declared by an environment variable",
+      "sourceType": "dev.simplecore.simplix.encryption.config.SimpliXEncryptionProperties$Rotating"
+    },
+    {
+      "name": "simplix.encryption.rotating.allow-missing",
+      "type": "java.util.List<java.lang.String>",
+      "description": "Lost keys to start without, each as purpose:version. The data made with them is unreadable until they are restored",
+      "sourceType": "dev.simplecore.simplix.encryption.config.SimpliXEncryptionProperties$Rotating"
+    },
+    {
+      "name": "simplix.encryption.rotating.store",
+      "type": "dev.simplecore.simplix.encryption.config.SimpliXEncryptionProperties$Rotating$Store",
+      "description": "Where the keys are kept: file or s3. Required. One bucket or directory per database, never shared between environments",
+      "sourceType": "dev.simplecore.simplix.encryption.config.SimpliXEncryptionProperties$Rotating"
+    },
+    {
+      "name": "simplix.encryption.rotating.file.directory",
+      "type": "java.lang.String",
+      "description": "Directory of the keys, created when it does not exist. Required with store=file",
+      "sourceType": "dev.simplecore.simplix.encryption.config.SimpliXEncryptionProperties$Rotating$File"
+    },
+    {
+      "name": "simplix.encryption.rotating.s3.bucket",
+      "type": "java.lang.String",
+      "description": "Bucket of the keys, with versioning and default encryption. Required with store=s3",
+      "sourceType": "dev.simplecore.simplix.encryption.config.SimpliXEncryptionProperties$Rotating$S3"
+    },
+    {
+      "name": "simplix.encryption.rotating.s3.region",
+      "type": "java.lang.String",
+      "description": "Region of the bucket",
+      "sourceType": "dev.simplecore.simplix.encryption.config.SimpliXEncryptionProperties$Rotating$S3",
+      "defaultValue": "us-east-1"
+    },
+    {
+      "name": "simplix.encryption.rotating.s3.endpoint",
+      "type": "java.lang.String",
+      "description": "Endpoint of an S3 compatible server. Blank for AWS",
+      "sourceType": "dev.simplecore.simplix.encryption.config.SimpliXEncryptionProperties$Rotating$S3"
+    },
+    {
+      "name": "simplix.encryption.rotating.s3.path-style-access",
+      "type": "java.lang.Boolean",
+      "description": "Name the bucket in the path instead of the host name, as RustFS and MinIO need it",
+      "sourceType": "dev.simplecore.simplix.encryption.config.SimpliXEncryptionProperties$Rotating$S3",
+      "defaultValue": true
+    },
+    {
+      "name": "simplix.encryption.rotating.s3.credentials",
+      "type": "dev.simplecore.simplix.encryption.config.SimpliXEncryptionProperties$Rotating$Credentials",
+      "description": "Where the credentials come from: static signs with access-key and secret-key, chain with the default credentials chain of the AWS SDK and takes neither key",
+      "sourceType": "dev.simplecore.simplix.encryption.config.SimpliXEncryptionProperties$Rotating$S3",
+      "defaultValue": "static"
+    },
+    {
+      "name": "simplix.encryption.rotating.s3.access-key",
+      "type": "java.lang.String",
+      "description": "Access key ID, required with credentials=static",
+      "sourceType": "dev.simplecore.simplix.encryption.config.SimpliXEncryptionProperties$Rotating$S3"
+    },
+    {
+      "name": "simplix.encryption.rotating.s3.secret-key",
+      "type": "java.lang.String",
+      "description": "Secret access key, required with credentials=static",
+      "sourceType": "dev.simplecore.simplix.encryption.config.SimpliXEncryptionProperties$Rotating$S3"
+    },
+    {
+      "name": "simplix.encryption.rotating.poll-interval",
+      "type": "java.time.Duration",
+      "description": "Time from one poll of the version records to the next",
+      "sourceType": "dev.simplecore.simplix.encryption.config.SimpliXEncryptionProperties$Rotating",
+      "defaultValue": "30s"
+    },
+    {
+      "name": "simplix.encryption.rotating.retry-interval",
+      "type": "java.time.Duration",
+      "description": "Time to the next poll while a key is unavailable",
+      "sourceType": "dev.simplecore.simplix.encryption.config.SimpliXEncryptionProperties$Rotating",
+      "defaultValue": "10s"
+    },
+    {
+      "name": "simplix.encryption.rotating.poll-timeout",
+      "type": "java.time.Duration",
+      "description": "Longest a request to the S3 store may take. A read without an answer is repeated after a third of it, so it has to be at least three times the slowest read of the store. Above 5s, with the other defaults, it also needs a higher reference-time, which is at least poll-interval and poll-timeout together, and with it a higher switch-delay, which is at least reference-time and clock-margin together",
+      "sourceType": "dev.simplecore.simplix.encryption.config.SimpliXEncryptionProperties$Rotating",
+      "defaultValue": "3s"
+    },
+    {
+      "name": "simplix.encryption.rotating.reference-time",
+      "type": "java.time.Duration",
+      "description": "How long after its last good poll a server uses its keys. At least poll-interval and poll-timeout together",
+      "sourceType": "dev.simplecore.simplix.encryption.config.SimpliXEncryptionProperties$Rotating",
+      "defaultValue": "35s"
+    },
+    {
+      "name": "simplix.encryption.rotating.switch-delay",
+      "type": "java.time.Duration",
+      "description": "Time from the publication of a new key to its first use. At least reference-time and clock-margin together",
+      "sourceType": "dev.simplecore.simplix.encryption.config.SimpliXEncryptionProperties$Rotating",
+      "defaultValue": "60s"
+    },
+    {
+      "name": "simplix.encryption.rotating.clock-margin",
+      "type": "java.time.Duration",
+      "description": "How far the clocks of two servers may be apart. A slow write of the version record takes up to the poll-timeout of it",
+      "sourceType": "dev.simplecore.simplix.encryption.config.SimpliXEncryptionProperties$Rotating",
+      "defaultValue": "25s"
+    },
+    {
+      "name": "simplix.encryption.rotating.rotation-age",
+      "type": "java.time.Duration",
+      "description": "Age of a key from which its rotation is due. At least switch-delay",
+      "sourceType": "dev.simplecore.simplix.encryption.config.SimpliXEncryptionProperties$Rotating",
+      "defaultValue": "90d"
+    },
+    {
+      "name": "simplix.encryption.rotating.deletion-delay",
+      "type": "java.time.Duration",
+      "description": "Time after the switch to a new key before which no older one is deleted. At least switch-delay",
+      "sourceType": "dev.simplecore.simplix.encryption.config.SimpliXEncryptionProperties$Rotating",
+      "defaultValue": "24h"
+    },
+    {
+      "name": "simplix.encryption.rotating.unavailable-notice-after",
+      "type": "java.time.Duration",
+      "description": "How long a key is unavailable before an event reports it",
+      "sourceType": "dev.simplecore.simplix.encryption.config.SimpliXEncryptionProperties$Rotating",
+      "defaultValue": "60s"
+    },
+    {
+      "name": "simplix.encryption.rotating.recovery",
+      "type": "java.time.Duration",
+      "description": "How long a file store keeps deleted keys and replaced version records. At least switch-delay",
+      "sourceType": "dev.simplecore.simplix.encryption.config.SimpliXEncryptionProperties$Rotating",
+      "defaultValue": "30d"
+    },
+    {
+      "name": "simplix.encryption.rotating.batch-size",
+      "type": "java.lang.Integer",
+      "description": "Most rows that one batch of a conversion takes",
+      "sourceType": "dev.simplecore.simplix.encryption.config.SimpliXEncryptionProperties$Rotating",
+      "defaultValue": 500
     }
   ],
   "hints": [
     {
       "name": "simplix.encryption.provider",
       "values": [
+        {
+          "value": "rotating",
+          "description": "Use RotatingKeyProvider for keys that are rotated while the servers run"
+        },
         {
           "value": "vault",
           "description": "Use VaultKeyProvider for production environments"

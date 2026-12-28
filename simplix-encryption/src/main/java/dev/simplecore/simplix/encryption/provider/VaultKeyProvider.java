@@ -11,7 +11,10 @@ import javax.crypto.spec.SecretKeySpec;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.Base64;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Vault-based key provider for production environments.
@@ -98,6 +101,13 @@ public class VaultKeyProvider extends AbstractKeyProvider {
     }
 
     @Override
+    public VersionedKey current() {
+        refreshCurrentVersion();
+        String version = currentVersion;
+        return new VersionedKey(version, getKey(version));
+    }
+
+    @Override
     public SecretKey getKey(String version) {
         // Check cache first
         SecretKey cached = permanentKeyCache.get(version);
@@ -111,12 +121,12 @@ public class VaultKeyProvider extends AbstractKeyProvider {
             VaultResponse response = vaultTemplate.read(keyPath);
 
             if (response.getData() == null) {
-                throw new IllegalArgumentException("Key not found in Vault: " + version);
+                throw new IllegalArgumentException("Key not found in Vault: " + nameOf(version));
             }
 
             String encodedKey = (String) response.getData().get("key");
             if (encodedKey == null) {
-                throw new IllegalStateException("Key data is null for version: " + version);
+                throw new IllegalStateException("Key data is null for version: " + nameOf(version));
             }
 
             byte[] keyBytes = Base64.getDecoder().decode(encodedKey);
@@ -125,14 +135,32 @@ public class VaultKeyProvider extends AbstractKeyProvider {
             // Cache permanently
             permanentKeyCache.put(version, key);
             log.debug("Loaded and cached key version: {} (total cached: {})",
-                version, permanentKeyCache.size());
+                nameOf(version), permanentKeyCache.size());
 
             return key;
 
         } catch (Exception e) {
-            log.error("Failed to retrieve key version: {}", version, e);
+            log.error("Failed to retrieve key version: {}: {}", nameOf(version), traceWithoutMessages(e));
+            if (!isNumberedVersion(version)) {
+                // The message of the error may hold the path, which ends with the text asked for
+                throw new RuntimeException("Failed to get key from Vault: " + nameOf(version));
+            }
             throw new RuntimeException("Failed to get key from Vault: " + version, e);
         }
+    }
+
+    /** The class names of an exception and its causes with their stack frames. */
+    private static String traceWithoutMessages(Throwable error) {
+        StringBuilder trace = new StringBuilder();
+        // A chain of causes may lead back to one of its own
+        Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (Throwable cause = error; cause != null && seen.add(cause); cause = cause.getCause()) {
+            trace.append(cause == error ? "" : "\nCaused by: ").append(cause.getClass().getName());
+            for (StackTraceElement frame : cause.getStackTrace()) {
+                trace.append("\n\tat ").append(frame);
+            }
+        }
+        return trace.toString();
     }
 
     @Override

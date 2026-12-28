@@ -1,5 +1,6 @@
 package dev.simplecore.simplix.encryption.provider;
 
+import org.assertj.core.util.Throwables;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -7,6 +8,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.vault.core.VaultTemplate;
 import org.springframework.vault.support.VaultResponse;
@@ -22,12 +25,13 @@ import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
-@ExtendWith(MockitoExtension.class)
+@ExtendWith({MockitoExtension.class, OutputCaptureExtension.class})
 @DisplayName("VaultKeyProvider Tests")
 class VaultKeyProviderTest {
 
@@ -195,6 +199,38 @@ class VaultKeyProviderTest {
     }
 
     @Nested
+    @DisplayName("current()")
+    class CurrentTests {
+
+        @Test
+        @DisplayName("Should return the version changed in Vault together with its key")
+        void shouldReturnChangedVersionWithItsKey() throws NoSuchAlgorithmException {
+            SecretKey oldKey = generateTestKey();
+            SecretKey newKey = generateTestKey();
+            ReflectionTestUtils.setField(provider, "currentVersion", "v1");
+
+            @SuppressWarnings("unchecked")
+            Map<String, SecretKey> cache = (Map<String, SecretKey>)
+                ReflectionTestUtils.getField(provider, "permanentKeyCache");
+            cache.put("v1", oldKey);
+
+            VaultResponse currentResponse = new VaultResponse();
+            currentResponse.setData(new HashMap<>(Map.of("version", "v2")));
+            when(vaultTemplate.read(CURRENT_KEY_PATH)).thenReturn(currentResponse);
+
+            VaultResponse keyResponse = new VaultResponse();
+            keyResponse.setData(new HashMap<>(Map.of(
+                "key", Base64.getEncoder().encodeToString(newKey.getEncoded()))));
+            when(vaultTemplate.read(KEY_PATH_PREFIX + "/v2")).thenReturn(keyResponse);
+
+            VersionedKey current = provider.current();
+
+            assertThat(current.version()).isEqualTo("v2");
+            assertThat(current.key().getEncoded()).isEqualTo(newKey.getEncoded());
+        }
+    }
+
+    @Nested
     @DisplayName("getKey()")
     class GetKeyTests {
 
@@ -293,6 +329,42 @@ class VaultKeyProviderTest {
             assertThatThrownBy(() -> provider.getKey("v1"))
                 .isInstanceOf(RuntimeException.class)
                 .hasMessageContaining("Failed to get key from Vault");
+        }
+
+        @Test
+        @DisplayName("Should name a version it cannot read, and no other text")
+        void shouldNameAVersionItCannotReadOnly(CapturedOutput output) {
+            when(vaultTemplate.read(anyString())).thenAnswer(call -> {
+                throw new RuntimeException("I/O error on GET request for " + call.getArgument(0));
+            });
+
+            assertThatThrownBy(() -> provider.getKey("v7")).hasMessageContaining("v7")
+                .hasRootCauseMessage("I/O error on GET request for " + KEY_PATH_PREFIX + "/v7");
+            // The first part of a stored text that was never encrypted
+            Throwable refused = catchThrowable(() -> provider.getKey("Kims"));
+
+            assertThat(refused).hasMessageContaining("Failed to get key from Vault")
+                .hasMessageContaining("not of the form v<number>");
+            assertThat(Throwables.getStackTrace(refused)).doesNotContain("Kims");
+            assertThat(output).contains("Failed to retrieve key version: v7", "not of the form v<number>")
+                .doesNotContain("Kims");
+        }
+
+        @Test
+        @DisplayName("Should log an error with its stack and causes, and without their messages")
+        void shouldLogAnErrorWithoutMessages(CapturedOutput output) {
+            when(vaultTemplate.read(anyString())).thenThrow(new IllegalStateException("outer text",
+                new IllegalArgumentException("inner text")));
+
+            assertThatThrownBy(() -> provider.getKey("v7")).hasRootCauseMessage("inner text");
+            assertThatThrownBy(() -> provider.getKey("prod-2026")).hasNoCause();
+
+            assertThat(output.getAll().lines().filter(line -> line.contains("Failed to retrieve key version")))
+                .hasSize(2).allSatisfy(line -> assertThat(line).contains("java.lang.IllegalStateException"));
+            assertThat(output.getAll().lines().filter(line ->
+                line.equals("Caused by: java.lang.IllegalArgumentException"))).hasSize(2);
+            assertThat(output).contains("\tat " + VaultKeyProvider.class.getName() + ".getKey")
+                .doesNotContain("outer text", "inner text", "prod-2026");
         }
     }
 

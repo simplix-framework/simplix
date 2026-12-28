@@ -1,5 +1,6 @@
 package dev.simplecore.simplix.encryption.config;
 
+import dev.simplecore.simplix.encryption.rotating.DataRule;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -7,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -223,6 +225,47 @@ class SimpliXEncryptionPropertiesTest {
 
             assertThat(keyConfig.getKey()).isEqualTo("test-key");
             assertThat(keyConfig.isDeprecated()).isTrue();
+        }
+    }
+
+    @Nested
+    @DisplayName("Rotating")
+    class RotatingTests {
+
+        @Test
+        @DisplayName("Should have the documented defaults")
+        void shouldHaveDefaults() {
+            SimpliXEncryptionProperties.Rotating rotating = properties.getRotating();
+
+            assertThat(rotating.getPurposes()).isEqualTo(Map.of("encryption", DataRule.CONVERT));
+            assertThat(rotating.getAllowMissing()).isEmpty();
+            assertThat(rotating.getStore()).isNull();
+            assertThat(rotating.getFile().getDirectory()).isNull();
+            assertThat(rotating.getS3().getBucket()).isNull();
+            assertThat(rotating.getS3().getRegion()).isEqualTo("us-east-1");
+            assertThat(rotating.getS3().isPathStyleAccess()).isTrue();
+            assertThat(rotating.getS3().getCredentials())
+                .isEqualTo(SimpliXEncryptionProperties.Rotating.Credentials.STATIC);
+            assertThat(rotating.getPollInterval()).isEqualTo(Duration.ofSeconds(30));
+            assertThat(rotating.getRetryInterval()).isEqualTo(Duration.ofSeconds(10));
+            assertThat(rotating.getPollTimeout()).isEqualTo(Duration.ofSeconds(3));
+            assertThat(rotating.getReferenceTime()).isEqualTo(Duration.ofSeconds(35));
+            assertThat(rotating.getSwitchDelay()).isEqualTo(Duration.ofSeconds(60));
+            assertThat(rotating.getClockMargin()).isEqualTo(Duration.ofSeconds(25));
+            assertThat(rotating.getUnavailableNoticeAfter()).isEqualTo(Duration.ofSeconds(60));
+            assertThat(rotating.getRotationAge()).isEqualTo(Duration.ofDays(90));
+            assertThat(rotating.getDeletionDelay()).isEqualTo(Duration.ofHours(24));
+            assertThat(rotating.getRecovery()).isEqualTo(Duration.ofDays(30));
+            assertThat(rotating.getBatchSize()).isEqualTo(500);
+        }
+
+        @Test
+        @DisplayName("Should keep the S3 keys out of toString")
+        void shouldKeepS3KeysOutOfToString() {
+            properties.getRotating().getS3().setAccessKey("hidden-access");
+            properties.getRotating().getS3().setSecretKey("hidden-secret");
+
+            assertThat(properties.toString()).contains("us-east-1").doesNotContain("hidden");
         }
     }
 

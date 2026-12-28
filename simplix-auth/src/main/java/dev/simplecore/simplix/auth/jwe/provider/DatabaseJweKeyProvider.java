@@ -1,8 +1,11 @@
 package dev.simplecore.simplix.auth.jwe.provider;
 
+import dev.simplecore.simplix.auth.exception.UnavailableCause;
 import dev.simplecore.simplix.auth.jwe.exception.JweKeyException;
 import dev.simplecore.simplix.auth.jwe.store.JweKeyData;
 import dev.simplecore.simplix.auth.jwe.store.JweKeyStore;
+import dev.simplecore.simplix.core.exception.ErrorCode;
+import dev.simplecore.simplix.core.exception.SimpliXGeneralException;
 import dev.simplecore.simplix.encryption.service.EncryptionService;
 import lombok.extern.slf4j.Slf4j;
 
@@ -14,11 +17,15 @@ import java.security.PublicKey;
 import java.security.spec.InvalidKeySpecException;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.X509EncodedKeySpec;
+import java.time.Instant;
 import java.util.Base64;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
@@ -36,7 +43,8 @@ import java.util.concurrent.locks.ReentrantLock;
  * <p>Thread Safety:</p>
  * <ul>
  *   <li>Key cache uses immutable {@link KeyCacheState} record with copy-on-write pattern</li>
- *   <li>Cache state reference is volatile for visibility across threads</li>
+ *   <li>Cache state is replaced atomically, so a refresh and a key loaded on demand meanwhile
+ *       do not undo each other</li>
  *   <li>Refresh operations use {@link java.util.concurrent.locks.ReentrantLock} to prevent concurrent refresh</li>
  * </ul>
  *
@@ -84,7 +92,8 @@ public class DatabaseJweKeyProvider implements JweKeyProvider {
      * Atomic cache state holder. Uses copy-on-write pattern.
      * Both key map and current version are updated together atomically.
      */
-    private volatile KeyCacheState cacheState = new KeyCacheState(Map.of(), null);
+    private final AtomicReference<KeyCacheState> cacheState =
+        new AtomicReference<>(new KeyCacheState(Map.of(), null));
 
     /**
      * Lock for refresh operations to prevent concurrent refresh calls.
@@ -117,18 +126,19 @@ public class DatabaseJweKeyProvider implements JweKeyProvider {
      */
     public void initialize() {
         loadAllKeys();
-        KeyCacheState state = cacheState;
+        KeyCacheState state = cacheState.get();
         if (state.currentVersion() != null) {
             log.info("DatabaseJweKeyProvider initialized with {} key(s), current version: {}",
                 state.size(), state.currentVersion());
         } else {
-            log.warn("DatabaseJweKeyProvider initialized but no keys found in storage");
+            log.warn("DatabaseJweKeyProvider initialized without a key: the storage holds none that can be loaded");
         }
     }
 
     /**
      * Refreshes the key cache from storage.
      * Call this after key rotation to pick up newly created keys.
+     * A stored key that cannot be decrypted at the moment stays as it is held.
      * <p>
      * Thread-safe: Uses ReentrantLock to prevent concurrent refresh operations.
      * Non-blocking for readers: Uses copy-on-write pattern so existing requests
@@ -142,8 +152,8 @@ public class DatabaseJweKeyProvider implements JweKeyProvider {
         }
         try {
             loadAllKeys();
-            KeyCacheState state = cacheState;
-            log.info("DatabaseJweKeyProvider refreshed, {} key(s) loaded, current version: {}",
+            KeyCacheState state = cacheState.get();
+            log.info("DatabaseJweKeyProvider refreshed, {} key(s) held, current version: {}",
                 state.size(), state.currentVersion());
         } finally {
             refreshLock.unlock();
@@ -152,7 +162,7 @@ public class DatabaseJweKeyProvider implements JweKeyProvider {
 
     @Override
     public KeyPair getCurrentKeyPair() {
-        KeyCacheState state = cacheState;
+        KeyCacheState state = cacheState.get();
         if (state.currentVersion() == null) {
             throw new JweKeyException("No active JWE key configured. " +
                 "Ensure keys are initialized via JweKeyRotationService.");
@@ -163,7 +173,7 @@ public class DatabaseJweKeyProvider implements JweKeyProvider {
     @Override
     public KeyPair getKeyPair(String version) {
         // Read state once for consistency within this method
-        KeyCacheState state = cacheState;
+        KeyCacheState state = cacheState.get();
         KeyPair keyPair = state.get(version);
 
         if (keyPair == null) {
@@ -180,17 +190,17 @@ public class DatabaseJweKeyProvider implements JweKeyProvider {
 
     @Override
     public String getCurrentVersion() {
-        return cacheState.currentVersion();
+        return cacheState.get().currentVersion();
     }
 
     @Override
     public Set<String> getAvailableVersions() {
-        return cacheState.keySet();
+        return cacheState.get().keySet();
     }
 
     @Override
     public boolean isConfigured() {
-        KeyCacheState state = cacheState;
+        KeyCacheState state = cacheState.get();
         return state.currentVersion() != null && !state.isEmpty();
     }
 
@@ -205,35 +215,73 @@ public class DatabaseJweKeyProvider implements JweKeyProvider {
      * Uses copy-on-write pattern: builds a new cache map first, then atomically
      * replaces the old cache. This ensures existing requests continue working
      * with the old cache until the new one is ready.
+     * <p>
+     * A stored key that cannot be decrypted keeps the pair held for it, and a key
+     * that is no longer stored is dropped.
      */
     private void loadAllKeys() {
-        // Build new cache without affecting the current one
-        Map<String, KeyPair> newCache = new HashMap<>();
-        String newCurrentVersion = null;
-
+        // Keys added to the cache after this point were loaded on demand and may be missing in allKeys
+        Set<String> heldVersions = cacheState.get().keySet();
         List<JweKeyData> allKeys = keyStore.findAll();
 
+        Set<String> storedVersions = new HashSet<>();
+        Map<String, KeyPair> loadedKeys = new HashMap<>();
         for (JweKeyData keyData : allKeys) {
+            storedVersions.add(keyData.getVersion());
             try {
-                KeyPair keyPair = decryptKeyData(keyData);
-                newCache.put(keyData.getVersion(), keyPair);
-                if (keyData.isActive()) {
-                    newCurrentVersion = keyData.getVersion();
-                }
+                loadedKeys.put(keyData.getVersion(), decryptKeyData(keyData));
             } catch (Exception e) {
                 log.error("Failed to load JWE key version '{}': {}",
                     keyData.getVersion(), e.getMessage());
             }
         }
 
-        // Fallback: if no active key but keys exist, use the most recent
-        if (newCurrentVersion == null && !newCache.isEmpty()) {
-            newCurrentVersion = newCache.keySet().iterator().next();
-            log.warn("No active JWE key found, using first available: {}", newCurrentVersion);
+        if (loadedKeys.isEmpty() && !allKeys.isEmpty()) {
+            log.error("None of the {} stored JWE keys can be loaded. When the key they are encrypted with is lost for "
+                + "good, call JweKeyRotationService.rotateKey() once: it makes a new JWE key, and everybody has to "
+                + "sign in again", allKeys.size());
         }
 
         // Atomic replacement - both map and version are updated together
-        this.cacheState = new KeyCacheState(newCache, newCurrentVersion);
+        KeyCacheState newState = cacheState.updateAndGet(state -> {
+            Map<String, KeyPair> newKeys = new HashMap<>(state.keys());
+            newKeys.keySet().removeIf(version ->
+                heldVersions.contains(version) && !storedVersions.contains(version));
+            newKeys.putAll(loadedKeys);
+            return new KeyCacheState(newKeys, selectCurrentVersion(allKeys, newKeys, state.currentVersion()));
+        });
+
+        String newCurrentVersion = newState.currentVersion();
+        if (newCurrentVersion != null && allKeys.stream()
+                .noneMatch(keyData -> keyData.isActive() && newCurrentVersion.equals(keyData.getVersion()))) {
+            log.warn("No active JWE key could be loaded, using version: {}", newCurrentVersion);
+        }
+    }
+
+    /**
+     * Selects the version that encrypts new tokens: the stored active key, else the
+     * current one so far, else the most recent key.
+     *
+     * @param storedKeys     Keys in storage
+     * @param heldKeys       Key pairs that can be used
+     * @param currentVersion Current version so far
+     * @return Version of a held key, null if no stored key is held
+     */
+    private static String selectCurrentVersion(
+            List<JweKeyData> storedKeys, Map<String, KeyPair> heldKeys, String currentVersion) {
+        List<JweKeyData> usableKeys = storedKeys.stream()
+            .filter(keyData -> heldKeys.containsKey(keyData.getVersion()))
+            .sorted(Comparator.comparing(JweKeyData::getCreatedAt,
+                Comparator.nullsFirst(Comparator.<Instant>naturalOrder())).reversed())
+            .toList();
+
+        return usableKeys.stream()
+            .filter(JweKeyData::isActive)
+            .findFirst()
+            .map(JweKeyData::getVersion)
+            .orElseGet(() -> currentVersion != null && heldKeys.containsKey(currentVersion)
+                ? currentVersion
+                : usableKeys.stream().findFirst().map(JweKeyData::getVersion).orElse(null));
     }
 
     /**
@@ -241,6 +289,9 @@ public class DatabaseJweKeyProvider implements JweKeyProvider {
      *
      * @param keyData Encrypted key data from storage
      * @return Decrypted KeyPair
+     * @throws SimpliXGeneralException with {@link ErrorCode#EXT_SERVICE_UNAVAILABLE} while the key that
+     *                                 decrypts it is unavailable
+     * @throws JweKeyException         if it cannot be decrypted for another reason
      */
     private KeyPair decryptKeyData(JweKeyData keyData) {
         try {
@@ -265,8 +316,8 @@ public class DatabaseJweKeyProvider implements JweKeyProvider {
             throw new JweKeyException(
                 "Invalid key specification for version: " + keyData.getVersion(), e);
         } catch (Exception e) {
-            throw new JweKeyException(
-                "Failed to decrypt JWE key version: " + keyData.getVersion(), e);
+            throw UnavailableCause.of(e).orElseGet(() -> new JweKeyException(
+                "Failed to decrypt JWE key version: " + keyData.getVersion(), e));
         }
     }
 
@@ -286,11 +337,12 @@ public class DatabaseJweKeyProvider implements JweKeyProvider {
             .map(keyData -> {
                 KeyPair keyPair = decryptKeyData(keyData);
 
-                // Create new state with additional key (copy-on-write)
-                KeyCacheState currentState = this.cacheState;
-                Map<String, KeyPair> newKeys = new HashMap<>(currentState.keys());
-                newKeys.put(version, keyPair);
-                this.cacheState = new KeyCacheState(newKeys, currentState.currentVersion());
+                // Add the key to the state as it is now (copy-on-write)
+                cacheState.updateAndGet(state -> {
+                    Map<String, KeyPair> newKeys = new HashMap<>(state.keys());
+                    newKeys.put(version, keyPair);
+                    return new KeyCacheState(newKeys, state.currentVersion());
+                });
 
                 log.trace("Loaded JWE key on-demand: {}", version);
                 return keyPair;

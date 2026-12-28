@@ -18,8 +18,12 @@
 | 모든 경로가 본문 없이 401로 응답 | `SimpliXUserDetailsService` 빈이 없어 모듈이 활성화되지 않음 | 빈을 등록 |
 | 발급이 401과 `AUTH_INVALID_CREDENTIALS`로 응답 | 자격 증명이 틀렸거나, 해시가 `PasswordEncoder` 빈으로 만든 것이 아님 | 등록된 인코더로 만든 해시를 저장 |
 | 유효한 토큰으로 호출한 API가 `/login`으로 리다이렉트됨 | 경로가 `/api/` 밖에 있음 | 컨트롤러를 `/api` 아래에 제공 |
-| 401과 `AUTH_TOKEN_INVALID`, 「Token authentication failed」 | 토큰 형식이 잘못되었거나, 이 인스턴스에 없는 키로 암호화됨 | 모든 인스턴스가 같은 키를 사용하는지 확인. 키 교체 모드에서는 정적 키를 제거 |
+| 401과 `AUTH_TOKEN_INVALID`, 「Token authentication failed」 | 토큰 형식이 잘못되었거나, 이 인스턴스에 없는 키로 암호화됨 | 모든 인스턴스가 같은 키를 사용하는지 확인. 키 교체 모드에서는 모든 인스턴스가 `retention.buffer-seconds`보다 짧은 주기로 `DatabaseJweKeyProvider.refresh()`를 호출. 정적 키로 암호화한 토큰은 키 교체 모드로 전환한 뒤 거부됨 |
 | 401과 `AUTH_TOKEN_INVALID`, 「You have been logged out」 | 토큰이 폐기되었거나, 리프레시 토큰을 두 번 사용함 | 다시 로그인. 가장 최근의 리프레시 토큰만 보관 |
+| 503과 `EXT_SERVICE_UNAVAILABLE`로 응답 | simplix-encryption의 키를 사용할 수 없음. 어떤 키인지는 로그의 `Token authentication is unavailable` 또는 `Token request is unavailable` 뒤에 표시됨 | 키 저장소를 복구. 클라이언트는 토큰을 보관하고 같은 요청을 다시 전송 |
+| `expires_at`이 null이면 안 된다는 원인으로 `rotateKey()`에서 `Failed to rotate JWE key` 예외가 발생함 | 활성 키에는 만료 시각이 없으므로 테이블에 새 행을 저장할 수 없음 | `expires_at`에 `null`을 허용 |
+| 값이 너무 길다는 오류로 `rotateKey()`가 실패함 | `initialization_marker` 컬럼이 `AFTER-`와 버전을 합한 길이보다 짧음 | 컬럼 길이를 80자 등으로 변경 |
+| 암호화 키가 삭제되거나 유실된 뒤 `JWE encrypter not initialized. Check key configuration.` 오류로 토큰을 발급할 수 없고, 로그에 `None of the ... stored JWE keys can be loaded`가 기록됨 | 로그인 키를 그 키로 암호화함 | 키를 복원. 복원할 수 없으면 `JweKeyRotationService.rotateKey()`를 한 번 호출하고, 모든 사용자가 다시 로그인. 테이블에 `KeyUsage`를 등록([키 교체](./rotating-keys.md) 참고) |
 | 모든 사용자에게 403과 `AUTHZ_INSUFFICIENT_PERMISSIONS`로 응답 | `PermissionEvaluator` 빈이 없음 | 빈을 등록 |
 | 사용자가 네트워크를 바꾸면 토큰을 사용할 수 없음 | `enable-ip-validation`이 켜져 있음 | 모바일 클라이언트에서는 비활성화 |
 

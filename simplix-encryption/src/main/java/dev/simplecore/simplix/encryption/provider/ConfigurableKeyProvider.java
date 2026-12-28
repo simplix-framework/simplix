@@ -12,6 +12,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 
 /**
  * Configuration file-based key provider with multi-version support.
@@ -88,7 +89,8 @@ public class ConfigurableKeyProvider extends AbstractKeyProvider {
     public SecretKey getKey(String version) {
         SecretKey key = permanentKeyCache.get(version);
         if (key == null) {
-            throw new IllegalArgumentException("Key version not found: " + version);
+            throw new IllegalArgumentException("Key version not found: " + nameOf(version)
+                + ". Configured versions: " + new TreeSet<>(permanentKeyCache.keySet()));
         }
 
         return key;
