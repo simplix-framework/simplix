@@ -274,8 +274,9 @@ Call `rotateKey()` once after the start. It makes a new login key without readin
 Whoever has the leaked encryption key and a copy of `jwe_keys`, for example from a backup, has the login keys. With them they can read tokens, and make tokens for any user that the application accepts. The rotation of the encryption key does not end this, since the maintenance only encrypts the same login keys anew. `rotateKey()` alone does not end it either: the application accepts every login key that is stored, whether it is active or not, and one an instance holds in memory until `refresh()` finds that it is no longer stored.
 
 1. Rotate the encryption key, and wait for its switch, so that the new login key is stored under the new one.
-2. Make a new login key, and delete the replaced ones. Your `JweKeyStore` has to implement `deleteByVersion` for this.
+2. Delete the stored login keys and make a new one, in this order and in one transaction. Your `JweKeyStore` has to implement `deleteByVersion` for this, and to take part in the transaction.
 3. Call `refresh()` on every instance, or restart it. The instance accepts the replaced keys until then.
+4. Delete the HTTP sessions of the users once every instance has followed. With `simplix.auth.token.create-session-on-token-issue` (`true` by default) an instance starts a session with every token it issues, and a session does not end with the login key.
 
 ```java
 @Component
@@ -285,22 +286,36 @@ public class LoginKeyReplacement {
     private final JweKeyRotationService rotationService;
     private final JweKeyStore keyStore;
     private final DatabaseJweKeyProvider keyProvider;
+    private final TransactionTemplate transaction;
 
     // Signs everybody out: no token of an earlier key is accepted afterwards
     public void replaceAll() {
-        rotationService.rotateKey();
-        String current = keyStore.findCurrent().orElseThrow().getVersion();
-        for (JweKeyData key : keyStore.findAll()) {
-            if (!key.getVersion().equals(current)) {
-                keyStore.deleteByVersion(key.getVersion());
-            }
+        try {
+            transaction.executeWithoutResult(status -> {
+                // The earlier keys first: no instance may hold one of them beside the new one
+                for (JweKeyData key : keyStore.findAll()) {
+                    keyStore.deleteByVersion(key.getVersion());
+                }
+                rotationService.rotateKey();
+                if (keyStore.findAll().size() != 1) {
+                    throw new IllegalStateException("Another instance made a login key at the same time");
+                }
+            });
+        } finally {
+            // Read within the transaction, which may have been rolled back
+            keyProvider.refresh();
         }
-        keyProvider.refresh();
     }
 }
 ```
 
-The class covers the second step, and the third one for the instance that runs it. The other instances follow with the `refresh()` of the job above, five minutes later at most. All users sign in again.
+The class covers the second step, and the third one for the instance that runs it. The other instances follow with the `refresh()` of the job above, five minutes later at most. Until then such an instance also makes new tokens with the replaced key, which the others refuse, so call `refresh()` more often when users are to sign in again at once. All users sign in again.
+
+- An instance that holds a replaced key beside the new one exchanges a forged refresh token for a pair of the new key, and that pair outlives the replacement. With the deletion first, `rotateKey()` reads the new key alone, and another instance reads the keys from before the commit or from after it.
+- When the class throws, the transaction is rolled back and the earlier keys stay, so nobody is locked out. Call it again.
+- With Spring Session in a database, the fourth step is a `DELETE` on the table of the sessions. Commit it: a statement outside a transaction is lost when the connection pool has `auto-commit` off.
+
+> ⚠ A refresh request that an instance is answering while it drops the replaced keys has read the earlier refresh token already, and is answered with a pair of the new key. To refuse it, compare the `kid` in the header of the refresh token with `keyProvider.getAvailableVersions()` before the answer is written, for example in a `ResponseBodyAdvice` for `SimpliXAuthTokenController`, and throw a `TokenValidationException` when it is missing.
 
 ### While the encryption key is unavailable
 
