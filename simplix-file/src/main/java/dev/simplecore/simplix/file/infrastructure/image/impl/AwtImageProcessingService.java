@@ -29,6 +29,9 @@ import java.util.Set;
  * Java AWT-based implementation of ImageProcessingService.
  * <p>
  * Uses Java's built-in ImageIO for image processing without external dependencies.
+ * <p>
+ * A photo is processed as it is shown: every size is the size shown, and an image that is written anew is turned
+ * upright by its EXIF orientation, which the written file no longer states.
  */
 @Service
 @RequiredArgsConstructor
@@ -61,17 +64,10 @@ public class AwtImageProcessingService implements ImageProcessingService {
     public ProcessedImage resizeIfExceeds(InputStream input, int maxWidth, int maxHeight) {
         try {
             byte[] imageBytes = input.readAllBytes();
-            BufferedImage image = ImageIO.read(new ByteArrayInputStream(imageBytes));
+            StoredImage image = readImage(new ByteArrayInputStream(imageBytes));
 
-            if (image == null) {
-                throw new ImageProcessingException(
-                    ImageProcessingException.ImageErrorCode.INVALID_IMAGE_FORMAT,
-                    "Failed to read image"
-                );
-            }
-
-            int originalWidth = image.getWidth();
-            int originalHeight = image.getHeight();
+            int originalWidth = image.width();
+            int originalHeight = image.height();
 
             // Check if resize is needed
             if (originalWidth <= maxWidth && originalHeight <= maxHeight) {
@@ -105,25 +101,18 @@ public class AwtImageProcessingService implements ImageProcessingService {
     @Override
     public ProcessedImage resize(InputStream input, int maxWidth, int maxHeight, boolean preserveAspectRatio) {
         try {
-            BufferedImage image = ImageIO.read(input);
-
-            if (image == null) {
-                throw new ImageProcessingException(
-                    ImageProcessingException.ImageErrorCode.INVALID_IMAGE_FORMAT,
-                    "Failed to read image"
-                );
-            }
+            StoredImage image = readImage(input);
 
             int newWidth;
             int newHeight;
 
             if (preserveAspectRatio) {
-                double widthRatio = (double) maxWidth / image.getWidth();
-                double heightRatio = (double) maxHeight / image.getHeight();
+                double widthRatio = (double) maxWidth / image.width();
+                double heightRatio = (double) maxHeight / image.height();
                 double ratio = Math.min(widthRatio, heightRatio);
 
-                newWidth = (int) (image.getWidth() * ratio);
-                newHeight = (int) (image.getHeight() * ratio);
+                newWidth = (int) (image.width() * ratio);
+                newHeight = (int) (image.height() * ratio);
             } else {
                 newWidth = maxWidth;
                 newHeight = maxHeight;
@@ -145,17 +134,10 @@ public class AwtImageProcessingService implements ImageProcessingService {
     @Override
     public ProcessedImage generateThumbnail(InputStream input, int width, int height) {
         try {
-            BufferedImage image = ImageIO.read(input);
+            StoredImage image = readImage(input);
 
-            if (image == null) {
-                throw new ImageProcessingException(
-                    ImageProcessingException.ImageErrorCode.INVALID_IMAGE_FORMAT,
-                    "Failed to read image"
-                );
-            }
-
-            int originalWidth = image.getWidth();
-            int originalHeight = image.getHeight();
+            int originalWidth = image.width();
+            int originalHeight = image.height();
 
             // Fit the whole image inside the width x height bounding box, preserving
             // aspect ratio (no cropping). The box is treated as a maximum; the output
@@ -192,6 +174,7 @@ public class AwtImageProcessingService implements ImageProcessingService {
     @Override
     public ImageMetadata extractMetadata(InputStream input) {
         try (ImageInputStream iis = ImageIO.createImageInputStream(input)) {
+            ImageOrientation orientation = ImageOrientation.read(iis);
             Iterator<ImageReader> readers = ImageIO.getImageReaders(iis);
 
             if (!readers.hasNext()) {
@@ -208,7 +191,7 @@ public class AwtImageProcessingService implements ImageProcessingService {
                 int height = reader.getHeight(0);
                 String format = reader.getFormatName();
 
-                return new ImageMetadata(width, height, format);
+                return new ImageMetadata(orientation.shownWidth(width, height), orientation.shownHeight(width, height), format);
             } finally {
                 reader.dispose();
             }
@@ -240,21 +223,14 @@ public class AwtImageProcessingService implements ImageProcessingService {
     @Override
     public ProcessedImage convertToWebp(InputStream input, int quality, boolean lossless) {
         try {
-            BufferedImage image = ImageIO.read(input);
+            StoredImage image = readImage(input);
 
-            if (image == null) {
-                throw new ImageProcessingException(
-                    ImageProcessingException.ImageErrorCode.INVALID_IMAGE_FORMAT,
-                    "Failed to read image"
-                );
-            }
-
-            byte[] webpBytes = writeWebp(image, quality, lossless);
+            byte[] webpBytes = writeWebp(uprightImage(image), quality, lossless);
 
             log.debug("Converted image to WebP: {}x{}, quality={}, lossless={}, size={}",
-                image.getWidth(), image.getHeight(), quality, lossless, webpBytes.length);
+                image.width(), image.height(), quality, lossless, webpBytes.length);
 
-            return new ProcessedImage(webpBytes, "image/webp", image.getWidth(), image.getHeight());
+            return new ProcessedImage(webpBytes, "image/webp", image.width(), image.height());
         } catch (IOException e) {
             throw new ImageProcessingException(
                 ImageProcessingException.ImageErrorCode.CONVERSION_FAILED,
@@ -268,18 +244,11 @@ public class AwtImageProcessingService implements ImageProcessingService {
     public ProcessedImage optimizeAndConvertToWebp(InputStream input, int maxWidth, int maxHeight, int quality) {
         try {
             byte[] imageBytes = input.readAllBytes();
-            BufferedImage image = ImageIO.read(new ByteArrayInputStream(imageBytes));
+            StoredImage image = readImage(new ByteArrayInputStream(imageBytes));
 
-            if (image == null) {
-                throw new ImageProcessingException(
-                    ImageProcessingException.ImageErrorCode.INVALID_IMAGE_FORMAT,
-                    "Failed to read image"
-                );
-            }
-
-            int originalWidth = image.getWidth();
-            int originalHeight = image.getHeight();
-            BufferedImage processedImage = image;
+            int originalWidth = image.width();
+            int originalHeight = image.height();
+            BufferedImage processedImage;
 
             // Resize if needed
             if (originalWidth > maxWidth || originalHeight > maxHeight) {
@@ -293,6 +262,8 @@ public class AwtImageProcessingService implements ImageProcessingService {
                 processedImage = resizeImage(image, newWidth, newHeight);
 
                 log.debug("Resized image from {}x{} to {}x{}", originalWidth, originalHeight, newWidth, newHeight);
+            } else {
+                processedImage = uprightImage(image);
             }
 
             // Convert to WebP
@@ -323,7 +294,48 @@ public class AwtImageProcessingService implements ImageProcessingService {
 
     // ==================== Private Methods ====================
 
-    private BufferedImage resizeImage(BufferedImage original, int width, int height) {
+    /** The pixels of an image as they are stored, with the turn that shows them upright. */
+    private record StoredImage(BufferedImage pixels, ImageOrientation orientation) {
+
+        /** The width the image is shown at. */
+        int width() {
+            return orientation.shownWidth(pixels.getWidth(), pixels.getHeight());
+        }
+
+        /** The height the image is shown at. */
+        int height() {
+            return orientation.shownHeight(pixels.getWidth(), pixels.getHeight());
+        }
+    }
+
+    private StoredImage readImage(InputStream input) throws IOException {
+        try (ImageInputStream iis = ImageIO.createImageInputStream(input)) {
+            ImageOrientation orientation = ImageOrientation.read(iis);
+            Iterator<ImageReader> readers = ImageIO.getImageReaders(iis);
+            if (!readers.hasNext()) {
+                throw new ImageProcessingException(
+                    ImageProcessingException.ImageErrorCode.INVALID_IMAGE_FORMAT,
+                    "Failed to read image"
+                );
+            }
+            ImageReader reader = readers.next();
+            try {
+                reader.setInput(iis, true, true);
+                return new StoredImage(reader.read(0), orientation);
+            } finally {
+                reader.dispose();
+            }
+        }
+    }
+
+    /** The image at its own size, turned upright; an image that is shown as it is stored is returned as it is. */
+    private BufferedImage uprightImage(StoredImage image) {
+        return image.orientation() == ImageOrientation.NORMAL
+            ? image.pixels()
+            : resizeImage(image, image.width(), image.height());
+    }
+
+    private BufferedImage resizeImage(StoredImage original, int width, int height) {
         BufferedImage resized = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
         Graphics2D g2d = resized.createGraphics();
 
@@ -338,7 +350,12 @@ public class AwtImageProcessingService implements ImageProcessingService {
             g2d.fillRect(0, 0, width, height);
 
             // Draw scaled image
-            g2d.drawImage(original, 0, 0, width, height, null);
+            BufferedImage pixels = original.pixels();
+            if (original.orientation() == ImageOrientation.NORMAL) {
+                g2d.drawImage(pixels, 0, 0, width, height, null);
+            } else {
+                g2d.drawImage(pixels, original.orientation().onto(pixels.getWidth(), pixels.getHeight(), width, height), null);
+            }
         } finally {
             g2d.dispose();
         }

@@ -6,6 +6,9 @@ import java.io.InputStream;
  * Service for image processing operations.
  * <p>
  * Provides methods for resizing images, generating thumbnails, and extracting metadata.
+ * <p>
+ * Every width and height is the size the image is shown at. A photo whose EXIF orientation turns it, as a phone notes
+ * for a photo taken upright, is written upright whenever its pixels are written anew.
  */
 public interface ImageProcessingService {
 

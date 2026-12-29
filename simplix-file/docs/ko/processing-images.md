@@ -13,6 +13,8 @@
 
 변환한 이미지의 확장자는 `.webp`가 되고, `ProcessedFileResult`의 `mimeType()`에는 새 타입이, `originalMimeType()`에는 원래 타입이 포함됩니다. JPEG로 기록한 이미지에는 투명도가 없습니다. 투명한 이미지를 업로드 대상으로 허용하기 전에 실제 이미지로 결과를 확인하세요.
 
+휴대폰은 세워서 찍은 사진을 옆으로 누운 상태로 저장하고, 회전할 방향을 EXIF의 `Orientation` 태그에 기록합니다. JPEG의 크기를 조정하거나 WebP로 변환하거나 썸네일을 생성할 때는 이 태그에 맞게 회전한 뒤 기록합니다. 새로 기록한 이미지에는 EXIF가 없기 때문입니다. 크기 한도는 화면에 표시되는 가로와 세로에 적용합니다. 그대로 저장한 사진에는 EXIF가 남아 있어 브라우저가 방향을 맞춰 표시합니다. 너비와 높이는 두 경우 모두 화면에 표시되는 크기입니다.
+
 ```yaml
 simplix:
   file:
@@ -50,7 +52,7 @@ String url = fileStorageService.getThumbnailUrl(storedPath, 128, 128);
 | `convertToWebp(input, quality, lossless)` | WebP로 변환한 이미지 |
 | `optimizeAndConvertToWebp(input, maxWidth, maxHeight, quality)` | 한도에 맞게 조정한 뒤 변환합니다. 업로드에서 사용하는 처리입니다 |
 
-각 호출은 `ProcessedImage`를 반환합니다. `data()`의 바이트, `mimeType()`, `width()`, `height()`, `getFileSize()`로 구성됩니다. `ImageMetadata`에는 `isPortrait()`와 `isSquare()`도 있습니다. 크기 조정 메서드는 JPEG를 반환합니다.
+각 호출은 `ProcessedImage`를 반환합니다. `data()`의 바이트, `mimeType()`, `width()`, `height()`, `getFileSize()`로 구성됩니다. `ImageMetadata`에는 `isPortrait()`와 `isSquare()`도 있습니다. 크기 조정 메서드는 JPEG를 반환합니다. 사진의 크기는 화면에 표시되는 크기이고, 새로 기록하는 이미지는 업로드와 같게 바로 세워 기록합니다.
 
 ## 처리 대상 형식
 
