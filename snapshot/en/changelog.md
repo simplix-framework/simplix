@@ -164,6 +164,11 @@ The notable changes of SimpliX. An entry that links a GitHub commit shows the ch
 - **Identifiers kept by the sensitive-data mask (simplix-core)**
   - `LogMasker`, and with it a field marked `@MaskSensitive(type = JSON)`, leaves a UUID as it is. A UUID whose groups are digits only was read as a phone number and changed, so a stored JSON no longer named its record
 
+- **A photo taken upright is stored and shown upright (simplix-file)**
+  - A JPEG that is resized, converted to WebP or made into a thumbnail is turned by its EXIF tag `Orientation`. The tag was dropped with the rest of the EXIF, so a phone photo over the size limit was stored lying on its side, and the thumbnail of a smaller one lay on its side too
+  - `ImageProcessingService` and `ProcessedFileResult` state the size a photo is shown at, and the size limits apply to it
+  - Upgrading: an image stored before stays as it is, and so does a thumbnail that was kept. Delete a kept thumbnail to have it made again; upload a photo that was resized or converted again
+
 ### 2026-11
 
 #### New features

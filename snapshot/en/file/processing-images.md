@@ -13,6 +13,8 @@ What happens to an uploaded image, how to change it, and how to resize, convert 
 
 A converted image gets the extension `.webp`, and `ProcessedFileResult` reports the new type in `mimeType()` beside the original in `originalMimeType()`. An image written as JPEG has no transparency. Check how a transparent image of your own comes out before you accept such uploads.
 
+A phone stores a photo taken upright lying on its side and notes the turn in the EXIF tag `Orientation`. A JPEG that is resized, converted or made into a thumbnail is turned upright by that tag, since the image written has no EXIF, and its limit applies to the sides as they are shown. A photo stored unchanged keeps its EXIF, which a browser reads. Its width and height are the size shown in both cases.
+
 ```yaml
 simplix:
   file:
@@ -50,7 +52,7 @@ Inject `ImageProcessingService` to process an image that does not come through a
 | `convertToWebp(input, quality, lossless)` | the image as WebP |
 | `optimizeAndConvertToWebp(input, maxWidth, maxHeight, quality)` | resized to the limit and converted, the step an upload uses |
 
-Each call returns a `ProcessedImage`: the bytes in `data()`, `mimeType()`, `width()`, `height()` and `getFileSize()`. `ImageMetadata` also has `isPortrait()` and `isSquare()`. The resize methods return JPEG.
+Each call returns a `ProcessedImage`: the bytes in `data()`, `mimeType()`, `width()`, `height()` and `getFileSize()`. `ImageMetadata` also has `isPortrait()` and `isSquare()`. The resize methods return JPEG. The sizes of a photo are the sizes it is shown at, and every image written is upright, as an upload is.
 
 ## Which formats are processed
 
